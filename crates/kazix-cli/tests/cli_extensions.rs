@@ -108,7 +108,6 @@ fn run_git(cwd: &Path, args: &[&str]) -> String {
 
 fn write_fake_gh(gh_bin: &Path, gh_mock: &Path) {
     let shim = gh_bin.join("gh");
-    // Minimal POSIX sh + git/cat fake gh handling repo view, release create/view, pr list/create/edit.
     let script = format!(
         r#"#!/bin/sh
 set -eu
@@ -321,7 +320,6 @@ fn cli_github_release_works_without_build_when_modules_unconfigured_and_supports
     );
     env.commit_all("release");
 
-    // No --build flag passed because release.modules is unset.
     let gh_rel = env.kazix(&["github-release", "--commit", "main"]);
     assert!(
         gh_rel.status.success(),
@@ -362,7 +360,6 @@ fn cli_ci_release_pr_creates_and_updates_pr_with_hook_and_outputs() {
 
     let gh_output = env.repo.path().join(".git/ci-output.txt");
 
-    // Empty pending notes -> has_pending=false
     let dry_none = env.kazix(&[
         "ci",
         "release-pr",
@@ -379,7 +376,6 @@ fn cli_ci_release_pr_creates_and_updates_pr_with_hook_and_outputs() {
     let parsed_none: serde_json::Value = serde_json::from_slice(&dry_none.stdout).unwrap();
     assert_eq!(parsed_none["hasPending"], false);
 
-    // Add a pending note and run dry-run first, then real release-pr.
     env.write(
         ".kazix/notes/add-feat.json",
         r#"{"summary":"Add batch API.","kind":"feature","changes":{"core":"minor"}}"#,
@@ -426,7 +422,6 @@ fn cli_ci_release_pr_creates_and_updates_pr_with_hook_and_outputs() {
         "{outputs_written}"
     );
 
-    // Simulate a second note landing on main; second run updates the existing PR via gh pr edit.
     env.git(&["switch", "main"]);
     env.write(
         ".kazix/notes/fix-parser.json",
