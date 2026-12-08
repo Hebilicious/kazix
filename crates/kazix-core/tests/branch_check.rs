@@ -52,7 +52,6 @@ fn branch_check_enforces_core_note_and_version_refusal_rules() {
     let base = base_files();
     let head = base.clone();
 
-    // Missing note refusal
     let outcome = check_branch(&BranchView {
         config: &config,
         changed: vec![ChangedFile {
@@ -72,7 +71,6 @@ fn branch_check_enforces_core_note_and_version_refusal_rules() {
     };
     assert!(problems.iter().any(|p| p.contains(".kazix/notes/")));
 
-    // Release package moved early refusal
     let mut head_early = base.clone();
     head_early.insert(
         "package.json".into(),
@@ -141,7 +139,6 @@ fn branch_check_respects_opt_in_skip_rules_and_strict_override() {
     )]);
     let head = base.clone();
 
-    // Skips Renovate branch even when touching versioned files
     let renovate = check_branch(&BranchView {
         config: &config,
         changed: vec![ChangedFile {
@@ -158,7 +155,6 @@ fn branch_check_respects_opt_in_skip_rules_and_strict_override() {
     });
     assert!(matches!(renovate, BranchCheckOutcome::Skipped { .. }));
 
-    // Strict mode bypasses skip rules
     let strict_renovate = check_branch(&BranchView {
         config: &config,
         changed: vec![ChangedFile {
@@ -178,7 +174,6 @@ fn branch_check_respects_opt_in_skip_rules_and_strict_override() {
         BranchCheckOutcome::Refused { .. }
     ));
 
-    // Skips unversioned tooling-only branch
     let tooling_only = check_branch(&BranchView {
         config: &config,
         changed: vec![ChangedFile {
@@ -195,7 +190,6 @@ fn branch_check_respects_opt_in_skip_rules_and_strict_override() {
     });
     assert!(matches!(tooling_only, BranchCheckOutcome::Skipped { .. }));
 
-    // Still refuses unauthorized pending note deletion on an unversioned branch
     let mut base_with_note = base.clone();
     base_with_note.insert(
         ".kazix/notes/pending.json".into(),
