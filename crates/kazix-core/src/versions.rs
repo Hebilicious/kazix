@@ -223,7 +223,13 @@ fn write_toml_via_edit(table_path: &str, key: &str, text: &str, version: &str) -
     let mut updated = toml_edit::Formatted::new(version.to_owned());
     *updated.decor_mut() = existing.decor().clone();
     *existing = updated;
-    Some(doc.to_string())
+    let mut out = doc.to_string();
+    if !text.ends_with('\n')
+        && let Some(stripped) = out.strip_suffix('\n')
+    {
+        out = stripped.to_owned();
+    }
+    Some(out)
 }
 
 pub fn read_version(file: &VersionFile, text: &str) -> Result<String, String> {

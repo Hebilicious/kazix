@@ -1,12 +1,17 @@
-//! Package ownership analysis, expected version calculation, and branch checking.
+//! Package ownership analysis, expected version calculation, release checking, and branch checking.
 
 use std::collections::BTreeSet;
 
 use indexmap::IndexMap;
 
 use crate::cascade::resolve_bumps;
-use crate::config::{BumpLevel, BumpTiming, Config, directory_of, matches_glob};
+use crate::changelog::is_unversioned_only_note;
+use crate::config::{BumpLevel, BumpTiming, Config, ReleaseMode, directory_of, matches_glob};
 use crate::notes::{Note, note_name_of, note_path_of, parse_note};
+use crate::release::{
+    RELEASE_FILE_NAME, Release, media_problems, parse_release, release_dir_of, release_location_of,
+    release_problems_with_options, translation_problems,
+};
 use crate::versions::{package_version_owned, read_version, stronger_level, write_version};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +89,13 @@ where
     })
 }
 
+fn is_package_changelog(config: &Config, path: &str) -> bool {
+    config
+        .packages
+        .values()
+        .any(|p| p.changelog.as_deref() == Some(path))
+}
+
 pub fn touched_packages<F1, F2>(
     config: &Config,
     changed: &[ChangedFile],
@@ -94,11 +106,26 @@ where
     F1: FnMut(&str) -> Option<String>,
     F2: FnMut(&str) -> Option<String>,
 {
+    touched_packages_inner(config, changed, false, &mut at_base, &mut at_head)
+}
+
+fn touched_packages_inner<F1, F2>(
+    config: &Config,
+    changed: &[ChangedFile],
+    allow_changelog_edits: bool,
+    at_base: &mut F1,
+    at_head: &mut F2,
+) -> TouchedPackages
+where
+    F1: FnMut(&str) -> Option<String>,
+    F2: FnMut(&str) -> Option<String>,
+{
     let mut packages = BTreeSet::new();
     let mut unowned = Vec::new();
     for file in changed {
         if config.is_kazix_file(&file.path)
-            || changes_only_its_version(config, &file.path, &mut at_base, &mut at_head)
+            || (allow_changelog_edits && is_package_changelog(config, &file.path))
+            || changes_only_its_version(config, &file.path, at_base, at_head)
         {
             continue;
         }
@@ -219,6 +246,88 @@ where
     expected
 }
 
+fn correction_problems(view: &BranchView<'_>, path: &str) -> Vec<String> {
+    let head_text = (view.at_head)(path).unwrap_or_default();
+    let head = match parse_release(view.config, path, &head_text) {
+        Ok(rel) => rel,
+        Err(err) => return vec![err],
+    };
+    let mut problems = Vec::new();
+    if let Some(base_text) = (view.at_base)(path)
+        && let Ok(base) = parse_release(view.config, path, &base_text)
+    {
+        let mut base_notes = base.notes.clone();
+        base_notes.sort();
+        let mut head_notes = head.notes.clone();
+        head_notes.sort();
+        if head_notes != base_notes {
+            problems.push(format!(
+                "{path}: a merged release keeps the notes it consumed, {}",
+                base_notes.join(", ")
+            ));
+        }
+    }
+
+    let dir = path.strip_suffix(RELEASE_FILE_NAME).unwrap_or(path);
+    let beside = (view.files_at_head)(dir);
+    problems.extend(media_problems(path, &head, &beside));
+    problems.extend(
+        translation_problems(view.config, dir, &head, |p| (view.at_head)(p), &beside).problems,
+    );
+    problems
+}
+
+struct BranchReleases {
+    added: Vec<Release>,
+    corrected: Vec<String>,
+}
+
+fn releases_of(view: &BranchView<'_>, problems: &mut Vec<String>) -> BranchReleases {
+    let releases_dir = directory_of(&view.config.releases);
+    let mut added = Vec::new();
+    let mut corrected = BTreeSet::new();
+
+    for file in &view.changed {
+        if !file.path.starts_with(&releases_dir) {
+            continue;
+        }
+        let is_markdown = release_location_of(view.config, &file.path).is_some();
+        let markdown = if is_markdown {
+            file.path.clone()
+        } else {
+            let dir_end = file.path.rfind('/').map(|i| i + 1).unwrap_or(0);
+            format!("{}{RELEASE_FILE_NAME}", &file.path[..dir_end])
+        };
+
+        if is_markdown && file.status == ChangeStatus::Deleted {
+            problems.push(format!(
+                "{}: the branch removes a merged release",
+                file.path
+            ));
+        } else if (view.at_base)(&markdown).is_some() {
+            corrected.insert(markdown);
+        } else if is_markdown {
+            let head_text = (view.at_head)(&file.path).unwrap_or_default();
+            match parse_release(view.config, &file.path, &head_text) {
+                Ok(rel) => added.push(rel),
+                Err(err) => problems.push(err),
+            }
+        }
+    }
+
+    if view.config.is_single_release() && added.len() > 1 {
+        problems.push("the branch adds more than one release".to_owned());
+    }
+    for path in &corrected {
+        problems.extend(correction_problems(view, path));
+    }
+
+    BranchReleases {
+        added,
+        corrected: corrected.into_iter().collect(),
+    }
+}
+
 const VERSION_COMMAND_HINT: &str = "kazix version (in a stack: --base <branch below>)";
 
 pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
@@ -254,6 +363,52 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
     }
 
     let mut problems = Vec::new();
+    let releases = releases_of(view, &mut problems);
+
+    let is_deterministic_release_branch = releases.added.is_empty()
+        && releases.corrected.is_empty()
+        && config.effective_release_mode(None) == ReleaseMode::Deterministic
+        && view
+            .changed
+            .iter()
+            .any(|f| f.status == ChangeStatus::Deleted && note_name_of(config, &f.path).is_some())
+        && view
+            .changed
+            .iter()
+            .any(|f| is_package_changelog(config, &f.path));
+
+    let has_authored_release = !releases.added.is_empty();
+    let has_release = has_authored_release || is_deterministic_release_branch;
+
+    let mut consumed_names: BTreeSet<String> = releases
+        .added
+        .iter()
+        .flat_map(|r| r.notes.iter().cloned())
+        .collect();
+    if is_deterministic_release_branch {
+        for f in &view.changed {
+            if f.status == ChangeStatus::Deleted
+                && let Some(name) = note_name_of(config, &f.path)
+            {
+                consumed_names.insert(name.to_owned());
+            }
+        }
+    }
+
+    let mut pending = Vec::new();
+    if has_release {
+        for path in &view.notes_at_base {
+            let Some(name) = note_name_of(config, path) else {
+                continue;
+            };
+            let text = (view.at_base)(path).unwrap_or_default();
+            match parse_note(path, name, &text, None) {
+                Ok(note) => pending.push(note),
+                Err(err) => problems.push(err),
+            }
+        }
+    }
+
     let mut added = Vec::new();
     let mut has_note_parse_problem = false;
     let mut deleted_notes = Vec::new();
@@ -286,7 +441,7 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
         .collect();
 
     for name in &deleted_notes {
-        if !dropped_names.contains(name) {
+        if !consumed_names.contains(name) && !dropped_names.contains(name) {
             let path = note_path_of(config, name);
             problems.push(format!(
                 "{path}: the branch removes a pending note that no release consumes and no note it adds drops; remove it with kazix drop --note {name}"
@@ -303,11 +458,21 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
         }
     }
 
-    let touched = touched_packages(
+    for name in &consumed_names {
+        let path = note_path_of(config, name);
+        if (view.at_head)(&path).is_some() {
+            problems.push(format!(
+                "{path}: the release consumes this note, so the branch removes it"
+            ));
+        }
+    }
+
+    let touched = touched_packages_inner(
         config,
         &view.changed,
-        |p| (view.at_base)(p),
-        |p| (view.at_head)(p),
+        has_release,
+        &mut |p| (view.at_base)(p),
+        &mut |p| (view.at_head)(p),
     );
 
     if !view.strict
@@ -315,6 +480,8 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
         && added.is_empty()
         && !has_note_parse_problem
         && deleted_notes.is_empty()
+        && releases.added.is_empty()
+        && releases.corrected.is_empty()
         && touched.unowned.is_empty()
         && touched.packages.iter().all(|pkg| {
             config
@@ -323,31 +490,25 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
                 .is_some_and(|p| p.version.is_none())
         })
     {
-        let releases_touched = view
-            .changed
-            .iter()
-            .any(|f| f.path.starts_with(&directory_of(&config.releases)));
-        if !releases_touched {
-            let mut version_problems = Vec::new();
-            let expected = expected_versions(
-                config,
-                |p| (view.at_base)(p),
-                &added,
-                None,
-                &mut version_problems,
-            );
-            let version_moved = expected.iter().any(|(name, exp)| {
-                package_version_owned(config, name, |p| (view.at_head)(p))
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    != Some(exp.as_str())
-            });
-            if version_problems.is_empty() && !version_moved {
-                return BranchCheckOutcome::Skipped {
-                    reason: "branch touches only unversioned packages".to_owned(),
-                };
-            }
+        let mut version_problems = Vec::new();
+        let expected = expected_versions(
+            config,
+            |p| (view.at_base)(p),
+            &added,
+            None,
+            &mut version_problems,
+        );
+        let version_moved = expected.iter().any(|(name, exp)| {
+            package_version_owned(config, name, |p| (view.at_head)(p))
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some(exp.as_str())
+        });
+        if version_problems.is_empty() && !version_moved {
+            return BranchCheckOutcome::Skipped {
+                reason: "branch touches only unversioned packages".to_owned(),
+            };
         }
     }
 
@@ -355,12 +516,14 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
         problems.push(format!("{path} belongs to no package in config"));
     }
 
-    if added.is_empty() {
+    let release_only =
+        (has_release || !releases.corrected.is_empty()) && touched.packages.is_empty();
+    if added.is_empty() && !release_only {
         problems.push(format!(
             "the branch adds no note: write {}<name>.json saying what changed, then run {VERSION_COMMAND_HINT}",
             directory_of(&config.notes)
         ));
-    } else {
+    } else if !added.is_empty() {
         let covered: BTreeSet<&str> = added
             .iter()
             .flat_map(|note| note.changes.keys().map(String::as_str))
@@ -379,13 +542,31 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
         }
     }
 
-    let expected = expected_versions(config, |p| (view.at_base)(p), &added, None, &mut problems);
+    let consumed: Option<Vec<Note>> = if has_release {
+        Some(
+            pending
+                .iter()
+                .filter(|n| consumed_names.contains(&n.name))
+                .cloned()
+                .collect(),
+        )
+    } else {
+        None
+    };
+
+    let expected = expected_versions(
+        config,
+        |p| (view.at_base)(p),
+        &added,
+        consumed.as_deref(),
+        &mut problems,
+    );
     for (name, expected_version) in &expected {
         match package_version_owned(config, name, |p| (view.at_head)(p)) {
             Err(problem) => problems.push(problem),
             Ok(Some(head_version)) if &head_version != expected_version => {
                 let bump = config.packages[name].version.as_ref().map(|v| v.bump);
-                if bump == Some(BumpTiming::Release) {
+                if bump == Some(BumpTiming::Release) && !has_release {
                     problems.push(format!(
                         "{name} moves only when a release consumes the notes, so it stays at {expected_version}, not {head_version}"
                     ));
@@ -400,6 +581,43 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
             }
             Ok(Some(_)) => {}
         }
+    }
+
+    for (idx, release) in releases.added.iter().enumerate() {
+        let pkg_scope = release.package.as_deref();
+        let dir = release_dir_of(config, pkg_scope, &release.version);
+        let path = format!("{dir}{RELEASE_FILE_NAME}");
+        let target_pkg = pkg_scope.or(config.release.package.as_deref());
+        let expected_version = target_pkg
+            .and_then(|p| expected.get(p).cloned())
+            .unwrap_or_else(|| release.version.clone());
+        let beside = (view.files_at_head)(&dir);
+
+        let expected_pending: Vec<Note> = if config.is_single_release() {
+            pending.clone()
+        } else {
+            pending
+                .iter()
+                .filter(|n| {
+                    target_pkg.is_some_and(|p| n.changes.contains_key(p))
+                        || (idx == 0 && is_unversioned_only_note(config, n))
+                })
+                .cloned()
+                .collect()
+        };
+
+        let allow_empty_notes = !config.is_single_release() && release.notes.is_empty();
+        problems.extend(release_problems_with_options(
+            &path,
+            release,
+            &expected_pending,
+            &expected_version,
+            &beside,
+            allow_empty_notes,
+        ));
+        problems.extend(
+            translation_problems(config, &dir, release, |p| (view.at_head)(p), &beside).problems,
+        );
     }
 
     if problems.is_empty() {
