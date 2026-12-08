@@ -16,6 +16,7 @@ use kazix_core::repository::Repository;
 use kazix_core::versions::package_version_owned;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -47,6 +48,8 @@ struct ExistingGhRelease {
 #[derive(Debug, Deserialize)]
 struct ExistingGhAsset {
     name: String,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -158,12 +161,7 @@ fn collect_publish_targets(
         let release_path = release_path_for(config, src.package.as_deref(), &src.version);
         let rel_dir = release_dir_of(config, src.package.as_deref(), &src.version);
         let target_commit = added_commit_for(repo, commit, &release_path);
-        let asset_files: Vec<String> = src
-            .media
-            .iter()
-            .filter(|f| !f.ends_with(".mp4"))
-            .cloned()
-            .collect();
+        let asset_files = src.media.clone();
         seen_tags.insert(tag.clone());
         targets.push(PublishTarget {
             package: src.package,
@@ -394,9 +392,15 @@ pub(crate) fn parse_github_slug(url: &str) -> Option<String> {
     None
 }
 
+struct StagedAsset {
+    name: String,
+    path: std::path::PathBuf,
+    digest: String,
+}
+
 struct StagedAssets {
     _dir: TempDir,
-    files: Vec<(String, std::path::PathBuf)>,
+    files: Vec<StagedAsset>,
 }
 
 fn materialize_assets(
@@ -417,10 +421,15 @@ fn materialize_assets(
         let bytes = repo
             .file_bytes_at(commit, &repo_path)
             .map_err(|e| vec![e])?;
+        let digest = format!("sha256:{}", hex::encode(Sha256::digest(&bytes)));
         let dest = dir.path().join(file);
         std::fs::write(&dest, bytes)
             .map_err(|e| vec![format!("failed to write staged asset {file}: {e}")])?;
-        files.push((file.clone(), dest));
+        files.push(StagedAsset {
+            name: file.clone(),
+            path: dest,
+            digest,
+        });
     }
     Ok(Some(StagedAssets { _dir: dir, files }))
 }
@@ -466,28 +475,37 @@ fn sync_release_on_github(
 
     if let Some(existing) = existing {
         let mut changed = false;
-        let stale: Vec<String> = existing
-            .assets
-            .iter()
-            .map(|a| a.name.clone())
-            .filter(|name| !expected_assets.contains(name))
-            .collect();
-        for asset in stale {
-            run_gh(
-                root,
-                &["release", "delete-asset", &target.tag, &asset, "--yes"],
-            )?;
-            changed = true;
+        if target.release_dir.is_some() {
+            let stale: Vec<String> = existing
+                .assets
+                .iter()
+                .map(|a| a.name.clone())
+                .filter(|name| !expected_assets.contains(name))
+                .collect();
+            for asset in stale {
+                run_gh(
+                    root,
+                    &["release", "delete-asset", &target.tag, &asset, "--yes"],
+                )?;
+                changed = true;
+            }
         }
 
-        let current_assets: BTreeSet<String> =
-            existing.assets.into_iter().map(|a| a.name).collect();
+        let current_digests: IndexMap<String, Option<String>> = existing
+            .assets
+            .into_iter()
+            .map(|a| (a.name, a.digest))
+            .collect();
         if let Some(staged) = staging {
             let to_upload: Vec<String> = staged
                 .files
                 .iter()
-                .filter(|(name, _)| !current_assets.contains(name))
-                .filter_map(|(_, path)| path.to_str().map(str::to_owned))
+                .filter(|asset| match current_digests.get(&asset.name) {
+                    None => true,
+                    Some(Some(remote_digest)) => remote_digest != &asset.digest,
+                    Some(None) => false,
+                })
+                .filter_map(|asset| asset.path.to_str().map(str::to_owned))
                 .collect();
             if !to_upload.is_empty() {
                 let mut args = vec![
@@ -544,8 +562,8 @@ fn sync_release_on_github(
         notes_str.to_owned(),
     ];
     if let Some(staged) = staging {
-        for (_, path) in &staged.files {
-            if let Some(p) = path.to_str() {
+        for asset in &staged.files {
+            if let Some(p) = asset.path.to_str() {
                 args.push(p.to_owned());
             }
         }
