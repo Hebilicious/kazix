@@ -61,7 +61,6 @@ runs:
       shell: bash
       env:
         INPUT_VERSION: ${{ inputs.version }}
-        GH_TOKEN: ${{ inputs.token || github.token }}
       run: |
         set -euo pipefail
         uname_s="$(uname -s)"
@@ -77,6 +76,11 @@ runs:
           x86_64|amd64) arch="x86_64" ;;
           aarch64|arm64) arch="aarch64" ;;
           *) echo "Unsupported architecture: $uname_m" >&2; exit 1 ;;
+        esac
+
+        case "${os}-${arch}" in
+          linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64) ;;
+          *) echo "Unsupported Kazix target: ${os}-${arch}" >&2; exit 1 ;;
         esac
 
         version="${INPUT_VERSION#v}"
@@ -165,6 +169,7 @@ runs:
             echo "Failed to acquire GitHub Actions OIDC token" >&2
             exit 1
           fi
+          echo "::add-mask::${oidc_jwt}"
           resp="$(
             curl -fsSL -X POST \
               -H "Authorization: Bearer ${oidc_jwt}" \
