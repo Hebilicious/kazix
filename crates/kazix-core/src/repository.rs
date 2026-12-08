@@ -1,0 +1,390 @@
+//! Native Git and filesystem repository adapter for Kazix.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use indexmap::IndexMap;
+
+use crate::check::{BranchCheckOutcome, BranchView, ChangeStatus, ChangedFile, check_branch};
+use crate::config::{CONFIG_JSON_PATH, CONFIG_PKL_PATH, Config, directory_of, parse_config};
+use crate::config_loader::{eval_pkl_file, find_config_in, load_config_from_dir};
+use crate::file_commit::FileChange;
+use crate::notes::{
+    Note, note_name_of, note_path_of, parse_draft_note, parse_note, rewrite_note_changes,
+};
+use crate::versions::write_version;
+
+pub struct Repository {
+    pub root: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct Readings<T> {
+    pub items: Vec<T>,
+    pub problems: Vec<String>,
+}
+
+impl<T> Default for Readings<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            problems: Vec::new(),
+        }
+    }
+}
+
+fn find_root(from: &Path) -> Result<PathBuf, String> {
+    let start = if from.is_file() {
+        from.parent().unwrap_or(from)
+    } else {
+        from
+    };
+    let mut current = start.to_path_buf();
+    loop {
+        if find_config_in(&current)?.is_some() {
+            return Ok(current);
+        }
+        let Some(parent) = current.parent() else {
+            return Err(format!(
+                "no {CONFIG_JSON_PATH} or {CONFIG_PKL_PATH} in {} or any directory above it",
+                from.display()
+            ));
+        };
+        current = parent.to_path_buf();
+    }
+}
+
+fn status_of(letter: Option<char>) -> ChangeStatus {
+    match letter {
+        Some('A') => ChangeStatus::Added,
+        Some('D') => ChangeStatus::Deleted,
+        _ => ChangeStatus::Modified,
+    }
+}
+
+impl Repository {
+    pub fn open(from: &Path) -> Result<Self, String> {
+        Ok(Self {
+            root: find_root(from)?,
+        })
+    }
+
+    pub fn git(&self, args: &[&str]) -> Result<String, String> {
+        let bytes = self.git_bytes(args)?;
+        String::from_utf8(bytes)
+            .map_err(|err| format!("git {} produced invalid UTF-8: {err}", args.join(" ")))
+    }
+
+    pub fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
+            .args(args)
+            .output()
+            .map_err(|err| format!("failed to run git {}: {err}", args.join(" ")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "git {} exited {}: {}",
+                args.join(" "),
+                output
+                    .status
+                    .code()
+                    .map_or_else(|| "signal".to_owned(), |c| c.to_string()),
+                stderr.trim()
+            ));
+        }
+        Ok(output.stdout)
+    }
+
+    pub fn lines(text: &str) -> Vec<String> {
+        text.lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub fn file_at(&self, revision: &str, path: &str) -> Option<String> {
+        let spec = format!("{revision}:{path}");
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
+            .args(["show", &spec])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        String::from_utf8(output.stdout).ok()
+    }
+
+    pub fn file_bytes_at(&self, revision: &str, path: &str) -> Result<Vec<u8>, String> {
+        let spec = format!("{revision}:{path}");
+        self.git_bytes(&["show", &spec])
+    }
+
+    pub fn file_in_tree(&self, path: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.join(path)).ok()
+    }
+
+    pub fn file_bytes_in_tree(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.root.join(path)).ok()
+    }
+
+    pub fn files_beside(&self, directory: &str) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(self.root.join(directory)) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(|entry| entry.ok().and_then(|e| e.file_name().into_string().ok()))
+            .collect();
+        names.sort();
+        names
+    }
+
+    pub fn tree_config(&self) -> Result<Config, String> {
+        load_config_from_dir(&self.root)
+    }
+
+    pub fn config_at_revision(&self, revision: &str) -> Result<Config, String> {
+        let json_opt = self.file_at(revision, CONFIG_JSON_PATH);
+        let pkl_opt = self.file_at(revision, CONFIG_PKL_PATH);
+        match (json_opt, pkl_opt) {
+            (Some(_), Some(_)) => Err(format!(
+                "{revision}: found both {CONFIG_JSON_PATH} and {CONFIG_PKL_PATH}"
+            )),
+            (Some(json), None) => parse_config(&json),
+            (None, Some(pkl)) => {
+                let tmp = tempfile::tempdir()
+                    .map_err(|err| format!("failed to create tempdir for pkl eval: {err}"))?;
+                let tmp_file = tmp.path().join(CONFIG_PKL_PATH);
+                std::fs::write(&tmp_file, pkl)
+                    .map_err(|err| format!("failed to write temporary {CONFIG_PKL_PATH}: {err}"))?;
+                eval_pkl_file(&tmp_file)
+            }
+            (None, None) => Err(format!(
+                "{revision}: no {CONFIG_JSON_PATH} or {CONFIG_PKL_PATH}"
+            )),
+        }
+    }
+
+    pub fn fork_point(&self, base: &str, head: &str) -> Result<String, String> {
+        self.git(&["merge-base", base, head])
+            .map(|s| s.trim().to_owned())
+    }
+
+    pub fn current_branch(&self) -> Option<String> {
+        self.git(&["symbolic-ref", "--short", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn changed_files_of(name_status: &str) -> Vec<ChangedFile> {
+        Self::lines(name_status)
+            .into_iter()
+            .map(|line| {
+                let mut parts = line.splitn(2, '\t');
+                let letter = parts.next().and_then(|s| s.chars().next());
+                let path = parts.next().unwrap_or("").to_owned();
+                ChangedFile {
+                    status: status_of(letter),
+                    path,
+                }
+            })
+            .collect()
+    }
+
+    pub fn changed_between(&self, base: &str, head: &str) -> Result<Vec<ChangedFile>, String> {
+        let out = self.git(&["diff", "--name-status", "--no-renames", base, head])?;
+        Ok(Self::changed_files_of(&out))
+    }
+
+    pub fn changed_in_tree(&self, base: &str) -> Result<Vec<ChangedFile>, String> {
+        let tracked = self.git(&["diff", "--name-status", "--no-renames", base])?;
+        let mut changed = Self::changed_files_of(&tracked);
+        let untracked = self.git(&["ls-files", "--others", "--exclude-standard"])?;
+        for path in Self::lines(&untracked) {
+            changed.push(ChangedFile {
+                status: ChangeStatus::Added,
+                path,
+            });
+        }
+        Ok(changed)
+    }
+
+    pub fn ls_tree_names(&self, revision: &str, directory: &str) -> Vec<String> {
+        self.git(&["ls-tree", "--full-tree", "--name-only", revision, directory])
+            .map(|out| Self::lines(&out))
+            .unwrap_or_default()
+    }
+
+    pub fn run_branch_check(
+        &self,
+        base: &str,
+        head: &str,
+        strict: bool,
+    ) -> Result<(String, String, BranchCheckOutcome), String> {
+        let fork_point = self.fork_point(base, head)?;
+        let config = if head == "HEAD" {
+            self.tree_config()?
+        } else {
+            self.config_at_revision(head)?
+        };
+        let changed = self.changed_between(&fork_point, head)?;
+        let notes_dir = directory_of(&config.notes);
+        let notes_at_base = self.ls_tree_names(&fork_point, &notes_dir);
+        let branch_name = if head == "HEAD" {
+            self.current_branch()
+        } else {
+            Some(head.to_owned())
+        };
+        let outcome = {
+            let view = BranchView {
+                config: &config,
+                changed,
+                at_base: Box::new(|path| self.file_at(&fork_point, path)),
+                at_head: Box::new(|path| self.file_at(head, path)),
+                notes_at_base,
+                files_at_head: Box::new(move |dir| {
+                    self.ls_tree_names(head, dir)
+                        .into_iter()
+                        .filter_map(|p| p.strip_prefix(dir).map(str::to_owned))
+                        .collect()
+                }),
+                branch_name,
+                author: None,
+                strict,
+            };
+            check_branch(&view)
+        };
+        let range = format!("{base}..{head}");
+        Ok((range, fork_point, outcome))
+    }
+
+    fn notes_in_tree(
+        &self,
+        config: &Config,
+        parse_fn: impl Fn(&str, &str, &str) -> Result<Note, String>,
+    ) -> Readings<Note> {
+        let dir = directory_of(&config.notes);
+        let mut readings = Readings::default();
+        for file in self.files_beside(&dir) {
+            let path = format!("{dir}{file}");
+            let Some(name) = note_name_of(config, &path) else {
+                continue;
+            };
+            let Some(text) = self.file_in_tree(&path) else {
+                continue;
+            };
+            match parse_fn(&path, name, &text) {
+                Ok(note) => readings.items.push(note),
+                Err(problem) => readings.problems.push(problem),
+            }
+        }
+        readings
+    }
+
+    pub fn tree_notes(&self, config: &Config) -> Readings<Note> {
+        self.notes_in_tree(config, |path, name, text| {
+            parse_note(path, name, text, None)
+        })
+    }
+
+    pub fn tree_draft_notes(&self, config: &Config) -> Readings<Note> {
+        self.notes_in_tree(config, parse_draft_note)
+    }
+
+    pub fn version_changes(
+        &self,
+        config: &Config,
+        name: &str,
+        version: &str,
+        staged: &[FileChange],
+    ) -> Result<Vec<FileChange>, Vec<String>> {
+        let mut by_path: IndexMap<String, FileChange> = staged
+            .iter()
+            .map(|c| (c.path().to_owned(), c.clone()))
+            .collect();
+        let mut problems = Vec::new();
+        let files = config
+            .packages
+            .get(name)
+            .and_then(|p| p.version.as_ref())
+            .map(|v| v.files.as_slice())
+            .unwrap_or(&[]);
+
+        for file in files {
+            let existing = match by_path.get(file.path()) {
+                Some(FileChange::Write { text, .. }) => Some(text.clone()),
+                Some(FileChange::Remove { .. }) => None,
+                None => self.file_in_tree(file.path()),
+            };
+            let Some(text) = existing else {
+                problems.push(format!("{} does not exist", file.path()));
+                continue;
+            };
+            match write_version(file, &text, version) {
+                Ok(rewritten) => {
+                    by_path.insert(
+                        file.path().to_owned(),
+                        FileChange::Write {
+                            path: file.path().to_owned(),
+                            text: rewritten,
+                        },
+                    );
+                }
+                Err(problem) => problems.push(problem),
+            }
+        }
+
+        if problems.is_empty() {
+            Ok(by_path.into_values().collect())
+        } else {
+            Err(problems)
+        }
+    }
+
+    pub fn note_changes(
+        &self,
+        config: &Config,
+        name: &str,
+        changes: &IndexMap<String, crate::config::BumpLevel>,
+    ) -> Result<FileChange, String> {
+        let path = note_path_of(config, name);
+        let text = self
+            .file_in_tree(&path)
+            .ok_or_else(|| format!("{path} does not exist"))?;
+        let rewritten = rewrite_note_changes(&text, changes)?;
+        Ok(FileChange::Write {
+            path,
+            text: rewritten,
+        })
+    }
+
+    pub fn build_files(&self, build: &str) -> Result<Vec<String>, String> {
+        let target = self.root.join(build);
+        let entries = std::fs::read_dir(&target)
+            .map_err(|_| format!("{build} does not exist: pass the build's output directory"))?;
+        let mut files = Vec::new();
+        for entry in entries.flatten() {
+            if let Ok(name) = entry.file_name().into_string() {
+                files.push(name);
+            }
+        }
+        files.sort();
+        Ok(files)
+    }
+}
+
+pub fn collect_note_set(paths: &[String]) -> BTreeSet<String> {
+    paths.iter().cloned().collect()
+}
+
+pub fn index_changes(changes: Vec<FileChange>) -> HashMap<String, FileChange> {
+    changes
+        .into_iter()
+        .map(|c| (c.path().to_owned(), c))
+        .collect()
+}
