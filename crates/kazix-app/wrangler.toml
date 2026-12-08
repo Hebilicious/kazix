@@ -1,0 +1,10 @@
+name = "kazix-app"
+main = "build/worker/shim.mjs"
+compatibility_date = "2025-10-01"
+
+[build]
+command = "cargo install -q worker-build && worker-build --release"
+
+[vars]
+OIDC_AUDIENCE = "kazix-app"
+GITHUB_APP_ID = ""

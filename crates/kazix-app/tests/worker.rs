@@ -1,0 +1,717 @@
+//! Integration tests for `kazix-app` webhook verification, file-gating, Git Data PR creation, and OIDC token exchange.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, KeyInit, Mac};
+use kazix_app::crypto::{
+    GITHUB_OIDC_ISSUER, JwkKey, decode_app_private_key, mint_app_jwt, verify_webhook_signature,
+};
+use kazix_app::error::AppError;
+use kazix_app::github_api::{
+    AppEnvConfig, BoxFuture, CreatePrRequest, GitCommitInfo, GitHubClient, JwksProvider,
+    PullRequestInfo, RepoMetadata, RepoTreeEntry, TreeUpdateEntry,
+};
+use kazix_app::service::{AppRuntime, handle_oidc_token_exchange, handle_push_webhook};
+use rsa::pkcs1v15::{SigningKey, VerifyingKey};
+use rsa::sha2::Sha256 as RsaSha256;
+use rsa::signature::{SignatureEncoding, Signer, Verifier};
+use sha2::Sha256;
+
+const TEST_NOW_2026_10_08_UTC: u64 = 1_791_417_600;
+
+struct EphemeralRsaKeys {
+    pkcs8_pem: String,
+    pkcs1_pem: String,
+    jwk: JwkKey,
+}
+
+fn generate_ephemeral_rsa_keys(kid: &str) -> EphemeralRsaKeys {
+    let pkcs8_out = Command::new("openssl")
+        .args([
+            "genpkey",
+            "-algorithm",
+            "RSA",
+            "-pkeyopt",
+            "rsa_keygen_bits:2048",
+        ])
+        .output()
+        .expect("openssl genpkey");
+    assert!(
+        pkcs8_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pkcs8_out.stderr)
+    );
+    let pkcs8_pem = String::from_utf8(pkcs8_out.stdout).unwrap();
+
+    let mut pkcs1_child = Command::new("openssl")
+        .args(["rsa", "-traditional"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("openssl rsa -traditional");
+    pkcs1_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(pkcs8_pem.as_bytes())
+        .unwrap();
+    let pkcs1_out = pkcs1_child.wait_with_output().unwrap();
+    assert!(
+        pkcs1_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pkcs1_out.stderr)
+    );
+    let pkcs1_pem = String::from_utf8(pkcs1_out.stdout).unwrap();
+
+    let mut mod_child = Command::new("openssl")
+        .args(["rsa", "-noout", "-modulus"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("openssl rsa -modulus");
+    mod_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(pkcs8_pem.as_bytes())
+        .unwrap();
+    let mod_out = mod_child.wait_with_output().unwrap();
+    assert!(mod_out.status.success());
+    let mod_str = String::from_utf8(mod_out.stdout).unwrap();
+    let hex_mod = mod_str.trim().strip_prefix("Modulus=").unwrap();
+    let n_bytes = hex::decode(hex_mod).unwrap();
+
+    EphemeralRsaKeys {
+        pkcs8_pem,
+        pkcs1_pem,
+        jwk: JwkKey {
+            kty: "RSA".to_owned(),
+            kid: kid.to_owned(),
+            alg: Some("RS256".to_owned()),
+            key_use: Some("sig".to_owned()),
+            n: URL_SAFE_NO_PAD.encode(n_bytes),
+            e: URL_SAFE_NO_PAD.encode([1u8, 0, 1]),
+        },
+    }
+}
+
+fn sign_rs256_jwt(header: serde_json::Value, claims: serde_json::Value, pem: &str) -> String {
+    let key = decode_app_private_key(pem).unwrap();
+    let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap());
+    let c = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+    let input = format!("{h}.{c}");
+    let sig = SigningKey::<RsaSha256>::new(key).sign(input.as_bytes());
+    format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
+}
+
+fn sign_webhook_body(secret: &str, payload: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(payload);
+    format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+#[derive(Default)]
+struct MockGitHubState {
+    default_branch: String,
+    installation_id: u64,
+    files: BTreeMap<String, String>,
+    branches: BTreeMap<String, GitCommitInfo>,
+    open_prs: Vec<(String, String, PullRequestInfo)>,
+    blobs: BTreeMap<String, String>,
+    last_tree_updates: Vec<TreeUpdateEntry>,
+    created_pr_count: usize,
+    updated_pr_count: usize,
+    minted_token_requests: Vec<(String, serde_json::Value)>,
+}
+
+#[derive(Clone)]
+struct MockGitHub {
+    state: Arc<Mutex<MockGitHubState>>,
+    jwks: Vec<JwkKey>,
+}
+
+impl JwksProvider for MockGitHub {
+    fn fetch_jwks(&self, _url: &str) -> BoxFuture<'_, Vec<JwkKey>> {
+        let keys = self.jwks.clone();
+        Box::pin(async move { Ok(keys) })
+    }
+}
+
+impl GitHubClient for MockGitHub {
+    fn get_installation_for_repo(
+        &self,
+        _app_jwt: &str,
+        _owner: &str,
+        _repo: &str,
+    ) -> BoxFuture<'_, u64> {
+        let id = self.state.lock().unwrap().installation_id;
+        Box::pin(async move { Ok(id) })
+    }
+
+    fn create_installation_token(
+        &self,
+        _app_jwt: &str,
+        _installation_id: u64,
+        repo_name: &str,
+        permissions: serde_json::Value,
+    ) -> BoxFuture<'_, (String, String)> {
+        let mut s = self.state.lock().unwrap();
+        s.minted_token_requests
+            .push((repo_name.to_owned(), permissions));
+        let token = format!("ghs_scoped_{repo_name}");
+        Box::pin(async move { Ok((token, "2026-10-08T01:00:00Z".to_owned())) })
+    }
+
+    fn get_repo_metadata(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+    ) -> BoxFuture<'_, RepoMetadata> {
+        let default_branch = self.state.lock().unwrap().default_branch.clone();
+        Box::pin(async move { Ok(RepoMetadata { default_branch }) })
+    }
+
+    fn get_file(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        _git_ref: &str,
+        path: &str,
+    ) -> BoxFuture<'_, Option<String>> {
+        let found = self.state.lock().unwrap().files.get(path).cloned();
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn list_tree(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        _tree_sha: &str,
+    ) -> BoxFuture<'_, Vec<RepoTreeEntry>> {
+        let s = self.state.lock().unwrap();
+        let entries = s
+            .files
+            .keys()
+            .enumerate()
+            .map(|(i, p)| RepoTreeEntry {
+                path: p.clone(),
+                mode: "100644".to_owned(),
+                sha: format!("blob-{i}"),
+            })
+            .collect();
+        Box::pin(async move { Ok(entries) })
+    }
+
+    fn get_ref_commit(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        git_ref: &str,
+    ) -> BoxFuture<'_, Option<GitCommitInfo>> {
+        let found = self.state.lock().unwrap().branches.get(git_ref).cloned();
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn create_blob(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        content: &str,
+    ) -> BoxFuture<'_, String> {
+        let mut s = self.state.lock().unwrap();
+        let sha = format!("blob-created-{}", s.blobs.len() + 1);
+        s.blobs.insert(sha.clone(), content.to_owned());
+        Box::pin(async move { Ok(sha) })
+    }
+
+    fn create_tree(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        _base_tree: &str,
+        entries: Vec<TreeUpdateEntry>,
+    ) -> BoxFuture<'_, String> {
+        self.state.lock().unwrap().last_tree_updates = entries;
+        Box::pin(async move { Ok("new-tree-sha".to_owned()) })
+    }
+
+    fn create_commit(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        _message: &str,
+        _tree_sha: &str,
+        _parents: Vec<String>,
+    ) -> BoxFuture<'_, String> {
+        Box::pin(async move { Ok("new-commit-sha".to_owned()) })
+    }
+
+    fn upsert_branch_ref(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        branch: &str,
+        sha: &str,
+        _exists: bool,
+    ) -> BoxFuture<'_, ()> {
+        let mut s = self.state.lock().unwrap();
+        s.branches.insert(
+            format!("heads/{branch}"),
+            GitCommitInfo {
+                sha: sha.to_owned(),
+                tree_sha: "new-tree-sha".to_owned(),
+            },
+        );
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn find_open_pr(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        _head_owner: &str,
+        head_branch: &str,
+        base: &str,
+    ) -> BoxFuture<'_, Option<PullRequestInfo>> {
+        let s = self.state.lock().unwrap();
+        let found = s
+            .open_prs
+            .iter()
+            .find(|(h, b, _)| h == head_branch && b == base)
+            .map(|(_, _, pr)| pr.clone());
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn create_pr(
+        &self,
+        _token: &str,
+        owner: &str,
+        repo: &str,
+        req: CreatePrRequest<'_>,
+    ) -> BoxFuture<'_, PullRequestInfo> {
+        let mut s = self.state.lock().unwrap();
+        s.created_pr_count += 1;
+        let num = s.created_pr_count as u64 + 10;
+        let pr = PullRequestInfo {
+            number: num,
+            url: format!("https://github.com/{owner}/{repo}/pull/{num}"),
+        };
+        s.open_prs
+            .push((req.head.to_owned(), req.base.to_owned(), pr.clone()));
+        Box::pin(async move { Ok(pr) })
+    }
+
+    fn update_pr(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        number: u64,
+        _title: &str,
+        _body: &str,
+    ) -> BoxFuture<'_, PullRequestInfo> {
+        let mut s = self.state.lock().unwrap();
+        s.updated_pr_count += 1;
+        let pr = s
+            .open_prs
+            .iter()
+            .find(|(_, _, pr)| pr.number == number)
+            .map(|(_, _, pr)| pr.clone())
+            .unwrap();
+        Box::pin(async move { Ok(pr) })
+    }
+}
+
+fn test_env(app_pem: &str) -> AppEnvConfig {
+    AppEnvConfig {
+        app_id: "123456".to_owned(),
+        webhook_secret: "whsec_test_secret".to_owned(),
+        private_key_pem: app_pem.to_owned(),
+        oidc_audience: "kazix-app".to_owned(),
+        jwks_url: "https://token.actions.githubusercontent.com/.well-known/jwks".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn webhook_hmac_and_jwt_support_both_pkcs1_and_pkcs8() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let body = br#"{"hello":"world"}"#;
+    let good_sig = sign_webhook_body("whsec_test_secret", body);
+    verify_webhook_signature("whsec_test_secret", &good_sig, body).unwrap();
+
+    let bad = verify_webhook_signature("whsec_test_secret", "sha256=deadbeef", body).unwrap_err();
+    assert_eq!(bad.status_code(), 401);
+    let missing = verify_webhook_signature("whsec_test_secret", "md5=1234", body).unwrap_err();
+    assert_eq!(missing.status_code(), 401);
+
+    let n_bytes = URL_SAFE_NO_PAD.decode(&app_keys.jwk.n).unwrap();
+    let e_bytes = URL_SAFE_NO_PAD.decode(&app_keys.jwk.e).unwrap();
+    let pkcs1_pub = rsa::pkcs1::RsaPublicKey {
+        modulus: rsa::pkcs1::UintRef::new(&n_bytes).unwrap(),
+        public_exponent: rsa::pkcs1::UintRef::new(&e_bytes).unwrap(),
+    };
+    use rsa::pkcs1::DecodeRsaPublicKey;
+    use rsa::pkcs1::der::Encode;
+    let pub_key = rsa::PublicKey::from_pkcs1_der(&pkcs1_pub.to_der().unwrap()).unwrap();
+    let verifier = VerifyingKey::<RsaSha256>::new(pub_key);
+
+    for pem in [&app_keys.pkcs1_pem, &app_keys.pkcs8_pem] {
+        let jwt = mint_app_jwt("123456", pem, TEST_NOW_2026_10_08_UTC).unwrap();
+        let parts: Vec<&str> = jwt.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        let msg = format!("{}.{}", parts[0], parts[1]);
+        let sig_bytes = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+        let sig = rsa::pkcs1v15::Signature::try_from(sig_bytes.as_slice()).unwrap();
+        verifier.verify(msg.as_bytes(), &sig).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn webhook_non_kazix_repo_returns_instant_200_noop() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(MockGitHubState {
+            default_branch: "main".to_owned(),
+            installation_id: 99,
+            ..Default::default()
+        })),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "repository": { "name": "plain-repo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 99 }
+    }))
+    .unwrap();
+    let sig = sign_webhook_body(&rt.env.webhook_secret, &payload);
+    let res = handle_push_webhook(&rt, "push", &sig, &payload)
+        .await
+        .unwrap();
+    assert_eq!(res.status, "ignored");
+    assert!(res.pr_url.is_none());
+    let state = mock.state.lock().unwrap();
+    assert_eq!(state.created_pr_count, 0);
+    assert_eq!(
+        state.minted_token_requests,
+        vec![(
+            "plain-repo".to_owned(),
+            serde_json::json!({ "contents": "read" })
+        )]
+    );
+
+    let err_up = AppError::Upstream("GitHub API /secret returned 500: raw trace".to_owned());
+    assert_eq!(err_up.public_message(), "upstream GitHub API error");
+    assert!(!err_up.public_message().contains("raw trace"));
+    let err_int = AppError::Internal("secret key parse details".to_owned());
+    assert_eq!(err_int.public_message(), "internal server error");
+    assert!(!err_int.public_message().contains("secret key"));
+}
+
+#[tokio::test]
+async fn webhook_creates_and_updates_release_pr_with_internal_folding() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 77,
+        ..Default::default()
+    };
+    state.branches.insert(
+        "heads/main".to_owned(),
+        GitCommitInfo {
+            sha: "main-sha-1".to_owned(),
+            tree_sha: "main-tree-1".to_owned(),
+        },
+    );
+    state.files.insert(
+        "kazix.json".to_owned(),
+        serde_json::json!({
+            "packages": {
+                "core": {
+                    "paths": ["packages/core/**"],
+                    "changelog": "packages/core/CHANGELOG.md",
+                    "version": {
+                        "bump": "release",
+                        "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
+                    }
+                },
+                "tooling": {
+                    "paths": ["scripts/**"],
+                    "version": null
+                }
+            },
+            "release": { "mode": "deterministic" }
+        })
+        .to_string(),
+    );
+    state.files.insert(
+        "packages/core/package.json".to_owned(),
+        r#"{"name":"@scope/core","version":"0.1.0"}"#.to_owned(),
+    );
+    state.files.insert(
+        ".kazix/notes/add-cache.json".to_owned(),
+        r#"{"summary":"Add LRU cache.","kind":"feature","changes":{"core":"minor"}}"#.to_owned(),
+    );
+    state.files.insert(
+        ".kazix/notes/tidy-ci.json".to_owned(),
+        r#"{"summary":"Speed up CI script.","kind":"internal","changes":{"tooling":"patch"}}"#
+            .to_owned(),
+    );
+
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": "main-sha-1",
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 77 }
+    }))
+    .unwrap();
+    let sig = sign_webhook_body(&rt.env.webhook_secret, &payload);
+    let res1 = handle_push_webhook(&rt, "push", &sig, &payload)
+        .await
+        .unwrap();
+    assert_eq!(res1.status, "updated");
+    assert_eq!(res1.branch.as_deref(), Some("kazix-release/main"));
+    assert_eq!(res1.bumped_packages, vec!["core"]);
+    assert_eq!(
+        res1.pr_url.as_deref(),
+        Some("https://github.com/Hebilicious/kazix-demo/pull/11")
+    );
+
+    {
+        let s = mock.state.lock().unwrap();
+        assert_eq!(s.created_pr_count, 1);
+        assert_eq!(s.updated_pr_count, 0);
+        let removed: Vec<&str> = s
+            .last_tree_updates
+            .iter()
+            .filter(|e| e.sha.is_none())
+            .map(|e| e.path.as_str())
+            .collect();
+        assert!(removed.contains(&".kazix/notes/add-cache.json"));
+        assert!(removed.contains(&".kazix/notes/tidy-ci.json"));
+
+        let changelog_blob = s
+            .last_tree_updates
+            .iter()
+            .find(|e| e.path == "packages/core/CHANGELOG.md")
+            .and_then(|e| e.sha.as_ref())
+            .unwrap();
+        let changelog = &s.blobs[changelog_blob];
+        assert!(changelog.contains("0.2.0"), "{changelog}");
+        assert!(changelog.contains("### Features"), "{changelog}");
+        assert!(changelog.contains("### Internal"), "{changelog}");
+        assert!(changelog.contains("Speed up CI script."), "{changelog}");
+    }
+
+    let res2 = handle_push_webhook(&rt, "push", &sig, &payload)
+        .await
+        .unwrap();
+    assert_eq!(res2.pr_url, res1.pr_url);
+    assert_eq!(mock.state.lock().unwrap().updated_pr_count, 1);
+}
+
+#[tokio::test]
+async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let oidc_keys = generate_ephemeral_rsa_keys("oidc-key-1");
+
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 55,
+        ..Default::default()
+    };
+    state.files.insert(
+        "kazix.json".to_owned(),
+        serde_json::json!({
+            "packages": {
+                "core": {
+                    "paths": ["src/**"],
+                    "version": {
+                        "bump": "release",
+                        "files": [{ "format": "json", "path": "package.json", "key": "version" }]
+                    }
+                }
+            },
+            "app": {
+                "enabled": true,
+                "oidcToken": true,
+                "allowedRefs": ["refs/heads/main", "refs/tags/v*"],
+                "allowedWorkflows": [".github/workflows/release.yml"]
+            }
+        })
+        .to_string(),
+    );
+
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: vec![oidc_keys.jwk.clone()],
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+
+    let make_oidc = |aud: &str, git_ref: &str, workflow_ref: &str, exp: u64, repo: &str| {
+        sign_rs256_jwt(
+            serde_json::json!({ "alg": "RS256", "kid": "oidc-key-1", "typ": "JWT" }),
+            serde_json::json!({
+                "iss": GITHUB_OIDC_ISSUER,
+                "aud": aud,
+                "exp": exp,
+                "nbf": TEST_NOW_2026_10_08_UTC - 10,
+                "repository": repo,
+                "ref": git_ref,
+                "job_workflow_ref": workflow_ref
+            }),
+            &oidc_keys.pkcs8_pem,
+        )
+    };
+
+    let valid_jwt = make_oidc(
+        "kazix-app",
+        "refs/heads/main",
+        "Hebilicious/gommage/.github/workflows/release.yml@refs/heads/main",
+        TEST_NOW_2026_10_08_UTC + 300,
+        "Hebilicious/gommage",
+    );
+    let ok = handle_oidc_token_exchange(
+        &rt,
+        &format!("Bearer {valid_jwt}"),
+        br#"{"repository":"Hebilicious/gommage"}"#,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.token, "ghs_scoped_gommage");
+    assert_eq!(ok.repository, "Hebilicious/gommage");
+
+    let bad_aud = make_oidc(
+        "other-service",
+        "refs/heads/main",
+        "Hebilicious/gommage/.github/workflows/release.yml@refs/heads/main",
+        TEST_NOW_2026_10_08_UTC + 300,
+        "Hebilicious/gommage",
+    );
+    let err = handle_oidc_token_exchange(&rt, &format!("Bearer {bad_aud}"), b"")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Unauthorized(_)), "{err}");
+
+    let expired = make_oidc(
+        "kazix-app",
+        "refs/heads/main",
+        "Hebilicious/gommage/.github/workflows/release.yml@refs/heads/main",
+        TEST_NOW_2026_10_08_UTC - 1,
+        "Hebilicious/gommage",
+    );
+    let err = handle_oidc_token_exchange(&rt, &format!("Bearer {expired}"), b"")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Unauthorized(_)), "{err}");
+
+    let bad_ref = make_oidc(
+        "kazix-app",
+        "refs/heads/pr-branch",
+        "Hebilicious/gommage/.github/workflows/release.yml@refs/heads/pr-branch",
+        TEST_NOW_2026_10_08_UTC + 300,
+        "Hebilicious/gommage",
+    );
+    let err = handle_oidc_token_exchange(&rt, &format!("Bearer {bad_ref}"), b"")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Forbidden(_)), "{err}");
+
+    let bad_wf = make_oidc(
+        "kazix-app",
+        "refs/heads/main",
+        "Hebilicious/gommage/.github/workflows/untrusted.yml@refs/heads/main",
+        TEST_NOW_2026_10_08_UTC + 300,
+        "Hebilicious/gommage",
+    );
+    let err = handle_oidc_token_exchange(&rt, &format!("Bearer {bad_wf}"), b"")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Forbidden(_)), "{err}");
+
+    mock.state.lock().unwrap().files.clear();
+    let err = handle_oidc_token_exchange(&rt, &format!("Bearer {valid_jwt}"), b"")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Forbidden(_)), "{err}");
+
+    mock.state.lock().unwrap().files.insert(
+        "kazix.pkl".to_owned(),
+        "amends \"package://github.com/Hebilicious/kazix/pkl/0.1.0/Kazix.pkl\"\n".to_owned(),
+    );
+    let err = handle_oidc_token_exchange(&rt, &format!("Bearer {valid_jwt}"), b"")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Forbidden(_)), "{err}");
+
+    mock.state.lock().unwrap().files.insert(
+        ".kazix/config.json".to_owned(),
+        serde_json::json!({
+            "packages": {
+                "core": {
+                    "paths": ["src/**"],
+                    "version": {
+                        "bump": "release",
+                        "files": [{ "format": "json", "path": "package.json", "key": "version" }]
+                    }
+                }
+            }
+        })
+        .to_string(),
+    );
+    let ok_default_main = handle_oidc_token_exchange(&rt, &format!("Bearer {valid_jwt}"), b"")
+        .await
+        .unwrap();
+    assert_eq!(ok_default_main.token, "ghs_scoped_gommage");
+
+    let tag_ref = make_oidc(
+        "kazix-app",
+        "refs/tags/v1.0.0",
+        "Hebilicious/gommage/.github/workflows/release.yml@refs/tags/v1.0.0",
+        TEST_NOW_2026_10_08_UTC + 300,
+        "Hebilicious/gommage",
+    );
+    let err = handle_oidc_token_exchange(&rt, &format!("Bearer {tag_ref}"), b"")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Forbidden(_)), "{err}");
+}
