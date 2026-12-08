@@ -32,7 +32,7 @@ jobs:
             asset: linux-aarch64
             ext: tar.gz
             cross: true
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             asset: macos-aarch64
             ext: tar.gz
