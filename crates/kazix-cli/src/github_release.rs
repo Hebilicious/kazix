@@ -1,0 +1,597 @@
+//! Publish authored or deterministic GitHub Releases via the `gh` CLI.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command;
+
+use indexmap::IndexMap;
+use kazix_core::app_module::build_holds_release;
+use kazix_core::blocks::compare_versions;
+use kazix_core::config::{Config, ReleaseMode, directory_of};
+use kazix_core::release::{
+    RELEASE_FILE_NAME, Release, github_body_of, parse_release, release_dir_of, release_path_for,
+    translation_problems,
+};
+use kazix_core::repository::Repository;
+use kazix_core::versions::package_version_owned;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use tempfile::TempDir;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedRelease {
+    pub tag: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubReleaseOutput {
+    pub commit: String,
+    pub published: Vec<PublishedRelease>,
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExistingGhRelease {
+    name: String,
+    body: String,
+    #[serde(default)]
+    assets: Vec<ExistingGhAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExistingGhAsset {
+    name: String,
+}
+
+#[derive(Debug, Clone)]
+struct PublishTarget {
+    package: Option<String>,
+    version: String,
+    tag: String,
+    title: String,
+    body: String,
+    target_commit: String,
+    asset_files: Vec<String>,
+    release_dir: Option<String>,
+    release_path: String,
+    translations: Vec<String>,
+}
+
+pub fn publish_github_releases(
+    root: &Path,
+    commit: Option<&str>,
+    build: Option<&str>,
+) -> Result<GithubReleaseOutput, Vec<String>> {
+    let repo = Repository::open(root).map_err(|e| vec![e])?;
+    let commit_ref = commit.unwrap_or("HEAD").to_owned();
+    let config = repo.config_at_revision(&commit_ref).map_err(|e| vec![e])?;
+
+    let build_files = match (config.release.modules.as_deref(), build) {
+        (Some(_), None) => {
+            return Err(vec![
+                "--build <directory> is required when release.modules is configured".to_owned(),
+            ]);
+        }
+        (_, Some(dir)) => Some((dir.to_owned(), repo.build_files(dir).map_err(|e| vec![e])?)),
+        (None, None) => None,
+    };
+
+    let targets = collect_publish_targets(&repo, &config, &commit_ref)?;
+    if targets.is_empty() {
+        return Ok(GithubReleaseOutput {
+            commit: commit_ref,
+            published: Vec::new(),
+            skipped: Vec::new(),
+        });
+    }
+
+    let owner_repo = resolve_github_repo(&repo)?;
+    let mut published = Vec::new();
+    let mut skipped = Vec::new();
+
+    for target in targets {
+        if config.release.modules.is_some()
+            && let Some((ref build_dir, ref files)) = build_files
+        {
+            if !build_holds_release(files, &target.version, None) {
+                return Err(vec![format!(
+                    "{build_dir} holds no module for {} ({})",
+                    target.version, target.release_path
+                )]);
+            }
+            for lang in &target.translations {
+                if !build_holds_release(files, &target.version, Some(lang)) {
+                    return Err(vec![format!(
+                        "{build_dir} holds no {lang} module for {} ({})",
+                        target.version, target.release_path
+                    )]);
+                }
+            }
+        }
+
+        let staging = materialize_assets(&repo, &commit_ref, &target)?;
+        let action = sync_release_on_github(root, &owner_repo, &target, &staging)?;
+        match action.as_str() {
+            "unchanged" => skipped.push(target.tag.clone()),
+            _ => published.push(PublishedRelease {
+                tag: target.tag.clone(),
+                version: target.version.clone(),
+                package: target.package.clone(),
+                action,
+            }),
+        }
+    }
+
+    Ok(GithubReleaseOutput {
+        commit: commit_ref,
+        published,
+        skipped,
+    })
+}
+
+fn collect_publish_targets(
+    repo: &Repository,
+    config: &Config,
+    commit: &str,
+) -> Result<Vec<PublishTarget>, Vec<String>> {
+    let mut targets = Vec::new();
+    let mut seen_tags = BTreeSet::new();
+    let mut problems = Vec::new();
+
+    let authored = read_authored_releases_at(repo, config, commit);
+    if !authored.problems.is_empty() {
+        return Err(authored.problems);
+    }
+
+    let mut authored_items = authored.items;
+    authored_items.sort_by(|a, b| compare_versions(&a.source.version, &b.source.version));
+
+    for translated in authored_items {
+        let src = translated.source;
+        let tag = release_tag_for_authored(config, src.package.as_deref(), &src.version);
+        let release_path = release_path_for(config, src.package.as_deref(), &src.version);
+        let rel_dir = release_dir_of(config, src.package.as_deref(), &src.version);
+        let target_commit = added_commit_for(repo, commit, &release_path);
+        let asset_files: Vec<String> = src
+            .media
+            .iter()
+            .filter(|f| !f.ends_with(".mp4"))
+            .cloned()
+            .collect();
+        seen_tags.insert(tag.clone());
+        targets.push(PublishTarget {
+            package: src.package,
+            version: src.version,
+            tag,
+            title: src.title,
+            body: src.body,
+            target_commit,
+            asset_files,
+            release_dir: Some(rel_dir),
+            release_path,
+            translations: translated.translations.into_keys().collect(),
+        });
+    }
+
+    // Deterministic packages without an authored release document publish their latest CHANGELOG section.
+    for (pkg_name, pkg_cfg) in &config.packages {
+        if pkg_cfg.version.is_none() {
+            continue;
+        }
+        let mode = config.effective_release_mode(Some(pkg_name));
+        if mode != ReleaseMode::Deterministic {
+            continue;
+        }
+        let version = match package_version_owned(config, pkg_name, |p| repo.file_at(commit, p)) {
+            Ok(Some(v)) => v,
+            Ok(None) => continue,
+            Err(err) => {
+                problems.push(err);
+                continue;
+            }
+        };
+        let tag = config.release_tag_for(pkg_name, &version);
+        if seen_tags.contains(&tag) {
+            continue;
+        }
+        let changelog_path = pkg_cfg
+            .changelog
+            .clone()
+            .unwrap_or_else(|| "CHANGELOG.md".to_owned());
+        let Some(changelog_text) = repo.file_at(commit, &changelog_path) else {
+            continue;
+        };
+        let Some(section_body) = extract_changelog_section(&changelog_text, &version) else {
+            continue;
+        };
+        seen_tags.insert(tag.clone());
+        targets.push(PublishTarget {
+            package: Some(pkg_name.clone()),
+            version: version.clone(),
+            tag: tag.clone(),
+            title: tag,
+            body: section_body,
+            target_commit: added_commit_for(repo, commit, &changelog_path),
+            asset_files: Vec::new(),
+            release_dir: None,
+            release_path: changelog_path,
+            translations: Vec::new(),
+        });
+    }
+
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
+    Ok(targets)
+}
+
+#[derive(Default)]
+struct AuthoredReadings {
+    items: Vec<kazix_core::release::TranslatedRelease>,
+    problems: Vec<String>,
+}
+
+fn read_authored_releases_at(repo: &Repository, config: &Config, commit: &str) -> AuthoredReadings {
+    let mut out = AuthoredReadings::default();
+    let dir = directory_of(&config.releases);
+    let tree_files = repo
+        .git(&["ls-tree", "-r", "--full-tree", "--name-only", commit, &dir])
+        .map(|o| Repository::lines(&o))
+        .unwrap_or_default();
+
+    let mut release_dirs: IndexMap<String, Vec<String>> = IndexMap::new();
+    for path in tree_files {
+        let Some(rel) = path.strip_prefix(&dir) else {
+            continue;
+        };
+        if let Some((parent, file)) = rel.rsplit_once('/') {
+            release_dirs
+                .entry(format!("{dir}{parent}/"))
+                .or_default()
+                .push(file.to_owned());
+        }
+    }
+
+    for (rel_dir, beside) in release_dirs {
+        let release_path = format!("{rel_dir}{RELEASE_FILE_NAME}");
+        let Some(text) = repo.file_at(commit, &release_path) else {
+            continue;
+        };
+        let source = match parse_release(config, &release_path, &text) {
+            Ok(rel) => rel,
+            Err(problem) => {
+                out.problems.push(problem);
+                continue;
+            }
+        };
+        let checked = translation_problems(
+            config,
+            &rel_dir,
+            &source,
+            |p| repo.file_at(commit, p),
+            &beside,
+        );
+        out.problems.extend(checked.problems);
+        if let Some(rel) = checked.release {
+            out.items.push(rel);
+        }
+    }
+
+    out
+}
+
+fn release_tag_for_authored(config: &Config, package: Option<&str>, version: &str) -> String {
+    if let Some(pkg) = package.or(config.release.package.as_deref())
+        && config.packages.contains_key(pkg)
+    {
+        return config.release_tag_for(pkg, version);
+    }
+    if let Some(tag) = config.release.tag.as_deref() {
+        return tag.replace("{version}", version);
+    }
+    format!("v{version}")
+}
+
+fn added_commit_for(repo: &Repository, commit: &str, path: &str) -> String {
+    repo.git(&[
+        "log",
+        "--diff-filter=A",
+        "--format=%H",
+        "-1",
+        commit,
+        "--",
+        path,
+    ])
+    .ok()
+    .map(|s| s.trim().to_owned())
+    .filter(|s| !s.is_empty())
+    .or_else(|| {
+        repo.git(&["rev-parse", commit])
+            .ok()
+            .map(|s| s.trim().to_owned())
+    })
+    .unwrap_or_else(|| commit.to_owned())
+}
+
+fn extract_changelog_section(changelog: &str, version: &str) -> Option<String> {
+    let prefix = format!("## [{version}]");
+    let alt_prefix = format!("## {version}");
+    let mut lines = changelog.lines();
+    let mut in_section = false;
+    let mut body = Vec::new();
+
+    for line in &mut lines {
+        if line.starts_with("## ") {
+            if in_section {
+                break;
+            }
+            if line.starts_with(&prefix)
+                || line == alt_prefix
+                || line.starts_with(&format!("{alt_prefix} "))
+            {
+                in_section = true;
+            }
+            continue;
+        }
+        if in_section {
+            body.push(line);
+        }
+    }
+
+    if !in_section {
+        return None;
+    }
+    Some(body.join("\n").trim().to_owned())
+}
+
+fn resolve_github_repo(repo: &Repository) -> Result<String, Vec<String>> {
+    if let Ok(url) = repo.git(&["remote", "get-url", "origin"])
+        && let Some(slug) = parse_github_slug(url.trim())
+    {
+        return Ok(slug);
+    }
+    let output = Command::new("gh")
+        .args([
+            "repo",
+            "view",
+            "--json",
+            "nameWithOwner",
+            "--jq",
+            ".nameWithOwner",
+        ])
+        .current_dir(&repo.root)
+        .output()
+        .map_err(|e| vec![format!("failed to invoke gh repo view: {e}")])?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(vec![format!(
+            "cannot resolve GitHub repository slug from git origin or gh repo view: {stderr}"
+        )]);
+    }
+    let slug = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if slug.is_empty() {
+        return Err(vec![
+            "gh repo view returned empty repository slug".to_owned(),
+        ]);
+    }
+    Ok(slug)
+}
+
+pub(crate) fn parse_github_slug(url: &str) -> Option<String> {
+    let cleaned = url.trim().trim_end_matches(".git");
+    if let Some(rest) = cleaned.strip_prefix("git@github.com:") {
+        return Some(rest.to_owned());
+    }
+    if let Some(idx) = cleaned.find("github.com/") {
+        return Some(cleaned[idx + "github.com/".len()..].to_owned());
+    }
+    None
+}
+
+struct StagedAssets {
+    _dir: TempDir,
+    files: Vec<(String, std::path::PathBuf)>,
+}
+
+fn materialize_assets(
+    repo: &Repository,
+    commit: &str,
+    target: &PublishTarget,
+) -> Result<Option<StagedAssets>, Vec<String>> {
+    if target.asset_files.is_empty() {
+        return Ok(None);
+    }
+    let Some(rel_dir) = target.release_dir.as_deref() else {
+        return Ok(None);
+    };
+    let dir = tempfile::tempdir().map_err(|e| vec![format!("failed to create temp dir: {e}")])?;
+    let mut files = Vec::with_capacity(target.asset_files.len());
+    for file in &target.asset_files {
+        let repo_path = format!("{rel_dir}{file}");
+        let bytes = repo
+            .file_bytes_at(commit, &repo_path)
+            .map_err(|e| vec![e])?;
+        let dest = dir.path().join(file);
+        std::fs::write(&dest, bytes)
+            .map_err(|e| vec![format!("failed to write staged asset {file}: {e}")])?;
+        files.push((file.clone(), dest));
+    }
+    Ok(Some(StagedAssets { _dir: dir, files }))
+}
+
+fn render_release_body(owner_repo: &str, target: &PublishTarget) -> String {
+    if target.asset_files.is_empty() {
+        return format!("{}\n", target.body.trim_end());
+    }
+    let synthetic = Release {
+        package: target.package.clone(),
+        version: target.version.clone(),
+        date: String::new(),
+        title: target.title.clone(),
+        notes: Vec::new(),
+        body: target.body.clone(),
+        blocks: Vec::new(),
+        media: target.asset_files.clone(),
+    };
+    github_body_of(&synthetic, |file| {
+        format!(
+            "https://github.com/{owner_repo}/releases/download/{}/{}",
+            target.tag,
+            urlencoding::encode(file)
+        )
+    })
+}
+
+fn sync_release_on_github(
+    root: &Path,
+    owner_repo: &str,
+    target: &PublishTarget,
+    staging: &Option<StagedAssets>,
+) -> Result<String, Vec<String>> {
+    let body = render_release_body(owner_repo, target);
+    let notes_dir =
+        tempfile::tempdir().map_err(|e| vec![format!("failed to create temp dir: {e}")])?;
+    let notes_file = notes_dir.path().join("notes.md");
+    std::fs::write(&notes_file, &body)
+        .map_err(|e| vec![format!("failed to write release notes file: {e}")])?;
+
+    let existing = view_existing_release(root, &target.tag)?;
+    let expected_assets: BTreeSet<String> = target.asset_files.iter().cloned().collect();
+
+    if let Some(existing) = existing {
+        let mut changed = false;
+        let stale: Vec<String> = existing
+            .assets
+            .iter()
+            .map(|a| a.name.clone())
+            .filter(|name| !expected_assets.contains(name))
+            .collect();
+        for asset in stale {
+            run_gh(
+                root,
+                &["release", "delete-asset", &target.tag, &asset, "--yes"],
+            )?;
+            changed = true;
+        }
+
+        let current_assets: BTreeSet<String> =
+            existing.assets.into_iter().map(|a| a.name).collect();
+        if let Some(staged) = staging {
+            let to_upload: Vec<String> = staged
+                .files
+                .iter()
+                .filter(|(name, _)| !current_assets.contains(name))
+                .filter_map(|(_, path)| path.to_str().map(str::to_owned))
+                .collect();
+            if !to_upload.is_empty() {
+                let mut args = vec![
+                    "release".to_owned(),
+                    "upload".to_owned(),
+                    target.tag.clone(),
+                    "--clobber".to_owned(),
+                ];
+                args.extend(to_upload);
+                let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                run_gh(root, &arg_refs)?;
+                changed = true;
+            }
+        }
+
+        if existing.name != target.title || existing.body.trim_end() != body.trim_end() {
+            let notes_str = notes_file
+                .to_str()
+                .ok_or_else(|| vec!["invalid temporary notes path".to_owned()])?;
+            run_gh(
+                root,
+                &[
+                    "release",
+                    "edit",
+                    &target.tag,
+                    "--title",
+                    &target.title,
+                    "--notes-file",
+                    notes_str,
+                ],
+            )?;
+            changed = true;
+        }
+
+        return Ok(if changed {
+            "updated".to_owned()
+        } else {
+            "unchanged".to_owned()
+        });
+    }
+
+    let notes_str = notes_file
+        .to_str()
+        .ok_or_else(|| vec!["invalid temporary notes path".to_owned()])?;
+    let mut args = vec![
+        "release".to_owned(),
+        "create".to_owned(),
+        target.tag.clone(),
+        "--target".to_owned(),
+        target.target_commit.clone(),
+        "--title".to_owned(),
+        target.title.clone(),
+        "--notes-file".to_owned(),
+        notes_str.to_owned(),
+    ];
+    if let Some(staged) = staging {
+        for (_, path) in &staged.files {
+            if let Some(p) = path.to_str() {
+                args.push(p.to_owned());
+            }
+        }
+    }
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_gh(root, &arg_refs)?;
+    Ok("created".to_owned())
+}
+
+fn view_existing_release(root: &Path, tag: &str) -> Result<Option<ExistingGhRelease>, Vec<String>> {
+    let output = Command::new("gh")
+        .args(["release", "view", tag, "--json", "name,body,assets"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| vec![format!("failed to invoke gh release view: {e}")])?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.to_ascii_lowercase().contains("not found") || stderr.contains("release not found")
+        {
+            return Ok(None);
+        }
+        return Err(vec![format!(
+            "gh release view {tag} failed: {}",
+            stderr.trim()
+        )]);
+    }
+    let parsed: ExistingGhRelease = serde_json::from_slice(&output.stdout).map_err(|e| {
+        vec![format!(
+            "failed to parse gh release view JSON for {tag}: {e}"
+        )]
+    })?;
+    Ok(Some(parsed))
+}
+
+fn run_gh(root: &Path, args: &[&str]) -> Result<String, Vec<String>> {
+    let output = Command::new("gh")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|e| vec![format!("failed to invoke gh {}: {e}", args.join(" "))])?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        return Err(vec![format!("gh {} failed: {detail}", args.join(" "))]);
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}

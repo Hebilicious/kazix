@@ -11,4 +11,23 @@ name = "kazix"
 path = "src/main.rs"
 
 [dependencies]
+acid-cat-core.workspace = true
+indexmap.workspace = true
 kazix-core = { path = "../kazix-core" }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+time.workspace = true
+tokio.workspace = true
+urlencoding.workspace = true
+
+[dev-dependencies]
+cucumber.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[[test]]
+name = "cli_feature"
+harness = false
