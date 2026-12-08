@@ -1,0 +1,43 @@
+amends "../Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["solver"] = (module.cargoWorkspacePackage("packages/solver", "solver", "packages/solver/Cargo.lock")) {
+    changelog = null
+    version {
+      bump = "branch"
+      files {
+        new PatternVersionFile {
+          path = "apps/web/src/generated/solver-version.ts"
+          pattern = #"SOLVER_RELEASE_VERSION = "(?<version>[^"]+)""#
+        }
+      }
+    }
+  }
+  ["tooling"] = module.toolingPackage(new { ".github/**"; "docs/**"; "*.md" })
+  ["app"] = (module.webApp("apps/web")) {
+    paths = new { "**" }
+  }
+}
+
+derived {
+  ".moon/tasks/traced-inputs/"
+}
+
+release {
+  `package` = "app"
+  tag = "v{version}"
+  mode = "authored"
+  modules = "apps/web/src/whats-new/releases"
+  areas {
+    "Solver"
+    "Map"
+  }
+  languages {
+    new ReleaseLanguage {
+      tag = "fr"
+      since = "0.4.0"
+    }
+  }
+}

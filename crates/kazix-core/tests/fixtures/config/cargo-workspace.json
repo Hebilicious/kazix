@@ -1,0 +1,57 @@
+{
+  "packages": {
+    "kazix-core": {
+      "paths": [
+        "crates/kazix-core/src/**",
+        "crates/kazix-core/Cargo.toml"
+      ],
+      "version": {
+        "bump": "release",
+        "files": [
+          {
+            "format": "toml",
+            "path": "crates/kazix-core/Cargo.toml",
+            "table": "package",
+            "key": "version"
+          },
+          {
+            "format": "cargo-lock",
+            "path": "Cargo.lock",
+            "package": "kazix-core"
+          }
+        ]
+      },
+      "changelog": "crates/kazix-core/CHANGELOG.md"
+    },
+    "kazix-cli": {
+      "paths": [
+        "crates/kazix-cli/src/**",
+        "crates/kazix-cli/Cargo.toml"
+      ],
+      "version": {
+        "bump": "release",
+        "files": [
+          {
+            "format": "toml",
+            "path": "crates/kazix-cli/Cargo.toml",
+            "table": "package",
+            "key": "version"
+          },
+          {
+            "format": "cargo-lock",
+            "path": "Cargo.lock",
+            "package": "kazix-cli"
+          }
+        ]
+      },
+      "dependsOn": [
+        "kazix-core"
+      ],
+      "changelog": "crates/kazix-cli/CHANGELOG.md"
+    }
+  },
+  "release": {
+    "mode": "deterministic",
+    "postVersionCommand": "cargo fmt --all"
+  }
+}

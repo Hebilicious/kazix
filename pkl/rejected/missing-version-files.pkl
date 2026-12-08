@@ -1,0 +1,12 @@
+// pkl eval fails with: Type constraint
+amends "../Kazix.pkl"
+
+packages {
+  ["app"] {
+    paths { "**" }
+    version {
+      bump = "release"
+      files {}
+    }
+  }
+}

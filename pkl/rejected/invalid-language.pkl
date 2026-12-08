@@ -1,0 +1,11 @@
+// pkl eval fails with: Type constraint
+amends "../Kazix.pkl"
+
+release {
+  languages {
+    new ReleaseLanguage {
+      tag = "invalid_tag"
+      since = "0.1.0"
+    }
+  }
+}
