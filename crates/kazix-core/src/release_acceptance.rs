@@ -123,7 +123,6 @@ pub fn accept_release(
         });
     }
 
-    // Authored (or mixed) mode
     let note_map: IndexMap<&str, &Note> = readings
         .items
         .iter()
