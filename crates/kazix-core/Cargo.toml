@@ -1,0 +1,17 @@
+[package]
+name = "kazix-core"
+description = "Core Kazix release note, version synchronization, dependency cascade, and changelog engine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["native"]
+native = []
+
+[dependencies]
+indexmap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

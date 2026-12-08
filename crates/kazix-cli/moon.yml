@@ -1,0 +1,26 @@
+language: "rust"
+layer: "application"
+
+project:
+  title: "kazix-cli"
+  description: "Static Rust CLI binary for Kazix built on AcidCat core-rust."
+
+tasks:
+  check:
+    description: "Check formatting and Clippy lints for kazix-cli."
+    script: "cargo fmt -p kazix-cli -- --check && cargo clippy -p kazix-cli --all-targets -- -D warnings"
+    inputs:
+      - "Cargo.toml"
+      - "src/**/*.rs"
+      - "tests/**/*.rs"
+    toolchains: ["system"]
+
+  test:
+    description: "Run all kazix-cli tests."
+    command: "cargo"
+    args: ["test", "-p", "kazix-cli"]
+    inputs:
+      - "Cargo.toml"
+      - "src/**/*.rs"
+      - "tests/**/*"
+    toolchains: ["system"]

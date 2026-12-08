@@ -1,0 +1,13 @@
+[package]
+name = "kazix-app"
+description = "Cloudflare Worker GitHub App for file-gated Kazix automation and Actions OIDC token exchange."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kazix-core = { path = "../kazix-core", default-features = false }

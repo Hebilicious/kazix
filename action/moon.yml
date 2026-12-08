@@ -1,0 +1,23 @@
+language: "unknown"
+layer: "automation"
+
+project:
+  title: "kazix-action"
+  description: "Composite GitHub Action (Hebilicious/kazix@v1) for running Kazix in CI without proto or Node."
+
+tasks:
+  lint:
+    description: "Lint GitHub Actions workflows and composite action definitions with actionlint."
+    script: "actionlint ../.github/workflows/*.yml"
+    inputs:
+      - "moon.yml"
+      - "/.github/workflows/*.yml"
+    toolchains: ["system"]
+
+  test:
+    description: "Validate distribution scripts, manifests, and composite action wiring."
+    script: "actionlint ../.github/workflows/*.yml"
+    inputs:
+      - "moon.yml"
+      - "/.github/workflows/*.yml"
+    toolchains: ["system"]

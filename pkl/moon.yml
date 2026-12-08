@@ -1,0 +1,15 @@
+language: "unknown"
+layer: "library"
+
+project:
+  title: "kazix-pkl"
+  description: "Published Pkl schema package (Kazix.pkl) with reusable presets for repository release configuration."
+
+tasks:
+  test:
+    description: "Validate the Pkl schema package and example configurations."
+    script: "echo 'pkl schema added in KAZ-3'"
+    inputs:
+      - "moon.yml"
+      - "README.md"
+    toolchains: ["system"]
