@@ -239,7 +239,6 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
         ));
     }
 
-    let mut has_release_package = false;
     for (name, pkg) in &config.packages {
         if name.trim().is_empty() {
             return Err(format!("{source_name}: package name must not be empty"));
@@ -276,9 +275,6 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
             ));
         }
         if let Some(version) = &pkg.version {
-            if version.bump == BumpTiming::Release {
-                has_release_package = true;
-            }
             if version.files.is_empty() {
                 return Err(format!(
                     "{source_name}: packages.{name}.version.files must not be empty"
@@ -311,19 +307,12 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
                 "{source_name}: release.tag must contain {{version}}"
             ));
         }
-    } else {
-        if !has_release_package {
-            return Err(format!(
-                "{source_name}: at least one package must configure version.bump = \"release\" when release.package is omitted"
-            ));
-        }
-        if let Some(tag) = &config.release.tag
-            && !tag.contains("{version}")
-        {
-            return Err(format!(
-                "{source_name}: release.tag must contain {{version}}"
-            ));
-        }
+    } else if let Some(tag) = &config.release.tag
+        && !tag.contains("{version}")
+    {
+        return Err(format!(
+            "{source_name}: release.tag must contain {{version}}"
+        ));
     }
 
     if let Some(areas) = &config.release.areas
