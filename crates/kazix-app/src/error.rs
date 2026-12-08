@@ -34,4 +34,15 @@ impl AppError {
             Self::Internal(_) => 500,
         }
     }
+
+    pub fn public_message(&self) -> String {
+        match self {
+            Self::BadRequest(_)
+            | Self::Unauthorized(_)
+            | Self::Forbidden(_)
+            | Self::NotFound(_) => self.to_string(),
+            Self::Upstream(_) => "upstream GitHub API error".to_owned(),
+            Self::Internal(_) => "internal server error".to_owned(),
+        }
+    }
 }

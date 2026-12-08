@@ -49,7 +49,8 @@ mod worker_entry {
     }
 
     fn json_error_response(err: &AppError) -> Result<Response> {
-        let body = serde_json::json!({ "error": err.to_string() });
+        worker::console_error!("{err}");
+        let body = serde_json::json!({ "error": err.public_message() });
         Ok(Response::from_json(&body)?.with_status(err.status_code()))
     }
 

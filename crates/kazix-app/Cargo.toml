@@ -22,6 +22,7 @@ sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 time.workspace = true
+urlencoding.workspace = true
 worker.workspace = true
 
 [dev-dependencies]

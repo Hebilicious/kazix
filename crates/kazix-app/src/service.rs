@@ -80,7 +80,7 @@ pub struct TokenExchangeResponse {
 
 enum RepoConfigState {
     Absent,
-    PklOnly { app: AppConfig },
+    PklWithoutJson,
     Parsed(Box<Config>),
 }
 
@@ -127,9 +127,10 @@ async fn load_repo_config(
             .map_err(|e| AppError::BadRequest(format!("invalid kazix.json: {e}")))?;
         return Ok(RepoConfigState::Parsed(Box::new(cfg)));
     }
-    if let Some(pkl_text) = github
+    if github
         .get_file(token, owner, repo, git_ref, "kazix.pkl")
         .await?
+        .is_some()
     {
         if let Some(fallback_json) = github
             .get_file(token, owner, repo, git_ref, ".kazix/config.json")
@@ -139,52 +140,9 @@ async fn load_repo_config(
                 .map_err(|e| AppError::BadRequest(format!("invalid .kazix/config.json: {e}")))?;
             return Ok(RepoConfigState::Parsed(Box::new(cfg)));
         }
-        return Ok(RepoConfigState::PklOnly {
-            app: parse_pkl_app_policy(&pkl_text),
-        });
+        return Ok(RepoConfigState::PklWithoutJson);
     }
     Ok(RepoConfigState::Absent)
-}
-
-fn parse_pkl_app_policy(pkl_text: &str) -> AppConfig {
-    let mut app = AppConfig::default();
-    let mut in_app_block = false;
-    for raw in pkl_text.lines() {
-        let line = raw.trim();
-        if line.starts_with("app") && line.contains('{') {
-            in_app_block = true;
-            continue;
-        }
-        if in_app_block && line == "}" {
-            in_app_block = false;
-            continue;
-        }
-        if !in_app_block {
-            continue;
-        }
-        if let Some(val) = line
-            .strip_prefix("enabled")
-            .and_then(|r| r.trim().strip_prefix('='))
-        {
-            if val.trim() == "false" {
-                app.enabled = false;
-            }
-        } else if let Some(val) = line
-            .strip_prefix("oidcToken")
-            .and_then(|r| r.trim().strip_prefix('='))
-        {
-            if val.trim() == "false" {
-                app.oidc_token = false;
-            }
-        } else if let Some(val) = line
-            .strip_prefix("webhookReleasePr")
-            .and_then(|r| r.trim().strip_prefix('='))
-            && val.trim() == "false"
-        {
-            app.webhook_release_pr = false;
-        }
-    }
-    app
 }
 
 pub async fn handle_push_webhook(
@@ -232,24 +190,21 @@ pub async fn handle_push_webhook(
         }
     };
 
-    let (token, _) = rt
+    let (read_token, _) = rt
         .github
         .create_installation_token(
             &app_jwt,
             installation_id,
             repo,
-            serde_json::json!({ "contents": "write", "pull_requests": "write" }),
+            serde_json::json!({ "contents": "read" }),
         )
         .await?;
 
-    let cfg = match load_repo_config(rt.github, &token, owner, repo, &payload.after).await? {
+    let cfg = match load_repo_config(rt.github, &read_token, owner, repo, &payload.after).await? {
         RepoConfigState::Absent => {
             return Ok(skipped_webhook("ignored", "repository has no kazix config"));
         }
-        RepoConfigState::PklOnly { app } => {
-            if !app.enabled || !app.webhook_release_pr {
-                return Ok(skipped_webhook("ignored", "app automation is disabled"));
-            }
+        RepoConfigState::PklWithoutJson => {
             return Ok(skipped_webhook(
                 "skipped",
                 "kazix.pkl without kazix.json requires Action/CLI release-pr evaluation",
@@ -268,7 +223,7 @@ pub async fn handle_push_webhook(
     let Some(base_commit) = rt
         .github
         .get_ref_commit(
-            &token,
+            &read_token,
             owner,
             repo,
             &format!("heads/{}", payload.repository.default_branch),
@@ -282,7 +237,7 @@ pub async fn handle_push_webhook(
 
     let tree_entries = rt
         .github
-        .list_tree(&token, owner, repo, &base_commit.tree_sha)
+        .list_tree(&read_token, owner, repo, &base_commit.tree_sha)
         .await?;
     let notes_dir = directory_of(&cfg.notes);
     let mut notes = Vec::new();
@@ -295,7 +250,7 @@ pub async fn handle_push_webhook(
         };
         let Some(text) = rt
             .github
-            .get_file(&token, owner, repo, &payload.after, &entry.path)
+            .get_file(&read_token, owner, repo, &payload.after, &entry.path)
             .await?
         else {
             continue;
@@ -329,7 +284,7 @@ pub async fn handle_push_webhook(
     for path in needed_paths {
         let contents = rt
             .github
-            .get_file(&token, owner, repo, &payload.after, &path)
+            .get_file(&read_token, owner, repo, &payload.after, &path)
             .await?;
         file_cache.insert(path, contents);
     }
@@ -346,6 +301,16 @@ pub async fn handle_push_webhook(
     if !computed.plan.has_release {
         return Ok(skipped_webhook("noop", "no versioned package bumps due"));
     }
+
+    let (token, _) = rt
+        .github
+        .create_installation_token(
+            &app_jwt,
+            installation_id,
+            repo,
+            serde_json::json!({ "contents": "write", "pull_requests": "write" }),
+        )
+        .await?;
 
     let release_branch = format!("kazix-release/{}", payload.repository.default_branch);
     let existing_release_ref = rt
@@ -511,17 +476,29 @@ pub async fn handle_oidc_token_exchange(
         .github
         .get_repo_metadata(&read_token, owner, repo)
         .await?;
-    let app_policy =
-        match load_repo_config(rt.github, &read_token, owner, repo, &meta.default_branch).await? {
-            RepoConfigState::Absent => {
-                return Err(AppError::Forbidden(format!(
-                    "{} has no kazix.json or kazix.pkl on {}",
-                    claims.repository, meta.default_branch
-                )));
-            }
-            RepoConfigState::PklOnly { app } => app,
-            RepoConfigState::Parsed(cfg) => cfg.app,
-        };
+    let app_policy = match load_repo_config(
+        rt.github,
+        &read_token,
+        owner,
+        repo,
+        &meta.default_branch,
+    )
+    .await?
+    {
+        RepoConfigState::Absent => {
+            return Err(AppError::Forbidden(format!(
+                "{} has no kazix.json or kazix.pkl on {}",
+                claims.repository, meta.default_branch
+            )));
+        }
+        RepoConfigState::PklWithoutJson => {
+            return Err(AppError::Forbidden(format!(
+                "{} uses kazix.pkl without .kazix/config.json; commit canonical .kazix/config.json policy for OIDC token exchange",
+                claims.repository
+            )));
+        }
+        RepoConfigState::Parsed(cfg) => cfg.app,
+    };
 
     if !app_policy.enabled || !app_policy.oidc_token {
         return Err(AppError::Forbidden(format!(
@@ -580,8 +557,7 @@ pub async fn handle_oidc_token_exchange(
 
 fn ref_is_allowed(app: &AppConfig, git_ref: &str, default_branch: &str) -> bool {
     if app.allowed_refs.is_empty() {
-        return git_ref == format!("refs/heads/{default_branch}")
-            || matches_glob(git_ref, "refs/tags/v*");
+        return git_ref == format!("refs/heads/{default_branch}");
     }
     app.allowed_refs
         .iter()

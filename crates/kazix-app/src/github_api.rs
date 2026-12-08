@@ -384,7 +384,13 @@ impl GitHubClient for WorkerHttpClient {
         file_path: &str,
     ) -> BoxFuture<'_, Option<String>> {
         let tok = token.to_owned();
-        let path = format!("/repos/{owner}/{repo}/contents/{file_path}?ref={git_ref}");
+        let encoded_path: String = file_path
+            .split('/')
+            .map(|seg| urlencoding::encode(seg).into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        let encoded_ref = urlencoding::encode(git_ref);
+        let path = format!("/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}");
         Box::pin(async move {
             let headers = worker::Headers::new();
             headers
@@ -438,6 +444,8 @@ impl GitHubClient for WorkerHttpClient {
             #[derive(Deserialize)]
             struct TreeResp {
                 tree: Vec<TreeItem>,
+                #[serde(default)]
+                truncated: bool,
             }
             #[derive(Deserialize)]
             struct TreeItem {
@@ -456,6 +464,11 @@ impl GitHubClient for WorkerHttpClient {
                     None,
                 )
                 .await?;
+            if parsed.as_ref().is_some_and(|t| t.truncated) {
+                return Err(AppError::Upstream(
+                    "repository git tree response was truncated".to_owned(),
+                ));
+            }
             Ok(parsed
                 .map(|t| {
                     t.tree

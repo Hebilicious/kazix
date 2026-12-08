@@ -415,6 +415,20 @@ async fn webhook_non_kazix_repo_returns_instant_200_noop() {
     assert!(res.pr_url.is_none());
     let state = mock.state.lock().unwrap();
     assert_eq!(state.created_pr_count, 0);
+    assert_eq!(
+        state.minted_token_requests,
+        vec![(
+            "plain-repo".to_owned(),
+            serde_json::json!({ "contents": "read" })
+        )]
+    );
+
+    let err_up = AppError::Upstream("GitHub API /secret returned 500: raw trace".to_owned());
+    assert_eq!(err_up.public_message(), "upstream GitHub API error");
+    assert!(!err_up.public_message().contains("raw trace"));
+    let err_int = AppError::Internal("secret key parse details".to_owned());
+    assert_eq!(err_int.public_message(), "internal server error");
+    assert!(!err_int.public_message().contains("secret key"));
 }
 
 #[tokio::test]
@@ -664,8 +678,40 @@ async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
         "kazix.pkl".to_owned(),
         "amends \"package://github.com/Hebilicious/kazix/pkl/0.1.0/Kazix.pkl\"\n".to_owned(),
     );
-    let ok_pkl = handle_oidc_token_exchange(&rt, &format!("Bearer {valid_jwt}"), b"")
+    let err = handle_oidc_token_exchange(&rt, &format!("Bearer {valid_jwt}"), b"")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Forbidden(_)), "{err}");
+
+    mock.state.lock().unwrap().files.insert(
+        ".kazix/config.json".to_owned(),
+        serde_json::json!({
+            "packages": {
+                "core": {
+                    "paths": ["src/**"],
+                    "version": {
+                        "bump": "release",
+                        "files": [{ "format": "json", "path": "package.json", "key": "version" }]
+                    }
+                }
+            }
+        })
+        .to_string(),
+    );
+    let ok_default_main = handle_oidc_token_exchange(&rt, &format!("Bearer {valid_jwt}"), b"")
         .await
         .unwrap();
-    assert_eq!(ok_pkl.token, "ghs_scoped_gommage");
+    assert_eq!(ok_default_main.token, "ghs_scoped_gommage");
+
+    let tag_ref = make_oidc(
+        "kazix-app",
+        "refs/tags/v1.0.0",
+        "Hebilicious/gommage/.github/workflows/release.yml@refs/tags/v1.0.0",
+        TEST_NOW_2026_10_08_UTC + 300,
+        "Hebilicious/gommage",
+    );
+    let err = handle_oidc_token_exchange(&rt, &format!("Bearer {tag_ref}"), b"")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Forbidden(_)), "{err}");
 }
