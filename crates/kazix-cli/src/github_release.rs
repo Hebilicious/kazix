@@ -179,7 +179,6 @@ fn collect_publish_targets(
         });
     }
 
-    // Deterministic packages without an authored release document publish their latest CHANGELOG section.
     for (pkg_name, pkg_cfg) in &config.packages {
         if pkg_cfg.version.is_none() {
             continue;
