@@ -33,6 +33,29 @@ pub fn drop_note(repo: &Repository, name: &str, into: Option<&str>) -> Refusable
         return Refusable::NotesUnreadable(readings.problems);
     }
 
+    if !readings.items.iter().any(|note| note.name == name) {
+        return Refusable::Refused(vec![format!(
+            "{name} is not a note in {}",
+            directory_of(&config.notes)
+        )]);
+    }
+
+    let note_path = note_path_of(&config, name);
+    let removal = FileChange::Remove {
+        path: note_path.clone(),
+    };
+
+    if !at_base.contains(&note_path) {
+        if let Err(err) = commit_files(&repo.root, &[removal]) {
+            return Refusable::Refused(vec![err]);
+        }
+        return Refusable::Done(DroppedNote {
+            removed: name.to_owned(),
+            recorder: String::new(),
+            drops: Vec::new(),
+        });
+    }
+
     let added: Vec<_> = readings
         .items
         .iter()
@@ -68,29 +91,7 @@ pub fn drop_note(repo: &Repository, name: &str, into: Option<&str>) -> Refusable
         return Refusable::Refused(vec![msg]);
     };
 
-    if !readings.items.iter().any(|note| note.name == name) {
-        return Refusable::Refused(vec![format!(
-            "{name} is not a note in {}",
-            directory_of(&config.notes)
-        )]);
-    }
-
-    let note_path = note_path_of(&config, name);
     let recorder_path = note_path_of(&config, &recorder.name);
-    let removal = FileChange::Remove {
-        path: note_path.clone(),
-    };
-
-    if !at_base.contains(&note_path) {
-        if let Err(err) = commit_files(&repo.root, &[removal]) {
-            return Refusable::Refused(vec![err]);
-        }
-        return Refusable::Done(DroppedNote {
-            removed: name.to_owned(),
-            recorder: recorder_path,
-            drops: recorder.drops.clone(),
-        });
-    }
 
     let mut drops_set: BTreeSet<String> = recorder.drops.iter().cloned().collect();
     drops_set.insert(name.to_owned());
