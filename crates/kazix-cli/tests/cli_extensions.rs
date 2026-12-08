@@ -134,6 +134,18 @@ if [ "$cmd" = "release" ] && [ "$sub" = "create" ]; then
   printf '{{"name":"%s","body":"created","assets":[]}}\n' "$tag" > "$MOCK/releases/$tag.json"
   exit 0
 fi
+if [ "$cmd" = "release" ] && [ "$sub" = "upload" ]; then
+  printf '%s\n' "$*" >> "$MOCK/release-calls.log"
+  exit 0
+fi
+if [ "$cmd" = "release" ] && [ "$sub" = "edit" ]; then
+  printf '%s\n' "$*" >> "$MOCK/release-calls.log"
+  exit 0
+fi
+if [ "$cmd" = "release" ] && [ "$sub" = "delete-asset" ]; then
+  printf '%s\n' "$*" >> "$MOCK/release-calls.log"
+  exit 0
+fi
 if [ "$cmd" = "pr" ] && [ "$sub" = "list" ]; then
   if [ -f "$MOCK/prs/existing.json" ]; then
     cat "$MOCK/prs/existing.json"
@@ -439,4 +451,129 @@ fn cli_ci_release_pr_creates_and_updates_pr_with_hook_and_outputs() {
     let pr_log = fs::read_to_string(env.gh_mock.join("pr-calls.log")).unwrap();
     assert!(pr_log.contains("pr create"), "{pr_log}");
     assert!(pr_log.contains("pr edit 42"), "{pr_log}");
+}
+
+#[test]
+fn cli_github_release_preserves_external_deterministic_assets_uploads_mp4_and_reuploads_changed_digest()
+ {
+    // 1. Deterministic existing release must keep external assets (no delete-asset).
+    let det_config = serde_json::json!({
+        "packages": {
+            "core": {
+                "paths": ["packages/core/**"],
+                "changelog": "packages/core/CHANGELOG.md",
+                "tag": "v{version}",
+                "version": {
+                    "bump": "release",
+                    "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
+                }
+            }
+        },
+        "release": { "mode": "deterministic" }
+    });
+    let det_env = TestEnv::new(det_config);
+    det_env.write(
+        "packages/core/package.json",
+        r#"{"name":"core","version":"0.2.0"}"#,
+    );
+    det_env.write(
+        "packages/core/CHANGELOG.md",
+        "# core\n\n## 0.2.0 (2026-10-08)\n\n### Features\n\n- Added binary.\n",
+    );
+    det_env.commit_all("release 0.2.0");
+
+    fs::create_dir_all(det_env.gh_mock.join("releases")).unwrap();
+    fs::write(
+        det_env.gh_mock.join("releases/v0.2.0.json"),
+        serde_json::json!({
+            "name": "v0.2.0",
+            "body": "### Features\n\n- Added binary.",
+            "assets": [{ "name": "kazix-v0.2.0-linux-x86_64.tar.gz", "digest": "sha256:abc" }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let det_out = det_env.kazix(&["github-release", "--commit", "main"]);
+    assert!(
+        det_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&det_out.stdout)
+    );
+    let release_calls =
+        fs::read_to_string(det_env.gh_mock.join("release-calls.log")).unwrap_or_default();
+    assert!(
+        !release_calls.contains("delete-asset"),
+        "deterministic release unexpectedly pruned external asset: {release_calls}"
+    );
+
+    // 2. Authored release with video fallback stages both .webm and .mp4 and re-uploads on digest mismatch.
+    let authored_config = serde_json::json!({
+        "packages": {
+            "app": {
+                "paths": ["src/**"],
+                "version": {
+                    "bump": "release",
+                    "files": [{ "format": "json", "path": "package.json", "key": "version" }]
+                }
+            }
+        },
+        "release": { "package": "app", "mode": "authored" }
+    });
+    let auth_env = TestEnv::new(authored_config);
+    auth_env.write("package.json", r#"{"name":"app","version":"0.2.0"}"#);
+    auth_env.write(
+        ".kazix/releases/0.2.0/release.md",
+        "---\nversion: 0.2.0\ndate: 2026-10-08\ntitle: Video Release\nnotes: []\n---\n\nWalkthrough.\n\n![Demo clip](./clip.webm)\n",
+    );
+    let media_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../kazix-core/tests/fixtures/media");
+    fs::write(
+        auth_env.repo.path().join(".kazix/releases/0.2.0/clip.webm"),
+        b"webm-bytes-v1",
+    )
+    .unwrap();
+    fs::copy(
+        media_dir.join("clip.mp4"),
+        auth_env.repo.path().join(".kazix/releases/0.2.0/clip.mp4"),
+    )
+    .unwrap();
+    auth_env.commit_all("authored 0.2.0");
+
+    let first_create = auth_env.kazix(&["github-release", "--commit", "main"]);
+    assert!(
+        first_create.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first_create.stdout)
+    );
+    let create_log = fs::read_to_string(auth_env.gh_mock.join("release-calls.log")).unwrap();
+    assert!(create_log.contains("clip.webm"), "{create_log}");
+    assert!(create_log.contains("clip.mp4"), "{create_log}");
+
+    fs::write(
+        auth_env.gh_mock.join("releases/v0.2.0.json"),
+        serde_json::json!({
+            "name": "Video Release",
+            "body": "Walkthrough.\n\n[▶ Demo clip](https://github.com/owner/repo/releases/download/v0.2.0/clip.mp4)",
+            "assets": [
+                { "name": "clip.webm", "digest": "sha256:stale_digest" },
+                { "name": "clip.mp4", "digest": "sha256:stale_mp4_digest" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let reupload = auth_env.kazix(&["github-release", "--commit", "main"]);
+    assert!(
+        reupload.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reupload.stdout)
+    );
+    let all_calls = fs::read_to_string(auth_env.gh_mock.join("release-calls.log")).unwrap();
+    assert!(
+        all_calls.contains("release upload v0.2.0 --clobber"),
+        "{all_calls}"
+    );
+    assert!(all_calls.contains("clip.mp4"), "{all_calls}");
+    assert!(all_calls.contains("clip.webm"), "{all_calls}");
 }
