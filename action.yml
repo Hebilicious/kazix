@@ -1,0 +1,220 @@
+name: "Kazix"
+description: "Run Kazix release management and CI automation without proto or Node."
+
+inputs:
+  version:
+    description: "Kazix release version to install (semver without leading v, or 'latest')."
+    required: false
+    default: "0.1.0"
+  command:
+    description: "Kazix command to execute."
+    required: false
+    default: "ci release-pr"
+  base:
+    description: "Base branch override."
+    required: false
+    default: ""
+  token:
+    description: "Explicit GitHub token. When omitted and oidc-url is set, exchanges an Actions OIDC JWT."
+    required: false
+    default: ""
+  oidc-url:
+    description: "Base URL of the Kazix GitHub App Worker for OIDC /token exchange."
+    required: false
+    default: ""
+  oidc-audience:
+    description: "Audience requested for the GitHub Actions OIDC token."
+    required: false
+    default: "kazix-app"
+  post-version-command:
+    description: "Optional command executed after bumping versions during ci release-pr."
+    required: false
+    default: ""
+  args:
+    description: "Additional CLI arguments appended to the Kazix command."
+    required: false
+    default: ""
+  working-directory:
+    description: "Working directory in which to run Kazix."
+    required: false
+    default: "."
+
+outputs:
+  has_pending:
+    description: "Whether ci release-pr detected pending releasable notes."
+    value: ${{ steps.run-kazix.outputs.has_pending }}
+  bumped_packages:
+    description: "JSON array of package names bumped by ci release-pr."
+    value: ${{ steps.run-kazix.outputs.bumped_packages }}
+  pr_url:
+    description: "Pull request URL created or updated by ci release-pr."
+    value: ${{ steps.run-kazix.outputs.pr_url }}
+  binary:
+    description: "Path to the installed kazix binary."
+    value: ${{ steps.install.outputs.binary }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: install
+      name: Install and cache kazix
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        uname_s="$(uname -s)"
+        case "$uname_s" in
+          Linux*) os="linux"; ext="tar.gz"; bin_name="kazix" ;;
+          Darwin*) os="macos"; ext="tar.gz"; bin_name="kazix" ;;
+          MINGW*|MSYS*|CYGWIN*|Windows_NT*) os="windows"; ext="zip"; bin_name="kazix.exe" ;;
+          *) echo "Unsupported OS: $uname_s" >&2; exit 1 ;;
+        esac
+
+        uname_m="$(uname -m)"
+        case "$uname_m" in
+          x86_64|amd64) arch="x86_64" ;;
+          aarch64|arm64) arch="aarch64" ;;
+          *) echo "Unsupported architecture: $uname_m" >&2; exit 1 ;;
+        esac
+
+        case "${os}-${arch}" in
+          linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64) ;;
+          *) echo "Unsupported Kazix target: ${os}-${arch}" >&2; exit 1 ;;
+        esac
+
+        version="${INPUT_VERSION#v}"
+        if [ "$version" = "latest" ] || [ -z "$version" ]; then
+          api_url="https://api.github.com/repos/Hebilicious/kazix/releases/latest"
+          tag="$(curl -fsSL "$api_url" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+          version="${tag#v}"
+        fi
+        if [ -z "$version" ]; then
+          echo "Unable to resolve kazix release version" >&2
+          exit 1
+        fi
+
+        cache_dir="${RUNNER_TOOL_CACHE:-/tmp}/kazix/${version}/${os}-${arch}"
+        bin_path="${cache_dir}/${bin_name}"
+
+        if [ ! -x "$bin_path" ]; then
+          mkdir -p "$cache_dir"
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+
+          asset="kazix-v${version}-${os}-${arch}.${ext}"
+          base_url="https://github.com/Hebilicious/kazix/releases/download/v${version}"
+          curl -fsSL "${base_url}/${asset}" -o "${tmp_dir}/${asset}"
+          curl -fsSL "${base_url}/SHA256SUMS.txt" -o "${tmp_dir}/SHA256SUMS.txt"
+
+          expected="$(grep "  ${asset}$" "${tmp_dir}/SHA256SUMS.txt" | awk '{print $1}')"
+          if [ -z "$expected" ]; then
+            echo "Missing checksum for ${asset} in SHA256SUMS.txt" >&2
+            exit 1
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            actual="$(sha256sum "${tmp_dir}/${asset}" | awk '{print $1}')"
+          else
+            actual="$(shasum -a 256 "${tmp_dir}/${asset}" | awk '{print $1}')"
+          fi
+          if [ "$actual" != "$expected" ]; then
+            echo "Checksum mismatch for ${asset}" >&2
+            exit 1
+          fi
+
+          if [ "$ext" = "zip" ]; then
+            unzip -q -o "${tmp_dir}/${asset}" -d "$cache_dir"
+          else
+            tar -xzf "${tmp_dir}/${asset}" -C "$cache_dir"
+            chmod +x "$bin_path"
+          fi
+        fi
+
+        echo "$cache_dir" >> "$GITHUB_PATH"
+        echo "binary=${bin_path}" >> "$GITHUB_OUTPUT"
+
+    - id: token
+      name: Resolve GitHub token
+      shell: bash
+      env:
+        INPUT_TOKEN: ${{ inputs.token }}
+        OIDC_URL: ${{ inputs.oidc-url }}
+        OIDC_AUDIENCE: ${{ inputs.oidc-audience }}
+        FALLBACK_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        if [ -n "$INPUT_TOKEN" ]; then
+          echo "::add-mask::${INPUT_TOKEN}"
+          echo "token=${INPUT_TOKEN}" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        if [ -n "$OIDC_URL" ]; then
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "id-token: write permission is required for OIDC token exchange" >&2
+            exit 1
+          fi
+          sep="&"
+          case "$ACTIONS_ID_TOKEN_REQUEST_URL" in
+            *\?*) sep="&" ;;
+            *) sep="?" ;;
+          esac
+          oidc_jwt="$(
+            curl -fsSL \
+              -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}${sep}audience=${OIDC_AUDIENCE}" \
+              | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+          )"
+          if [ -z "$oidc_jwt" ]; then
+            echo "Failed to acquire GitHub Actions OIDC token" >&2
+            exit 1
+          fi
+          echo "::add-mask::${oidc_jwt}"
+          resp="$(
+            curl -fsSL -X POST \
+              -H "Authorization: Bearer ${oidc_jwt}" \
+              -H "Content-Type: application/json" \
+              -d "{\"repository\":\"${GITHUB_REPOSITORY}\"}" \
+              "${OIDC_URL%/}/token"
+          )"
+          minted="$(printf '%s' "$resp" | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+          if [ -z "$minted" ]; then
+            echo "Kazix App /token exchange returned no token" >&2
+            exit 1
+          fi
+          echo "::add-mask::${minted}"
+          echo "token=${minted}" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        echo "token=${FALLBACK_TOKEN}" >> "$GITHUB_OUTPUT"
+
+    - id: run-kazix
+      name: Run kazix
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        KAZIX_BIN: ${{ steps.install.outputs.binary }}
+        KAZIX_COMMAND: ${{ inputs.command }}
+        KAZIX_BASE: ${{ inputs.base }}
+        KAZIX_POST_VERSION_COMMAND: ${{ inputs.post-version-command }}
+        KAZIX_ARGS: ${{ inputs.args }}
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+        GITHUB_TOKEN: ${{ steps.token.outputs.token }}
+      run: |
+        set -euo pipefail
+        read -r -a cmd_parts <<< "$KAZIX_COMMAND"
+        cli_args=("${cmd_parts[@]}")
+
+        if [ -n "$KAZIX_BASE" ]; then
+          cli_args+=("--base" "$KAZIX_BASE")
+        fi
+        if [ -n "$KAZIX_POST_VERSION_COMMAND" ]; then
+          cli_args+=("--post-version-command" "$KAZIX_POST_VERSION_COMMAND")
+        fi
+        if [ -n "$KAZIX_ARGS" ]; then
+          read -r -a extra_parts <<< "$KAZIX_ARGS"
+          cli_args+=("${extra_parts[@]}")
+        fi
+
+        "$KAZIX_BIN" "${cli_args[@]}"

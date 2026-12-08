@@ -11,6 +11,7 @@ tasks:
     script: "actionlint ../.github/workflows/*.yml tests/fixture-workflow.yml"
     inputs:
       - "action.yml"
+      - "/action.yml"
       - "moon.yml"
       - "tests/fixture-workflow.yml"
       - "/.github/workflows/*.yml"
@@ -22,6 +23,8 @@ tasks:
     args: ["tests/verify-dist.nu"]
     inputs:
       - "action.yml"
+      - "/action.yml"
+      - "/pkl/PklProject"
       - "moon.yml"
       - "tests/**/*"
       - "/.github/workflows/*.yml"
