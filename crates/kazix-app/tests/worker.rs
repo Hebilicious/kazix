@@ -22,7 +22,7 @@ use rsa::sha2::Sha256 as RsaSha256;
 use rsa::signature::{SignatureEncoding, Signer, Verifier};
 use sha2::Sha256;
 
-const TEST_NOW: u64 = 1_791_417_600; // 2026-10-08T00:00:00Z
+const TEST_NOW_2026_10_08_UTC: u64 = 1_791_417_600;
 
 struct EphemeralRsaKeys {
     pkcs8_pem: String,
@@ -360,7 +360,6 @@ async fn webhook_hmac_and_jwt_support_both_pkcs1_and_pkcs8() {
     let missing = verify_webhook_signature("whsec_test_secret", "md5=1234", body).unwrap_err();
     assert_eq!(missing.status_code(), 401);
 
-    // Mint App JWT with PKCS#1 (GitHub App default) and PKCS#8 and verify both.
     let n_bytes = URL_SAFE_NO_PAD.decode(&app_keys.jwk.n).unwrap();
     let e_bytes = URL_SAFE_NO_PAD.decode(&app_keys.jwk.e).unwrap();
     let pkcs1_pub = rsa::pkcs1::RsaPublicKey {
@@ -373,7 +372,7 @@ async fn webhook_hmac_and_jwt_support_both_pkcs1_and_pkcs8() {
     let verifier = VerifyingKey::<RsaSha256>::new(pub_key);
 
     for pem in [&app_keys.pkcs1_pem, &app_keys.pkcs8_pem] {
-        let jwt = mint_app_jwt("123456", pem, TEST_NOW).unwrap();
+        let jwt = mint_app_jwt("123456", pem, TEST_NOW_2026_10_08_UTC).unwrap();
         let parts: Vec<&str> = jwt.split('.').collect();
         assert_eq!(parts.len(), 3);
         let msg = format!("{}.{}", parts[0], parts[1]);
@@ -398,7 +397,7 @@ async fn webhook_non_kazix_repo_returns_instant_200_noop() {
         env: test_env(&app_keys.pkcs1_pem),
         github: &mock,
         jwks: &mock,
-        now_secs: TEST_NOW,
+        now_secs: TEST_NOW_2026_10_08_UTC,
     };
 
     let payload = serde_json::to_vec(&serde_json::json!({
@@ -476,7 +475,7 @@ async fn webhook_creates_and_updates_release_pr_with_internal_folding() {
         env: test_env(&app_keys.pkcs1_pem),
         github: &mock,
         jwks: &mock,
-        now_secs: TEST_NOW,
+        now_secs: TEST_NOW_2026_10_08_UTC,
     };
 
     let payload = serde_json::to_vec(&serde_json::json!({
@@ -502,7 +501,6 @@ async fn webhook_creates_and_updates_release_pr_with_internal_folding() {
         let s = mock.state.lock().unwrap();
         assert_eq!(s.created_pr_count, 1);
         assert_eq!(s.updated_pr_count, 0);
-        // Verify deleted notes and generated CHANGELOG with Internal section.
         let removed: Vec<&str> = s
             .last_tree_updates
             .iter()
@@ -525,7 +523,6 @@ async fn webhook_creates_and_updates_release_pr_with_internal_folding() {
         assert!(changelog.contains("Speed up CI script."), "{changelog}");
     }
 
-    // Second push updates the open PR rather than opening a duplicate.
     let res2 = handle_push_webhook(&rt, "push", &sig, &payload)
         .await
         .unwrap();
@@ -573,7 +570,7 @@ async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
         env: test_env(&app_keys.pkcs1_pem),
         github: &mock,
         jwks: &mock,
-        now_secs: TEST_NOW,
+        now_secs: TEST_NOW_2026_10_08_UTC,
     };
 
     let make_oidc = |aud: &str, git_ref: &str, workflow_ref: &str, exp: u64, repo: &str| {
@@ -583,7 +580,7 @@ async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
                 "iss": GITHUB_OIDC_ISSUER,
                 "aud": aud,
                 "exp": exp,
-                "nbf": TEST_NOW - 10,
+                "nbf": TEST_NOW_2026_10_08_UTC - 10,
                 "repository": repo,
                 "ref": git_ref,
                 "job_workflow_ref": workflow_ref
@@ -592,12 +589,11 @@ async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
         )
     };
 
-    // Valid token succeeds and returns scoped installation token.
     let valid_jwt = make_oidc(
         "kazix-app",
         "refs/heads/main",
         "Hebilicious/gommage/.github/workflows/release.yml@refs/heads/main",
-        TEST_NOW + 300,
+        TEST_NOW_2026_10_08_UTC + 300,
         "Hebilicious/gommage",
     );
     let ok = handle_oidc_token_exchange(
@@ -610,12 +606,11 @@ async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
     assert_eq!(ok.token, "ghs_scoped_gommage");
     assert_eq!(ok.repository, "Hebilicious/gommage");
 
-    // Wrong audience -> 401
     let bad_aud = make_oidc(
         "other-service",
         "refs/heads/main",
         "Hebilicious/gommage/.github/workflows/release.yml@refs/heads/main",
-        TEST_NOW + 300,
+        TEST_NOW_2026_10_08_UTC + 300,
         "Hebilicious/gommage",
     );
     let err = handle_oidc_token_exchange(&rt, &format!("Bearer {bad_aud}"), b"")
@@ -623,12 +618,11 @@ async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
         .unwrap_err();
     assert!(matches!(err, AppError::Unauthorized(_)), "{err}");
 
-    // Expired -> 401
     let expired = make_oidc(
         "kazix-app",
         "refs/heads/main",
         "Hebilicious/gommage/.github/workflows/release.yml@refs/heads/main",
-        TEST_NOW - 1,
+        TEST_NOW_2026_10_08_UTC - 1,
         "Hebilicious/gommage",
     );
     let err = handle_oidc_token_exchange(&rt, &format!("Bearer {expired}"), b"")
@@ -636,12 +630,11 @@ async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
         .unwrap_err();
     assert!(matches!(err, AppError::Unauthorized(_)), "{err}");
 
-    // Untrusted feature ref -> 403
     let bad_ref = make_oidc(
         "kazix-app",
         "refs/heads/pr-branch",
         "Hebilicious/gommage/.github/workflows/release.yml@refs/heads/pr-branch",
-        TEST_NOW + 300,
+        TEST_NOW_2026_10_08_UTC + 300,
         "Hebilicious/gommage",
     );
     let err = handle_oidc_token_exchange(&rt, &format!("Bearer {bad_ref}"), b"")
@@ -649,12 +642,11 @@ async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
         .unwrap_err();
     assert!(matches!(err, AppError::Forbidden(_)), "{err}");
 
-    // Untrusted workflow -> 403
     let bad_wf = make_oidc(
         "kazix-app",
         "refs/heads/main",
         "Hebilicious/gommage/.github/workflows/untrusted.yml@refs/heads/main",
-        TEST_NOW + 300,
+        TEST_NOW_2026_10_08_UTC + 300,
         "Hebilicious/gommage",
     );
     let err = handle_oidc_token_exchange(&rt, &format!("Bearer {bad_wf}"), b"")
@@ -662,14 +654,12 @@ async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
         .unwrap_err();
     assert!(matches!(err, AppError::Forbidden(_)), "{err}");
 
-    // Repo without kazix.json / kazix.pkl -> 403
     mock.state.lock().unwrap().files.clear();
     let err = handle_oidc_token_exchange(&rt, &format!("Bearer {valid_jwt}"), b"")
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Forbidden(_)), "{err}");
 
-    // Pure kazix.pkl repo -> allowed for OIDC token exchange
     mock.state.lock().unwrap().files.insert(
         "kazix.pkl".to_owned(),
         "amends \"package://github.com/Hebilicious/kazix/pkl/0.1.0/Kazix.pkl\"\n".to_owned(),

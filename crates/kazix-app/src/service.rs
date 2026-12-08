@@ -497,7 +497,6 @@ pub async fn handle_oidc_token_exchange(
         .get_installation_for_repo(&app_jwt, owner, repo)
         .await?;
 
-    // Mint a short-lived read token first to inspect default-branch policy safely.
     let (read_token, _) = rt
         .github
         .create_installation_token(
