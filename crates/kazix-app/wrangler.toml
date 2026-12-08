@@ -1,0 +1,14 @@
+name = "kazix-app"
+main = "build/worker/shim.mjs"
+compatibility_date = "2025-10-01"
+
+[build]
+command = "cargo install -q worker-build && worker-build --release"
+
+[vars]
+OIDC_AUDIENCE = "kazix-app"
+GITHUB_APP_ID = ""
+
+# Set encrypted secrets via Wrangler + Varlock (`KAZ-12` / `KAZ-13`):
+#   GITHUB_WEBHOOK_SECRET
+#   GITHUB_APP_PRIVATE_KEY
