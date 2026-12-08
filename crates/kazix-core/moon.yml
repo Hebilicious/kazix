@@ -1,0 +1,26 @@
+language: "rust"
+layer: "library"
+
+project:
+  title: "kazix-core"
+  description: "Pure Rust domain engine for Kazix configuration, version rewriting, dependency cascades, notes, and release engines."
+
+tasks:
+  check:
+    description: "Check formatting and Clippy lints for kazix-core on both native and portable wasm32 targets."
+    script: "cargo fmt -p kazix-core -- --check && cargo clippy -p kazix-core --all-targets -- -D warnings && cargo check -p kazix-core --no-default-features --target wasm32-unknown-unknown"
+    inputs:
+      - "Cargo.toml"
+      - "src/**/*.rs"
+      - "tests/**/*.rs"
+    toolchains: ["system"]
+
+  test:
+    description: "Run all kazix-core unit and integration tests."
+    command: "cargo"
+    args: ["test", "-p", "kazix-core"]
+    inputs:
+      - "Cargo.toml"
+      - "src/**/*.rs"
+      - "tests/**/*"
+    toolchains: ["system"]

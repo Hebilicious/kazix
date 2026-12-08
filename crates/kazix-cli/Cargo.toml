@@ -1,0 +1,14 @@
+[package]
+name = "kazix-cli"
+description = "Kazix command-line interface powered by AcidCat."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "kazix"
+path = "src/main.rs"
+
+[dependencies]
+kazix-core = { path = "../kazix-core" }

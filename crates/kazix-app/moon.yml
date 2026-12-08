@@ -1,0 +1,26 @@
+language: "rust"
+layer: "application"
+
+project:
+  title: "kazix-app"
+  description: "Cloudflare Worker GitHub App providing file-gated webhook Release PRs and GitHub Actions OIDC token exchange."
+
+tasks:
+  check:
+    description: "Check formatting, Clippy lints, and wasm32 compilation for kazix-app."
+    script: "cargo fmt -p kazix-app -- --check && cargo clippy -p kazix-app --all-targets -- -D warnings && cargo check -p kazix-app --target wasm32-unknown-unknown"
+    inputs:
+      - "Cargo.toml"
+      - "src/**/*.rs"
+      - "tests/**/*.rs"
+    toolchains: ["system"]
+
+  test:
+    description: "Run all kazix-app unit and integration tests."
+    command: "cargo"
+    args: ["test", "-p", "kazix-app"]
+    inputs:
+      - "Cargo.toml"
+      - "src/**/*.rs"
+      - "tests/**/*"
+    toolchains: ["system"]

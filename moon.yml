@@ -1,0 +1,48 @@
+language: "rust"
+layer: "automation"
+
+project:
+  title: "kazix"
+  description: "Workspace-wide formatting, linting, testing, and WebAssembly checks for Kazix."
+
+tasks:
+  fmt:
+    description: "Format all Rust crates in the workspace."
+    command: "cargo"
+    args: ["fmt", "--all"]
+    toolchains: ["system"]
+
+  check:
+    description: "Verify Rust formatting and Clippy lints across the workspace with warnings denied."
+    script: "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings"
+    inputs:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/*/Cargo.toml"
+      - "crates/*/src/**/*.rs"
+      - "crates/*/tests/**/*.rs"
+    toolchains: ["system"]
+
+  test:
+    description: "Run all workspace tests."
+    command: "cargo"
+    args: ["test", "--workspace"]
+    inputs:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/*/Cargo.toml"
+      - "crates/*/src/**/*.rs"
+      - "crates/*/tests/**/*"
+    toolchains: ["system"]
+
+  wasm:
+    description: "Verify portable wasm32-unknown-unknown builds for kazix-core and kazix-app."
+    script: "cargo check -p kazix-core --no-default-features --target wasm32-unknown-unknown && cargo check -p kazix-app --target wasm32-unknown-unknown"
+    inputs:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/kazix-core/Cargo.toml"
+      - "crates/kazix-core/src/**/*.rs"
+      - "crates/kazix-app/Cargo.toml"
+      - "crates/kazix-app/src/**/*.rs"
+    toolchains: ["system"]

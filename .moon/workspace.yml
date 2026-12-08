@@ -1,0 +1,19 @@
+projects:
+  root: "."
+  kazix-core: "crates/kazix-core"
+  kazix-cli: "crates/kazix-cli"
+  kazix-app: "crates/kazix-app"
+  pkl: "pkl"
+  action: "action"
+
+defaultProject: "root"
+telemetry: false
+
+vcs:
+  defaultBranch: "main"
+
+hasher:
+  walkStrategy: "glob"
+  ignorePatterns:
+    - "**/target/**"
+    - "**/.wrangler/**"

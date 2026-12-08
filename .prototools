@@ -1,0 +1,22 @@
+rust = "1.99.0"
+moon = "2.6.8"
+nu = "0.117.0"
+pkl = "0.33.1"
+actionlint = "1.7.12"
+
+[tools.rust]
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]
+
+[plugins.tools]
+pkl = "https://raw.githubusercontent.com/milesj/proto-plugins/refs/heads/master/pkl.toml"
+actionlint = "file://./tools/proto/actionlint.toml"
+
+[settings]
+detect-strategy = "prefer-prototools"
+auto-install = true
+telemetry = false
+
+[settings.offline]
+override-default-hosts = true
+custom-hosts = ["github.com:443"]
