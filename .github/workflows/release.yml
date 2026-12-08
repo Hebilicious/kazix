@@ -134,13 +134,10 @@ jobs:
           mkdir -p "$HOME/.local/bin" dist
           curl -fsSL "https://github.com/apple/pkl/releases/download/0.33.1/pkl-linux-amd64" -o "$HOME/.local/bin/pkl"
           chmod +x "$HOME/.local/bin/pkl"
-          "$HOME/.local/bin/pkl" project package --skip-publish-check pkl
+          "$HOME/.local/bin/pkl" project package --skip-publish-check --output-path dist pkl
           cp artifacts/kazix-* dist/
-          for pkl_zip in pkl/.out/kazix@*/*.zip; do
+          for pkl_zip in dist/kazix@*.zip; do
             [ -f "$pkl_zip" ] && cp "$pkl_zip" "dist/kazix-pkl-v${{ steps.meta.outputs.version }}.zip"
-          done
-          for pkl_file in pkl/.out/kazix@*/*; do
-            [ -f "$pkl_file" ] && cp "$pkl_file" dist/
           done
           cp scripts/install.sh dist/install.sh
           (cd dist && sha256sum kazix-* kazix@*.zip > SHA256SUMS.txt)
