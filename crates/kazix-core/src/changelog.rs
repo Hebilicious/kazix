@@ -45,6 +45,17 @@ pub struct ComputedRelease {
     pub pr_body: String,
 }
 
+pub fn internal_notes_carrier<'a>(
+    config: &'a Config,
+    released_packages: &BTreeSet<&str>,
+) -> Option<&'a str> {
+    config
+        .packages
+        .keys()
+        .map(String::as_str)
+        .find(|pkg| released_packages.contains(pkg))
+}
+
 pub fn is_unversioned_only_note(config: &Config, note: &Note) -> bool {
     !note.changes.is_empty()
         && note.changes.keys().all(|pkg| {
@@ -382,11 +393,14 @@ where
         .filter_map(|name| note_map.get(name.as_str()).copied())
         .collect();
 
+    let released_set: BTreeSet<&str> = plan.packages.iter().map(|p| p.package.as_str()).collect();
+    let carrier = internal_notes_carrier(config, &released_set);
+
     let mut changes_by_path: IndexMap<String, FileChange> = IndexMap::new();
     let mut pr_sections = Vec::new();
     let mut problems = Vec::new();
 
-    for (idx, pkg_plan) in plan.packages.iter().enumerate() {
+    for pkg_plan in &plan.packages {
         let pkg_cfg = &config.packages[&pkg_plan.package];
         if let Some(version_cfg) = &pkg_cfg.version {
             for vf in &version_cfg.files {
@@ -429,7 +443,11 @@ where
                 })
             })
             .collect();
-        let pkg_internals = if idx == 0 { &internal_refs[..] } else { &[] };
+        let pkg_internals = if carrier == Some(pkg_plan.package.as_str()) {
+            &internal_refs[..]
+        } else {
+            &[]
+        };
         let section = render_deterministic_section(
             &pkg_plan.next_version,
             date,
