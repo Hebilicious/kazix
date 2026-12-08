@@ -1,29 +1,39 @@
-name = "kazix"
-type = "cli"
+format = "2"
 
-[platform.linux]
-archive-file = "kazix-v{version}-linux-{arch}.tar.gz"
-download-file = "kazix-v{version}-linux-{arch}.tar.gz"
-exe-path = "kazix"
+[plugin]
+description = "Kazix release management CLI plugin for proto."
+homepage_url = "https://github.com/Hebilicious/kazix"
+repository_url = "https://github.com/Hebilicious/kazix"
 
-[platform.macos]
-archive-file = "kazix-v{version}-macos-{arch}.tar.gz"
-download-file = "kazix-v{version}-macos-{arch}.tar.gz"
-exe-path = "kazix"
-
-[platform.windows]
-archive-file = "kazix-v{version}-windows-{arch}.zip"
-download-file = "kazix-v{version}-windows-{arch}.zip"
-exe-path = "kazix.exe"
-
-[install]
-download-url = "https://github.com/Hebilicious/kazix/releases/download/v{version}/{download_file}"
-checksum-url = "https://github.com/Hebilicious/kazix/releases/download/v{version}/SHA256SUMS.txt"
-
-[install.arch]
-x86_64 = "x86_64"
-aarch64 = "aarch64"
+[metadata]
+name = "Kazix"
+type = "command-line"
+default_version = "latest"
+minimum_proto_version = "0.63.0"
 
 [resolve]
-git-url = "https://github.com/Hebilicious/kazix"
-version-pattern = "^v((?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+))"
+git_url = "https://github.com/Hebilicious/kazix"
+
+[install]
+download_url = "https://github.com/Hebilicious/kazix/releases/download/v{version}/{download_name}"
+checksum_url = "https://github.com/Hebilicious/kazix/releases/download/v{version}/{checksum_name}"
+checksum_name = "SHA256SUMS.txt"
+
+[locate]
+exes_dirs = ["."]
+
+[locate.exes.kazix]
+exe_path = "kazix"
+primary = true
+
+[platform.linux]
+archs = ["x64", "arm64"]
+download_name = "kazix-v{version}-linux-{arch}.tar.gz"
+
+[platform.macos]
+archs = ["arm64"]
+download_name = "kazix-v{version}-macos-{arch}.tar.gz"
+
+[platform.windows]
+archs = ["x64"]
+download_name = "kazix-v{version}-windows-{arch}.zip"

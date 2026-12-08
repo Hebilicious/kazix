@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       tag:
@@ -139,8 +139,11 @@ jobs:
           for pkl_zip in pkl/.out/kazix@*/*.zip; do
             [ -f "$pkl_zip" ] && cp "$pkl_zip" "dist/kazix-pkl-v${{ steps.meta.outputs.version }}.zip"
           done
+          for pkl_file in pkl/.out/kazix@*/*; do
+            [ -f "$pkl_file" ] && cp "$pkl_file" dist/
+          done
           cp scripts/install.sh dist/install.sh
-          (cd dist && sha256sum kazix-* > SHA256SUMS.txt)
+          (cd dist && sha256sum kazix-* kazix@*.zip > SHA256SUMS.txt)
 
       - name: Upload GitHub Release assets
         shell: bash

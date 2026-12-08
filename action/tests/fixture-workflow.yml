@@ -18,6 +18,15 @@ jobs:
         with:
           fetch-depth: 0
 
+      - id: kazix-root
+        uses: ./
+        with:
+          version: "0.1.0"
+          command: "ci release-pr"
+          base: "main"
+          oidc-url: "https://kazix.example.workers.dev"
+          post-version-command: "moon run root:fmt"
+
       - id: kazix
         uses: ./action
         with:

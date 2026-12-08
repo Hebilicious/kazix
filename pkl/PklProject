@@ -4,11 +4,11 @@ package {
   name = "kazix"
   version = read("version.txt").text.trim()
   baseUri = "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/\(name)"
-  packageZipUrl = "https://github.com/Hebilicious/kazix/releases/download/pkl@\(version)/\(name)@\(version).zip"
+  packageZipUrl = "https://github.com/Hebilicious/kazix/releases/download/v\(version)/\(name)@\(version).zip"
   description = "Configure Kazix release notes, semantic versions, changelogs, and GitHub automation in Pkl."
   license = "MIT"
   sourceCode = "https://github.com/Hebilicious/kazix"
-  sourceCodeUrlScheme = "https://github.com/Hebilicious/kazix/blob/pkl@\(version)/pkl%{path}#L%{line}-L%{endLine}"
+  sourceCodeUrlScheme = "https://github.com/Hebilicious/kazix/blob/v\(version)/pkl%{path}#L%{line}-L%{endLine}"
   issueTracker = "https://github.com/Hebilicious/kazix/issues"
   exclude {
     "moon.yml"
