@@ -7,17 +7,24 @@ project:
 
 tasks:
   lint:
-    description: "Lint GitHub Actions workflows and composite action definitions with actionlint."
-    script: "actionlint ../.github/workflows/*.yml"
+    description: "Lint GitHub Actions workflows and fixture action workflow with actionlint."
+    script: "actionlint ../.github/workflows/*.yml tests/fixture-workflow.yml"
     inputs:
+      - "action.yml"
       - "moon.yml"
+      - "tests/fixture-workflow.yml"
       - "/.github/workflows/*.yml"
     toolchains: ["system"]
 
   test:
-    description: "Validate distribution scripts, manifests, and composite action wiring."
-    script: "actionlint ../.github/workflows/*.yml"
+    description: "Validate distribution scripts, proto plugin, workflows, and composite action wiring."
+    command: "nu"
+    args: ["tests/verify-dist.nu"]
     inputs:
+      - "action.yml"
       - "moon.yml"
+      - "tests/**/*"
       - "/.github/workflows/*.yml"
+      - "/scripts/install.sh"
+      - "/proto/kazix.toml"
     toolchains: ["system"]

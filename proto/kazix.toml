@@ -1,0 +1,29 @@
+name = "kazix"
+type = "cli"
+
+[platform.linux]
+archive-file = "kazix-v{version}-linux-{arch}.tar.gz"
+download-file = "kazix-v{version}-linux-{arch}.tar.gz"
+exe-path = "kazix"
+
+[platform.macos]
+archive-file = "kazix-v{version}-macos-{arch}.tar.gz"
+download-file = "kazix-v{version}-macos-{arch}.tar.gz"
+exe-path = "kazix"
+
+[platform.windows]
+archive-file = "kazix-v{version}-windows-{arch}.zip"
+download-file = "kazix-v{version}-windows-{arch}.zip"
+exe-path = "kazix.exe"
+
+[install]
+download-url = "https://github.com/Hebilicious/kazix/releases/download/v{version}/{download_file}"
+checksum-url = "https://github.com/Hebilicious/kazix/releases/download/v{version}/SHA256SUMS.txt"
+
+[install.arch]
+x86_64 = "x86_64"
+aarch64 = "aarch64"
+
+[resolve]
+git-url = "https://github.com/Hebilicious/kazix"
+version-pattern = "^v((?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+))"

@@ -1,0 +1,36 @@
+name: Fixture Kazix Action Verification
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  release-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: kazix
+        uses: ./action
+        with:
+          version: "0.1.0"
+          command: "ci release-pr"
+          base: "main"
+          oidc-url: "https://kazix.example.workers.dev"
+          post-version-command: "moon run root:fmt"
+
+      - name: Check outputs
+        env:
+          HAS_PENDING: ${{ steps.kazix.outputs.has_pending }}
+          BUMPED: ${{ steps.kazix.outputs.bumped_packages }}
+          PR_URL: ${{ steps.kazix.outputs.pr_url }}
+          BINARY: ${{ steps.kazix.outputs.binary }}
+        run: echo "$HAS_PENDING $BUMPED $PR_URL $BINARY"

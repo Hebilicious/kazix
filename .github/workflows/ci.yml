@@ -50,8 +50,8 @@ jobs:
 
       - name: Lint GitHub workflows and action
         run: |
-          if [ -f action/action.yml ]; then
-            actionlint .github/workflows/*.yml action/action.yml
+          if [ -f action/tests/fixture-workflow.yml ]; then
+            actionlint .github/workflows/*.yml action/tests/fixture-workflow.yml
           else
             actionlint .github/workflows/*.yml
           fi
