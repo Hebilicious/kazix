@@ -243,3 +243,27 @@ fn notes_drop_records_dropped_pending_note_and_passes_check() {
     let (_, _, outcome) = repo.run_branch_check("main", "HEAD", false).unwrap();
     assert_eq!(outcome, BranchCheckOutcome::Accepted);
 }
+
+#[test]
+fn notes_drop_removes_sole_branch_added_note_without_recorder() {
+    let dir = setup_repo();
+    let root = dir.path();
+    git(root, &["switch", "--quiet", "-c", "drop-local"]);
+    std::fs::create_dir_all(root.join(".kazix/notes")).unwrap();
+    std::fs::write(
+        root.join(".kazix/notes/branch-only.json"),
+        r#"{"summary":"Temporary note.","kind":"fix","changes":{"app":"patch"}}"#,
+    )
+    .unwrap();
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "--quiet", "-m", "branch note"]);
+
+    let repo = Repository::open(root).unwrap();
+    let Refusable::Done(dropped) = drop_note(&repo, "branch-only", None) else {
+        panic!("expected drop_note on branch-added note without recorder to succeed");
+    };
+    assert_eq!(dropped.removed, "branch-only");
+    assert_eq!(dropped.recorder, "");
+    assert!(dropped.drops.is_empty());
+    assert!(!root.join(".kazix/notes/branch-only.json").exists());
+}
