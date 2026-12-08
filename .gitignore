@@ -1,0 +1,14 @@
+.tmp/
+.worktrees/
+.moon/cache/
+.moon/docker/
+.env
+.env.*
+!.env.schema
+.DS_Store
+target/
+target-*/
+*.profraw
+dist/
+node_modules/
+.wrangler/
