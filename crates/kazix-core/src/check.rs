@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use indexmap::IndexMap;
 
 use crate::cascade::resolve_bumps;
-use crate::changelog::is_unversioned_only_note;
+use crate::changelog::{internal_notes_carrier, is_unversioned_only_note};
 use crate::config::{BumpLevel, BumpTiming, Config, ReleaseMode, directory_of, matches_glob};
 use crate::notes::{Note, note_name_of, note_path_of, parse_note};
 use crate::release::{
@@ -367,7 +367,10 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
 
     let is_deterministic_release_branch = releases.added.is_empty()
         && releases.corrected.is_empty()
-        && config.effective_release_mode(None) == ReleaseMode::Deterministic
+        && config.packages.iter().any(|(name, pkg)| {
+            pkg.version.is_some()
+                && config.effective_release_mode(Some(name)) == ReleaseMode::Deterministic
+        })
         && view
             .changed
             .iter()
@@ -583,7 +586,14 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
         }
     }
 
-    for (idx, release) in releases.added.iter().enumerate() {
+    let released_set: BTreeSet<&str> = releases
+        .added
+        .iter()
+        .filter_map(|r| r.package.as_deref().or(config.release.package.as_deref()))
+        .collect();
+    let carrier = internal_notes_carrier(config, &released_set);
+
+    for release in &releases.added {
         let pkg_scope = release.package.as_deref();
         let dir = release_dir_of(config, pkg_scope, &release.version);
         let path = format!("{dir}{RELEASE_FILE_NAME}");
@@ -592,6 +602,7 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
             .and_then(|p| expected.get(p).cloned())
             .unwrap_or_else(|| release.version.clone());
         let beside = (view.files_at_head)(&dir);
+        let is_carrier = carrier.is_some() && target_pkg == carrier;
 
         let expected_pending: Vec<Note> = if config.is_single_release() {
             pending.clone()
@@ -600,7 +611,7 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
                 .iter()
                 .filter(|n| {
                     target_pkg.is_some_and(|p| n.changes.contains_key(p))
-                        || (idx == 0 && is_unversioned_only_note(config, n))
+                        || (is_carrier && is_unversioned_only_note(config, n))
                 })
                 .cloned()
                 .collect()

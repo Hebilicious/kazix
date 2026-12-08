@@ -1,12 +1,15 @@
 //! `release.accept`: validate authored releases or render deterministic releases, bump versions, sync CHANGELOGs/app modules, and consume notes.
 
+use std::collections::BTreeSet;
+
 use indexmap::IndexMap;
 use serde::Serialize;
 
 use crate::app_module_files::{AppModuleReading, app_module_changes, read_app_modules};
+use crate::cascade::DependencyUpdate;
 use crate::changelog::{
-    compute_deterministic_release, is_unversioned_only_note, plan_release,
-    render_authored_changelog_section, upsert_changelog,
+    compute_deterministic_release, internal_notes_carrier, is_unversioned_only_note, plan_release,
+    render_authored_changelog_section, render_deterministic_section, upsert_changelog,
 };
 use crate::config::{BumpTiming, ReleaseMode, directory_of};
 use crate::file_commit::{FileChange, commit_files};
@@ -75,12 +78,10 @@ pub fn accept_release(
         ]);
     }
 
-    let effective_mode = mode_override.unwrap_or_else(|| config.effective_release_mode(None));
-    if effective_mode == ReleaseMode::Deterministic
-        && plan
-            .packages
-            .iter()
-            .all(|p| p.mode == ReleaseMode::Deterministic)
+    if plan
+        .packages
+        .iter()
+        .all(|p| p.mode == ReleaseMode::Deterministic)
     {
         let owned_today;
         let release_date = match date {
@@ -134,9 +135,24 @@ pub fn accept_release(
         .filter_map(|n| note_map.get(n.as_str()).copied())
         .collect();
 
+    let released_set: BTreeSet<&str> = plan.packages.iter().map(|p| p.package.as_str()).collect();
+    let carrier = internal_notes_carrier(&config, &released_set);
+
+    let owned_today;
+    let release_date = match date {
+        Some(d) => d,
+        None => {
+            owned_today = today_utc();
+            &owned_today
+        }
+    };
+
     let mut refusals = Vec::new();
     let mut parsed_releases = IndexMap::new();
-    for (idx, pkg_plan) in plan.packages.iter().enumerate() {
+    for pkg_plan in &plan.packages {
+        if pkg_plan.mode != ReleaseMode::Authored {
+            continue;
+        }
         let pkg_scope = if config.is_single_release() {
             None
         } else {
@@ -159,6 +175,7 @@ pub fn accept_release(
         };
         let dir = release_dir_of(&config, pkg_scope, &pkg_plan.next_version);
         let beside = repo.files_beside(&dir);
+        let is_carrier = carrier == Some(pkg_plan.package.as_str());
         let expected_notes: Vec<Note> = if config.is_single_release() {
             readings.items.clone()
         } else {
@@ -167,7 +184,7 @@ pub fn accept_release(
                 .iter()
                 .filter(|n| {
                     n.changes.contains_key(&pkg_plan.package)
-                        || (idx == 0 && is_unversioned_only_note(&config, n))
+                        || (is_carrier && is_unversioned_only_note(&config, n))
                 })
                 .cloned()
                 .collect()
@@ -185,7 +202,7 @@ pub fn accept_release(
             translation_problems(&config, &dir, &parsed, |p| repo.file_in_tree(p), &beside)
                 .problems,
         );
-        parsed_releases.insert(pkg_plan.package.clone(), (parsed, idx == 0));
+        parsed_releases.insert(pkg_plan.package.clone(), (parsed, is_carrier));
     }
 
     if !refusals.is_empty() {
@@ -216,22 +233,58 @@ pub fn accept_release(
         }
         versions.insert(pkg_plan.package.clone(), pkg_plan.next_version.clone());
 
-        if let Some(cl_path) = &pkg_plan.changelog_path
-            && let Some((parsed, is_first)) = parsed_releases.get(&pkg_plan.package)
-        {
-            let internals = if *is_first { &internal_notes[..] } else { &[] };
-            let section = render_authored_changelog_section(parsed, internals);
-            let existing = repo.file_in_tree(cl_path);
+        if let Some(cl_path) = &pkg_plan.changelog_path {
+            let is_carrier = carrier == Some(pkg_plan.package.as_str());
+            let internals = if is_carrier { &internal_notes[..] } else { &[] };
+            let section = if let Some((parsed, _)) = parsed_releases.get(&pkg_plan.package) {
+                render_authored_changelog_section(parsed, internals)
+            } else {
+                let pkg_notes: Vec<&Note> = pkg_plan
+                    .notes
+                    .iter()
+                    .filter_map(|name| note_map.get(name.as_str()).copied())
+                    .collect();
+                let dep_updates: Vec<DependencyUpdate> = pkg_plan
+                    .updated_dependencies
+                    .iter()
+                    .filter_map(|s| {
+                        s.rsplit_once('@').map(|(p, v)| DependencyUpdate {
+                            package: p.to_owned(),
+                            version: v.to_owned(),
+                        })
+                    })
+                    .collect();
+                render_deterministic_section(
+                    &pkg_plan.next_version,
+                    release_date,
+                    &pkg_notes,
+                    internals,
+                    &dep_updates,
+                )
+            };
+            let staged_idx = changes.iter().position(|c| c.path() == cl_path);
+            let existing = match staged_idx.and_then(|i| match &changes[i] {
+                FileChange::Write { text, .. } => Some(text.clone()),
+                FileChange::Remove { .. } => None,
+            }) {
+                Some(text) => Some(text),
+                None => repo.file_in_tree(cl_path),
+            };
             let updated_cl = upsert_changelog(
                 existing.as_deref(),
                 &pkg_plan.package,
                 &pkg_plan.next_version,
                 &section,
             );
-            changes.push(FileChange::Write {
+            let entry = FileChange::Write {
                 path: cl_path.clone(),
                 text: updated_cl,
-            });
+            };
+            if let Some(idx) = staged_idx {
+                changes[idx] = entry;
+            } else {
+                changes.push(entry);
+            }
         }
     }
 

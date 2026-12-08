@@ -248,3 +248,157 @@ fn multi_package_deterministic_compute_preserves_existing_changelog_entries() {
     let pos_old = text.find("## 1.0.0").unwrap();
     assert!(pos_new < pos_old, "{text}");
 }
+
+#[test]
+fn multi_package_per_package_deterministic_override_on_single_release_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "--quiet", "--initial-branch", "main"]);
+    let config = r#"{
+      "base": "main",
+      "packages": {
+        "app": {
+          "paths": ["src/**"],
+          "releaseMode": "deterministic",
+          "changelog": "CHANGELOG.md",
+          "version": {
+            "bump": "release",
+            "files": [{ "format": "json", "path": "package.json", "key": "version" }]
+          }
+        }
+      },
+      "release": { "package": "app", "tag": "v{version}" }
+    }"#;
+    std::fs::write(root.join("kazix.json"), config).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        "{\n  \"name\": \"app\",\n  \"version\": \"0.1.0\"\n}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join(".kazix/notes")).unwrap();
+    std::fs::write(
+        root.join(".kazix/notes/add-widget.json"),
+        r#"{"summary":"Add widget.","kind":"feature","changes":{"app":"minor"}}"#,
+    )
+    .unwrap();
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "--quiet", "-m", "init"]);
+
+    git(root, &["switch", "--quiet", "-c", "release-det"]);
+    let repo = Repository::open(root).unwrap();
+    let Refusable::Done(accepted) = accept_release(&repo, None, Some("2026-10-09")) else {
+        panic!("expected per-package deterministic override to accept without release.md");
+    };
+    assert_eq!(accepted.version, "0.2.0");
+    assert!(!root.join(".kazix/releases/0.2.0/release.md").exists());
+
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "--quiet", "-m", "release"]);
+    let (_, _, outcome) = repo.run_branch_check("main", "HEAD", false).unwrap();
+    assert_eq!(outcome, BranchCheckOutcome::Accepted);
+}
+
+#[test]
+fn multi_package_unversioned_carrier_and_shared_changelog_preserve_authored_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "--quiet", "--initial-branch", "main"]);
+    // Config order places "b" before "a" while file paths sort "a" before "b",
+    // and both packages share CHANGELOG.md.
+    let config = r#"{
+      "base": "main",
+      "notes": ".kazix/notes",
+      "releases": ".kazix/releases",
+      "packages": {
+        "b": {
+          "paths": ["pkgs/b/**"],
+          "changelog": "CHANGELOG.md",
+          "version": {
+            "bump": "release",
+            "files": [{ "format": "json", "path": "pkgs/b/package.json", "key": "version" }]
+          }
+        },
+        "a": {
+          "paths": ["pkgs/a/**"],
+          "changelog": "CHANGELOG.md",
+          "version": {
+            "bump": "release",
+            "files": [{ "format": "json", "path": "pkgs/a/package.json", "key": "version" }]
+          }
+        },
+        "tooling": {
+          "paths": ["tools/**"],
+          "version": null
+        }
+      },
+      "release": { "mode": "authored", "tag": "{package}@{version}" }
+    }"#;
+    std::fs::write(root.join("kazix.json"), config).unwrap();
+    for pkg in ["b", "a"] {
+        std::fs::create_dir_all(root.join(format!("pkgs/{pkg}"))).unwrap();
+        std::fs::write(
+            root.join(format!("pkgs/{pkg}/package.json")),
+            format!("{{\n  \"name\": \"{pkg}\",\n  \"version\": \"1.0.0\"\n}}\n"),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(root.join(".kazix/notes")).unwrap();
+    std::fs::write(
+        root.join(".kazix/notes/a-feat.json"),
+        r#"{"summary":"Feature in a package.","kind":"feature","changes":{"a":"minor"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".kazix/notes/b-fix.json"),
+        r#"{"summary":"Bug fix in b package.","kind":"fix","changes":{"b":"patch"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".kazix/notes/ci-tidy.json"),
+        r#"{"summary":"Simplify local dev scripts.","kind":"internal","changes":{"tooling":"patch"}}"#,
+    )
+    .unwrap();
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "--quiet", "-m", "pending notes"]);
+
+    git(root, &["switch", "--quiet", "-c", "release-shared"]);
+    std::fs::create_dir_all(root.join(".kazix/releases/a/1.1.0")).unwrap();
+    std::fs::write(
+        root.join(".kazix/releases/a/1.1.0/release.md"),
+        "---\nversion: 1.1.0\ndate: 2026-10-10\ntitle: Package A\nnotes: [a-feat]\n---\n\nPackage A introduces streaming handlers.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join(".kazix/releases/b/1.0.1")).unwrap();
+    std::fs::write(
+        root.join(".kazix/releases/b/1.0.1/release.md"),
+        "---\nversion: 1.0.1\ndate: 2026-10-10\ntitle: Package B\nnotes: [b-fix, ci-tidy]\n---\n\nPackage B closes edge retry races.\n",
+    )
+    .unwrap();
+
+    let repo = Repository::open(root).unwrap();
+    let Refusable::Done(accepted) = accept_release(&repo, None, None) else {
+        panic!("expected shared changelog authored release acceptance");
+    };
+    assert_eq!(accepted.versions["b"], "1.0.1");
+    assert_eq!(accepted.versions["a"], "1.1.0");
+
+    let shared_cl = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+    assert!(
+        shared_cl.contains("## 1.0.1 (2026-10-10) — Package B"),
+        "{shared_cl}"
+    );
+    assert!(
+        shared_cl.contains("## 1.1.0 (2026-10-10) — Package A"),
+        "{shared_cl}"
+    );
+    assert!(shared_cl.contains("### Internal"), "{shared_cl}");
+    assert!(
+        shared_cl.contains("Simplify local dev scripts."),
+        "{shared_cl}"
+    );
+
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "--quiet", "-m", "release shared"]);
+    let (_, _, outcome) = repo.run_branch_check("main", "HEAD", false).unwrap();
+    assert_eq!(outcome, BranchCheckOutcome::Accepted);
+}
