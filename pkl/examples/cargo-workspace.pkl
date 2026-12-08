@@ -1,0 +1,13 @@
+amends "../Kazix.pkl"
+
+packages {
+  ["kazix-core"] = module.cargoWorkspacePackage("crates/kazix-core", "kazix-core", "Cargo.lock")
+  ["kazix-cli"] = (module.cargoWorkspacePackage("crates/kazix-cli", "kazix-cli", "Cargo.lock")) {
+    dependsOn { "kazix-core" }
+  }
+}
+
+release {
+  mode = "deterministic"
+  postVersionCommand = "cargo fmt --all"
+}

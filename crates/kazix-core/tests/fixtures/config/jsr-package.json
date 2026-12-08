@@ -1,0 +1,32 @@
+{
+  "packages": {
+    "sdk": {
+      "paths": [
+        "**"
+      ],
+      "version": {
+        "bump": "release",
+        "files": [
+          {
+            "format": "json",
+            "path": "jsr.json",
+            "key": "version"
+          }
+        ]
+      },
+      "changelog": "CHANGELOG.md"
+    }
+  },
+  "release": {
+    "mode": "deterministic",
+    "tag": "v{version}"
+  },
+  "app": {
+    "enabled": true,
+    "webhookReleasePr": true,
+    "oidcToken": true,
+    "allowedRefs": [
+      "refs/heads/main"
+    ]
+  }
+}

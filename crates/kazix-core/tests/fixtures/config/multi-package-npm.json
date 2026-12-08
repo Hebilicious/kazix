@@ -1,0 +1,61 @@
+{
+  "base": "origin/main",
+  "notes": ".kazix/notes",
+  "releases": ".kazix/releases",
+  "packages": {
+    "core": {
+      "paths": [
+        "packages/core/**"
+      ],
+      "version": {
+        "bump": "release",
+        "files": [
+          {
+            "format": "json",
+            "path": "packages/core/package.json",
+            "key": "version"
+          }
+        ]
+      },
+      "changelog": "packages/core/CHANGELOG.md"
+    },
+    "cli": {
+      "paths": [
+        "packages/cli/**"
+      ],
+      "version": {
+        "bump": "release",
+        "files": [
+          {
+            "format": "json",
+            "path": "packages/cli/package.json",
+            "key": "version"
+          }
+        ]
+      },
+      "dependsOn": [
+        "core"
+      ],
+      "changelog": "packages/cli/CHANGELOG.md"
+    },
+    "tooling": {
+      "paths": [
+        ".github/**",
+        "docs/**",
+        "*.md"
+      ]
+    }
+  },
+  "release": {
+    "mode": "deterministic",
+    "tag": "{package}@{version}"
+  },
+  "branchCheck": {
+    "enabled": true,
+    "skipUnversionedOnly": true,
+    "skipBranches": [
+      "renovate/**",
+      "dependabot/**"
+    ]
+  }
+}

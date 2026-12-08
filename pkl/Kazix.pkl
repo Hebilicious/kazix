@@ -1,0 +1,223 @@
+/// Canonical Pkl configuration schema and presets for Kazix.
+///
+/// Amend this module in `kazix.pkl` at the root of your repository:
+///
+/// ```pkl
+/// amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.0#/Kazix.pkl"
+///
+/// packages {
+///   ["core"] = module.npmPackage("packages/core")
+/// }
+/// ```
+@ModuleInfo { minPklVersion = "0.30.0" }
+open module kazix.Kazix
+
+typealias BumpTiming = "branch" | "release"
+
+typealias ReleaseMode = "authored" | "deterministic"
+
+typealias VersionFile = JsonVersionFile | TomlVersionFile | CargoLockVersionFile | PatternVersionFile
+
+typealias LanguageTag = String(matches(Regex(#"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$"#)))
+
+typealias SemVer = String(matches(Regex(#"^\d+\.\d+\.\d+$"#)))
+
+base: String(isNotEmpty) = "origin/main"
+
+notes: String(isNotEmpty) = ".kazix/notes"
+
+releases: String(isNotEmpty) = ".kazix/releases"
+
+packages: Mapping<String, Package> = new {}
+
+derived: Listing<String> = new {}
+
+release: ReleaseConfig = new {}
+
+branchCheck: BranchCheckConfig = new {}
+
+app: AppConfig = new {}
+
+class JsonVersionFile {
+  fixed format: "json" = "json"
+  path: String(isNotEmpty)
+  key: String(isNotEmpty)
+}
+
+class TomlVersionFile {
+  fixed format: "toml" = "toml"
+  path: String(isNotEmpty)
+  table: String(isNotEmpty)
+  key: String(isNotEmpty)
+}
+
+class CargoLockVersionFile {
+  fixed format: "cargo-lock" = "cargo-lock"
+  path: String(isNotEmpty)
+  `package`: String(isNotEmpty)
+}
+
+class PatternVersionFile {
+  fixed format: "pattern" = "pattern"
+  path: String(isNotEmpty)
+  pattern: String(isNotEmpty)
+}
+
+class VersionConfig {
+  bump: BumpTiming = "release"
+  files: Listing<VersionFile>(!isEmpty)
+}
+
+class Package {
+  paths: Listing<String>(!isEmpty)
+  version: VersionConfig?
+  dependsOn: Listing<String> = new {}
+  changelog: String?
+  tag: String?
+  releaseMode: ReleaseMode?
+}
+
+class ReleaseLanguage {
+  tag: LanguageTag
+  since: SemVer
+}
+
+class ReleaseConfig {
+  `package`: String?
+  tag: String?
+  mode: ReleaseMode?
+  modules: String?
+  areas: Listing<String>?
+  languages: Listing<ReleaseLanguage> = new {}
+  postVersionCommand: String?
+}
+
+class BranchCheckConfig {
+  enabled: Boolean?
+  skipUnversionedOnly: Boolean = false
+  skipBranches: Listing<String> = new {}
+  skipAuthors: Listing<String> = new {}
+  prComment: Boolean = false
+}
+
+class AppConfig {
+  enabled: Boolean = true
+  webhookReleasePr: Boolean = true
+  oidcToken: Boolean = true
+  allowedRefs: Listing<String> = new {}
+  allowedWorkflows: Listing<String> = new {}
+}
+
+local function dirPrefix(dir: String): String =
+  let (trimmed = dir.dropLastWhile((c) -> c == "/"))
+    if (trimmed == "" || trimmed == ".") "" else "\(trimmed)/"
+
+function npmPackage(dir: String): Package =
+  let (prefix = dirPrefix(dir))
+    new Package {
+      paths {
+        if (prefix == "") "**" else "\(prefix)**"
+      }
+      version {
+        bump = "release"
+        files {
+          new JsonVersionFile {
+            path = "\(prefix)package.json"
+            key = "version"
+          }
+        }
+      }
+      changelog = "\(prefix)CHANGELOG.md"
+    }
+
+function jsrPackage(dir: String): Package =
+  let (prefix = dirPrefix(dir))
+    new Package {
+      paths {
+        if (prefix == "") "**" else "\(prefix)**"
+      }
+      version {
+        bump = "release"
+        files {
+          new JsonVersionFile {
+            path = "\(prefix)jsr.json"
+            key = "version"
+          }
+        }
+      }
+      changelog = "\(prefix)CHANGELOG.md"
+    }
+
+function cargoPackage(dir: String, crateName: String): Package =
+  let (prefix = dirPrefix(dir))
+    new Package {
+      paths {
+        "\(prefix)src/**"
+        "\(prefix)Cargo.toml"
+      }
+      version {
+        bump = "release"
+        files {
+          new TomlVersionFile {
+            path = "\(prefix)Cargo.toml"
+            table = "package"
+            key = "version"
+          }
+        }
+      }
+      changelog = "\(prefix)CHANGELOG.md"
+    }
+
+function cargoWorkspacePackage(dir: String, crateName: String, lockfile: String): Package =
+  let (prefix = dirPrefix(dir))
+  let (crate = crateName)
+  let (lock = lockfile)
+    new Package {
+      paths {
+        "\(prefix)src/**"
+        "\(prefix)Cargo.toml"
+      }
+      version {
+        bump = "release"
+        files {
+          new TomlVersionFile {
+            path = "\(prefix)Cargo.toml"
+            table = "package"
+            key = "version"
+          }
+          new CargoLockVersionFile {
+            path = lock
+            `package` = crate
+          }
+        }
+      }
+      changelog = "\(prefix)CHANGELOG.md"
+    }
+
+function webApp(dir: String): Package =
+  let (prefix = dirPrefix(dir))
+    new Package {
+      paths {
+        if (prefix == "") "**" else "\(prefix)**"
+      }
+      version {
+        bump = "release"
+        files {
+          new JsonVersionFile {
+            path = "\(prefix)package.json"
+            key = "version"
+          }
+        }
+      }
+    }
+
+function toolingPackage(globs: Listing<String>): Package =
+  new Package {
+    paths = globs
+  }
+
+output {
+  renderer = new JsonRenderer {
+    omitNullProperties = true
+  }
+}

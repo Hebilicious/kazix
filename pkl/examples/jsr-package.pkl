@@ -1,0 +1,19 @@
+amends "../Kazix.pkl"
+
+packages {
+  ["sdk"] = module.jsrPackage(".")
+}
+
+release {
+  mode = "deterministic"
+  tag = "v{version}"
+}
+
+app {
+  enabled = true
+  webhookReleasePr = true
+  oidcToken = true
+  allowedRefs {
+    "refs/heads/main"
+  }
+}

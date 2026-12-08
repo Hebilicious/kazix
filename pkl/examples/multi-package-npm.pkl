@@ -1,0 +1,23 @@
+amends "../Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = (module.npmPackage("packages/cli")) {
+    dependsOn { "core" }
+  }
+  ["tooling"] = module.toolingPackage(new { ".github/**"; "docs/**"; "*.md" })
+}
+
+release {
+  mode = "deterministic"
+  tag = "{package}@{version}"
+}
+
+branchCheck {
+  enabled = true
+  skipUnversionedOnly = true
+  skipBranches {
+    "renovate/**"
+    "dependabot/**"
+  }
+}

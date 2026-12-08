@@ -1,0 +1,75 @@
+{
+  "base": "origin/main",
+  "notes": ".kazix/notes",
+  "releases": ".kazix/releases",
+  "packages": {
+    "solver": {
+      "paths": [
+        "packages/solver/src/**",
+        "packages/solver/Cargo.toml"
+      ],
+      "version": {
+        "bump": "branch",
+        "files": [
+          {
+            "format": "toml",
+            "path": "packages/solver/Cargo.toml",
+            "table": "package",
+            "key": "version"
+          },
+          {
+            "format": "cargo-lock",
+            "path": "packages/solver/Cargo.lock",
+            "package": "solver"
+          },
+          {
+            "format": "pattern",
+            "path": "apps/web/src/generated/solver-version.ts",
+            "pattern": "SOLVER_RELEASE_VERSION = \"(?<version>[^\"]+)\""
+          }
+        ]
+      }
+    },
+    "tooling": {
+      "paths": [
+        ".github/**",
+        "docs/**",
+        "*.md"
+      ]
+    },
+    "app": {
+      "paths": [
+        "**"
+      ],
+      "version": {
+        "bump": "release",
+        "files": [
+          {
+            "format": "json",
+            "path": "apps/web/package.json",
+            "key": "version"
+          }
+        ]
+      }
+    }
+  },
+  "derived": [
+    ".moon/tasks/traced-inputs/"
+  ],
+  "release": {
+    "package": "app",
+    "tag": "v{version}",
+    "mode": "authored",
+    "modules": "apps/web/src/whats-new/releases",
+    "areas": [
+      "Solver",
+      "Map"
+    ],
+    "languages": [
+      {
+        "tag": "fr",
+        "since": "0.4.0"
+      }
+    ]
+  }
+}

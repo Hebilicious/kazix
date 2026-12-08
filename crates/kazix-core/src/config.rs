@@ -1,0 +1,538 @@
+//! Canonical Kazix configuration schema, validation, and path ownership rules.
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+use indexmap::IndexMap;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+pub const CONFIG_JSON_PATH: &str = "kazix.json";
+pub const CONFIG_PKL_PATH: &str = "kazix.pkl";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BumpLevel {
+    Patch,
+    Minor,
+    Major,
+}
+
+impl BumpLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Patch => "patch",
+            Self::Minor => "minor",
+            Self::Major => "major",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BumpTiming {
+    Branch,
+    Release,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReleaseMode {
+    Authored,
+    Deterministic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "format", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum VersionFile {
+    Json {
+        path: String,
+        key: String,
+    },
+    Toml {
+        path: String,
+        table: String,
+        key: String,
+    },
+    CargoLock {
+        path: String,
+        package: String,
+    },
+    Pattern {
+        path: String,
+        pattern: String,
+    },
+}
+
+impl VersionFile {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Json { path, .. }
+            | Self::Toml { path, .. }
+            | Self::CargoLock { path, .. }
+            | Self::Pattern { path, .. } => path,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VersionConfig {
+    pub bump: BumpTiming,
+    pub files: Vec<VersionFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageConfig {
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<VersionConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changelog: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_mode: Option<ReleaseMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReleaseLanguage {
+    pub tag: String,
+    pub since: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReleaseConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ReleaseMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modules: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub areas: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<ReleaseLanguage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_version_command: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BranchCheckConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub skip_unversioned_only: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_branches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_authors: Vec<String>,
+    #[serde(default)]
+    pub pr_comment: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub webhook_release_pr: bool,
+    #[serde(default = "default_true")]
+    pub oidc_token: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_workflows: Vec<String>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            webhook_release_pr: true,
+            oidc_token: true,
+            allowed_refs: Vec::new(),
+            allowed_workflows: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Config {
+    #[serde(default = "default_base")]
+    pub base: String,
+    #[serde(default = "default_notes")]
+    pub notes: String,
+    #[serde(default = "default_releases")]
+    pub releases: String,
+    pub packages: IndexMap<String, PackageConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived: Vec<String>,
+    #[serde(default)]
+    pub release: ReleaseConfig,
+    #[serde(default)]
+    pub branch_check: BranchCheckConfig,
+    #[serde(default)]
+    pub app: AppConfig,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_base() -> String {
+    "origin/main".to_owned()
+}
+
+fn default_notes() -> String {
+    ".kazix/notes".to_owned()
+}
+
+fn default_releases() -> String {
+    ".kazix/releases".to_owned()
+}
+
+fn language_tag_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$").unwrap())
+}
+
+fn semver_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\d+\.\d+\.\d+$").unwrap())
+}
+
+pub fn parse_config(text: &str) -> Result<Config, String> {
+    parse_config_named(CONFIG_JSON_PATH, text)
+}
+
+pub fn parse_config_named(source_name: &str, text: &str) -> Result<Config, String> {
+    let config: Config =
+        serde_json::from_str(text).map_err(|err| format!("{source_name}: {err}"))?;
+    validate_config(source_name, &config)?;
+    Ok(config)
+}
+
+pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String> {
+    if config.base.trim().is_empty() {
+        return Err(format!("{source_name}: base must not be empty"));
+    }
+    if config.notes.trim().is_empty() {
+        return Err(format!("{source_name}: notes must not be empty"));
+    }
+    if config.releases.trim().is_empty() {
+        return Err(format!("{source_name}: releases must not be empty"));
+    }
+    if config.packages.is_empty() {
+        return Err(format!(
+            "{source_name}: packages must name at least one package"
+        ));
+    }
+
+    let mut has_release_package = false;
+    for (name, pkg) in &config.packages {
+        if name.trim().is_empty() {
+            return Err(format!("{source_name}: package name must not be empty"));
+        }
+        if pkg.paths.is_empty() || pkg.paths.iter().any(|p| p.trim().is_empty()) {
+            return Err(format!(
+                "{source_name}: packages.{name}.paths must contain non-empty globs"
+            ));
+        }
+        for dep in &pkg.depends_on {
+            if dep == name {
+                return Err(format!(
+                    "{source_name}: packages.{name}.dependsOn cannot reference itself"
+                ));
+            }
+            if !config.packages.contains_key(dep) {
+                return Err(format!(
+                    "{source_name}: packages.{name}.dependsOn references unknown package {dep}"
+                ));
+            }
+        }
+        if let Some(tag) = &pkg.tag
+            && !tag.contains("{version}")
+        {
+            return Err(format!(
+                "{source_name}: packages.{name}.tag must contain {{version}}"
+            ));
+        }
+        if let Some(changelog) = &pkg.changelog
+            && changelog.trim().is_empty()
+        {
+            return Err(format!(
+                "{source_name}: packages.{name}.changelog must not be empty"
+            ));
+        }
+        if let Some(version) = &pkg.version {
+            if version.bump == BumpTiming::Release {
+                has_release_package = true;
+            }
+            if version.files.is_empty() {
+                return Err(format!(
+                    "{source_name}: packages.{name}.version.files must not be empty"
+                ));
+            }
+            for file in &version.files {
+                validate_version_file(source_name, name, file)?;
+            }
+        }
+    }
+
+    if let Some(release_pkg_name) = &config.release.package {
+        let Some(release_pkg) = config.packages.get(release_pkg_name) else {
+            return Err(format!(
+                "{source_name}: release.package must name a package whose version is bumped at \"release\""
+            ));
+        };
+        if release_pkg
+            .version
+            .as_ref()
+            .is_none_or(|v| v.bump != BumpTiming::Release)
+        {
+            return Err(format!(
+                "{source_name}: release.package must name a package whose version is bumped at \"release\""
+            ));
+        }
+        let tag = config.release.tag.as_deref().unwrap_or("v{version}");
+        if !tag.contains("{version}") {
+            return Err(format!(
+                "{source_name}: release.tag must contain {{version}}"
+            ));
+        }
+    } else {
+        if !has_release_package {
+            return Err(format!(
+                "{source_name}: at least one package must configure version.bump = \"release\" when release.package is omitted"
+            ));
+        }
+        if let Some(tag) = &config.release.tag
+            && !tag.contains("{version}")
+        {
+            return Err(format!(
+                "{source_name}: release.tag must contain {{version}}"
+            ));
+        }
+    }
+
+    if let Some(areas) = &config.release.areas
+        && (areas.is_empty() || areas.iter().any(|a| a.trim().is_empty()))
+    {
+        return Err(format!(
+            "{source_name}: release.areas must contain non-empty area names"
+        ));
+    }
+
+    let mut seen_langs = HashSet::new();
+    for lang in &config.release.languages {
+        if !language_tag_regex().is_match(&lang.tag) {
+            return Err(format!(
+                "{source_name}: release.languages tag {:?} is not a valid BCP-47 tag",
+                lang.tag
+            ));
+        }
+        if !semver_regex().is_match(&lang.since) {
+            return Err(format!(
+                "{source_name}: release.languages.{}.since must be major.minor.patch",
+                lang.tag
+            ));
+        }
+        if !seen_langs.insert(&lang.tag) {
+            return Err(format!(
+                "{source_name}: release.languages names a language twice"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_version_file(
+    source_name: &str,
+    pkg_name: &str,
+    file: &VersionFile,
+) -> Result<(), String> {
+    match file {
+        VersionFile::Json { path, key } => {
+            if path.trim().is_empty() || key.trim().is_empty() {
+                return Err(format!(
+                    "{source_name}: packages.{pkg_name}.version file json requires non-empty path and key"
+                ));
+            }
+        }
+        VersionFile::Toml { path, table, key } => {
+            if path.trim().is_empty() || table.trim().is_empty() || key.trim().is_empty() {
+                return Err(format!(
+                    "{source_name}: packages.{pkg_name}.version file toml requires non-empty path, table, and key"
+                ));
+            }
+        }
+        VersionFile::CargoLock { path, package } => {
+            if path.trim().is_empty() || package.trim().is_empty() {
+                return Err(format!(
+                    "{source_name}: packages.{pkg_name}.version file cargo-lock requires non-empty path and package"
+                ));
+            }
+        }
+        VersionFile::Pattern { path, pattern } => {
+            if path.trim().is_empty() || pattern.trim().is_empty() {
+                return Err(format!(
+                    "{source_name}: packages.{pkg_name}.version file pattern requires non-empty path and pattern"
+                ));
+            }
+            let compiled = Regex::new(pattern).map_err(|err| {
+                format!(
+                    "{source_name}: packages.{pkg_name}.version pattern {pattern:?} is invalid: {err}"
+                )
+            })?;
+            if !compiled.capture_names().any(|name| name == Some("version")) {
+                return Err(format!(
+                    "{source_name}: packages.{pkg_name}.version pattern {pattern:?} must include named capture group (?<version>...)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn directory_of(path: &str) -> String {
+    if path.ends_with('/') {
+        path.to_owned()
+    } else {
+        format!("{path}/")
+    }
+}
+
+pub fn glob_to_regex(glob: &str) -> Result<Regex, String> {
+    let chars: Vec<char> = glob.chars().collect();
+    let mut pattern = String::with_capacity(glob.len() * 2 + 2);
+    pattern.push('^');
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '*' && chars.get(index + 1) == Some(&'*') {
+            if chars.get(index + 2) == Some(&'/') {
+                pattern.push_str("(?:.*/)?");
+                index += 3;
+            } else {
+                pattern.push_str(".*");
+                index += 2;
+            }
+        } else if ch == '*' {
+            pattern.push_str("[^/]*");
+            index += 1;
+        } else if ch == '?' {
+            pattern.push_str("[^/]");
+            index += 1;
+        } else {
+            if matches!(
+                ch,
+                '.' | '+' | '^' | '$' | '{' | '}' | '(' | ')' | '|' | '[' | ']' | '\\'
+            ) {
+                pattern.push('\\');
+            }
+            pattern.push(ch);
+            index += 1;
+        }
+    }
+    pattern.push('$');
+    Regex::new(&pattern).map_err(|err| format!("invalid glob {glob:?}: {err}"))
+}
+
+pub fn matches_glob(path: &str, glob: &str) -> bool {
+    glob_to_regex(glob).is_ok_and(|re| re.is_match(path))
+}
+
+impl Config {
+    pub fn is_single_release(&self) -> bool {
+        self.release.package.is_some()
+    }
+
+    pub fn effective_release_mode(&self, package: Option<&str>) -> ReleaseMode {
+        if let Some(pkg_name) = package
+            && let Some(pkg) = self.packages.get(pkg_name)
+            && let Some(mode) = pkg.release_mode
+        {
+            return mode;
+        }
+        if let Some(mode) = self.release.mode {
+            return mode;
+        }
+        if self.is_single_release() {
+            ReleaseMode::Authored
+        } else {
+            ReleaseMode::Deterministic
+        }
+    }
+
+    pub fn release_tag_for(&self, package: &str, version: &str) -> String {
+        if let Some(pkg_tag) = self.packages.get(package).and_then(|p| p.tag.as_deref()) {
+            return pkg_tag
+                .replace("{package}", package)
+                .replace("{version}", version);
+        }
+        if let Some(tag) = self.release.tag.as_deref() {
+            return tag
+                .replace("{package}", package)
+                .replace("{version}", version);
+        }
+        if self.is_single_release() {
+            format!("v{version}")
+        } else {
+            format!("{package}@{version}")
+        }
+    }
+
+    pub fn package_of(&self, path: &str) -> Option<&str> {
+        for (name, definition) in &self.packages {
+            if definition.paths.iter().any(|glob| matches_glob(path, glob)) {
+                return Some(name.as_str());
+            }
+        }
+        None
+    }
+
+    pub fn is_kazix_file(&self, path: &str) -> bool {
+        if path == CONFIG_JSON_PATH || path == CONFIG_PKL_PATH {
+            return true;
+        }
+        if path.starts_with(&directory_of(&self.notes)) {
+            return true;
+        }
+        if path.starts_with(&directory_of(&self.releases)) {
+            return true;
+        }
+        if let Some(modules) = &self.release.modules
+            && path.starts_with(&directory_of(modules))
+        {
+            return true;
+        }
+        self.derived.iter().any(|derived| {
+            if derived.ends_with('/') {
+                path.starts_with(derived.as_str())
+            } else {
+                path == derived
+            }
+        })
+    }
+
+    pub fn version_files_at(&self, path: &str) -> Vec<&VersionFile> {
+        self.packages
+            .values()
+            .filter_map(|pkg| pkg.version.as_ref())
+            .flat_map(|v| v.files.iter())
+            .filter(|file| file.path() == path)
+            .collect()
+    }
+}

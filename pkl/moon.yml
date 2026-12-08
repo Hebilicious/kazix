@@ -7,9 +7,24 @@ project:
 
 tasks:
   test:
-    description: "Validate the Pkl schema package and example configurations."
-    script: "echo 'pkl schema added in KAZ-3'"
+    description: "Package the Pkl module and evaluate Kazix.pkl, all example configs, and rejected invalid configs."
+    script: |
+      pkl project package --skip-publish-check && pkl eval Kazix.pkl > /dev/null || exit 1
+      for example in examples/*.pkl; do
+        pkl eval "$example" > /dev/null || exit 1
+      done
+      for file in rejected/*.pkl; do
+        expected=$(sed -n '1s#^// pkl eval fails with: ##p' "$file")
+        [ -n "$expected" ] || { echo "$file does not name its error on its first line"; exit 1; }
+        pkl eval "$file" 2>&1 | grep -qF -- "$expected" || { echo "$file does not fail with: $expected"; exit 1; }
+      done
     inputs:
-      - "moon.yml"
+      - "*.pkl"
+      - "examples/*.pkl"
+      - "rejected/*.pkl"
+      - "PklProject"
+      - "version.txt"
       - "README.md"
+    outputs:
+      - ".out/**/*"
     toolchains: ["system"]
