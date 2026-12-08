@@ -13,6 +13,10 @@ use crate::file_commit::FileChange;
 use crate::notes::{
     Note, note_name_of, note_path_of, parse_draft_note, parse_note, rewrite_note_changes,
 };
+use crate::release::{
+    RELEASE_FILE_NAME, TranslatedRelease, parse_release, release_dir_of, release_path_for,
+    translation_problems,
+};
 use crate::versions::write_version;
 
 pub struct Repository {
@@ -294,6 +298,62 @@ impl Repository {
 
     pub fn tree_draft_notes(&self, config: &Config) -> Readings<Note> {
         self.notes_in_tree(config, parse_draft_note)
+    }
+
+    pub fn tree_releases(&self, config: &Config) -> Readings<TranslatedRelease> {
+        let mut readings = Readings::default();
+        let dir = directory_of(&config.releases);
+        for entry in self.files_beside(&dir) {
+            let direct_path = release_path_for(config, None, &entry);
+            if let Some(text) = self.file_in_tree(&direct_path) {
+                match parse_release(config, &direct_path, &text) {
+                    Err(problem) => readings.problems.push(problem),
+                    Ok(source) => {
+                        let rel_dir = release_dir_of(config, None, &entry);
+                        let beside = self.files_beside(&rel_dir);
+                        let checked = translation_problems(
+                            config,
+                            &rel_dir,
+                            &source,
+                            |p| self.file_in_tree(p),
+                            &beside,
+                        );
+                        readings.problems.extend(checked.problems);
+                        if let Some(rel) = checked.release {
+                            readings.items.push(rel);
+                        }
+                    }
+                }
+                continue;
+            }
+            if !config.is_single_release() && config.packages.contains_key(&entry) {
+                let pkg_dir = format!("{dir}{entry}/");
+                for ver in self.files_beside(&pkg_dir) {
+                    let pkg_path = format!("{pkg_dir}{ver}/{RELEASE_FILE_NAME}");
+                    if let Some(text) = self.file_in_tree(&pkg_path) {
+                        match parse_release(config, &pkg_path, &text) {
+                            Err(problem) => readings.problems.push(problem),
+                            Ok(source) => {
+                                let rel_dir = format!("{pkg_dir}{ver}/");
+                                let beside = self.files_beside(&rel_dir);
+                                let checked = translation_problems(
+                                    config,
+                                    &rel_dir,
+                                    &source,
+                                    |p| self.file_in_tree(p),
+                                    &beside,
+                                );
+                                readings.problems.extend(checked.problems);
+                                if let Some(rel) = checked.release {
+                                    readings.items.push(rel);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        readings
     }
 
     pub fn version_changes(
