@@ -24,6 +24,14 @@ case "$uname_m" in
     ;;
 esac
 
+case "${os}-${arch}" in
+  linux-x86_64|linux-aarch64|macos-aarch64) ;;
+  *)
+    echo "Unsupported Kazix target for shell installer: ${os}-${arch}" >&2
+    exit 1
+    ;;
+esac
+
 version="${KAZIX_VERSION:-latest}"
 version="${version#v}"
 if [ "$version" = "latest" ] || [ -z "$version" ]; then

@@ -44,6 +44,8 @@ jobs:
             cross: false
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -104,6 +106,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Resolve release tag
         id: meta
@@ -132,11 +136,11 @@ jobs:
           chmod +x "$HOME/.local/bin/pkl"
           "$HOME/.local/bin/pkl" project package --skip-publish-check pkl
           cp artifacts/kazix-* dist/
-          (cd dist && sha256sum kazix-* > SHA256SUMS.txt)
-          cp scripts/install.sh dist/install.sh
           for pkl_zip in pkl/.out/kazix@*/*.zip; do
             [ -f "$pkl_zip" ] && cp "$pkl_zip" "dist/kazix-pkl-v${{ steps.meta.outputs.version }}.zip"
           done
+          cp scripts/install.sh dist/install.sh
+          (cd dist && sha256sum kazix-* > SHA256SUMS.txt)
 
       - name: Upload GitHub Release assets
         shell: bash
