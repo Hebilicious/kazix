@@ -69,6 +69,9 @@ if not ($release_yml | str contains "\"v*.*.*\"") {
 if not ($release_yml | str contains "kazix@*.zip") {
   error make { msg: ".github/workflows/release.yml must package and checksum kazix@*.zip" }
 }
+if not ($release_yml | str contains "PKL_TAG=\"kazix@") {
+  error make { msg: ".github/workflows/release.yml must publish the kazix@<version> Pkl package release" }
+}
 if not ($pkl_project | str contains "releases/download/v\\(version)/\\(name)@\\(version).zip") {
   error make { msg: "pkl/PklProject packageZipUrl must reference release tag v(version)" }
 }

@@ -3,7 +3,7 @@
 /// Amend this module in `kazix.pkl` at the root of your repository:
 ///
 /// ```pkl
-/// amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.0#/Kazix.pkl"
+/// amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
 ///
 /// packages {
 ///   ["core"] = module.npmPackage("packages/core")
