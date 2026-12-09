@@ -13,3 +13,4 @@ dist/
 node_modules/
 .wrangler/
 .out/
+crates/kazix-app/build/

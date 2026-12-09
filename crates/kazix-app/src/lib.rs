@@ -19,9 +19,12 @@ mod worker_entry {
 
     fn load_env_config(env: &Env) -> std::result::Result<AppEnvConfig, AppError> {
         let app_id = env
-            .var("GITHUB_APP_ID")
-            .map(|v| v.to_string())
-            .map_err(|_| AppError::Internal("missing GITHUB_APP_ID var".to_owned()))?;
+            .secret("GITHUB_APP_ID")
+            .or_else(|_| env.var("GITHUB_APP_ID"))
+            .map(|v| v.to_string().trim().to_owned())
+            .ok()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| AppError::Internal("missing GITHUB_APP_ID".to_owned()))?;
         let webhook_secret = env
             .secret("GITHUB_WEBHOOK_SECRET")
             .map(|v| v.to_string())
