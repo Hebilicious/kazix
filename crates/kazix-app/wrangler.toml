@@ -7,4 +7,3 @@ command = "cargo install -q worker-build && worker-build --release"
 
 [vars]
 OIDC_AUDIENCE = "kazix-app"
-GITHUB_APP_ID = ""

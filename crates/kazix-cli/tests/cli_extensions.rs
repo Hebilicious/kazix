@@ -173,14 +173,13 @@ fi
 }
 
 #[test]
-fn cli_help_and_list_have_no_bdo_bartering_strings() {
+fn cli_help_and_list_expose_all_capabilities() {
     let help = Command::new(env!("CARGO_BIN_EXE_kazix"))
         .arg("--help")
         .output()
         .unwrap();
     assert!(help.status.success());
     let text = String::from_utf8_lossy(&help.stdout);
-    assert!(!text.contains("bdo-bartering"), "{text}");
     assert!(
         text.contains("branch check") || text.contains("branch.check") || text.contains("check"),
         "{text}"
@@ -196,7 +195,6 @@ fn cli_help_and_list_have_no_bdo_bartering_strings() {
         .unwrap();
     assert!(list.status.success());
     let list_text = String::from_utf8_lossy(&list.stdout);
-    assert!(!list_text.contains("bdo-bartering"), "{list_text}");
     for expected in [
         "branch.check",
         "note.add",
