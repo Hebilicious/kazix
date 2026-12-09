@@ -1,5 +1,5 @@
 name = "kazix-app"
-main = "build/worker/shim.mjs"
+main = "build/index.js"
 compatibility_date = "2025-10-01"
 
 [build]
