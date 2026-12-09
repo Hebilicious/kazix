@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 acid-cat-core.workspace = true
+base64.workspace = true
 hex.workspace = true
 indexmap.workspace = true
 kazix-core = { path = "../kazix-core" }

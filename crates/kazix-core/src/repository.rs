@@ -7,8 +7,10 @@ use std::process::Command;
 use indexmap::IndexMap;
 
 use crate::check::{BranchCheckOutcome, BranchView, ChangeStatus, ChangedFile, check_branch};
-use crate::config::{CONFIG_JSON_PATH, CONFIG_PKL_PATH, Config, directory_of, parse_config};
-use crate::config_loader::{eval_pkl_file, find_config_in, load_config_from_dir};
+use crate::config::{
+    CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH, Config, directory_of, parse_config,
+};
+use crate::config_loader::{eval_pkl_with_snapshot, find_config_in, load_config_from_dir};
 use crate::file_commit::FileChange;
 use crate::notes::{
     Note, note_name_of, note_path_of, parse_draft_note, parse_note, rewrite_note_changes,
@@ -165,7 +167,8 @@ impl Repository {
                 let tmp_file = tmp.path().join(CONFIG_PKL_PATH);
                 std::fs::write(&tmp_file, pkl)
                     .map_err(|err| format!("failed to write temporary {CONFIG_PKL_PATH}: {err}"))?;
-                eval_pkl_file(&tmp_file)
+                let snapshot = self.file_at(revision, CONFIG_SNAPSHOT_PATH);
+                eval_pkl_with_snapshot(&tmp_file, snapshot.as_deref())
             }
             (None, None) => Err(format!(
                 "{revision}: no {CONFIG_JSON_PATH} or {CONFIG_PKL_PATH}"
