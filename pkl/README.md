@@ -16,7 +16,7 @@ Typed [Pkl](https://pkl-lang.org) configuration package (`Kazix.pkl`) evaluated 
 ## Monorepo example
 
 ```pkl
-amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.0#/Kazix.pkl"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
 
 packages {
   ["core"] = module.cargoWorkspacePackage("crates/core", "my-core", "Cargo.lock")

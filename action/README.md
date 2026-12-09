@@ -27,7 +27,7 @@ jobs:
       - id: kazix
         uses: Hebilicious/kazix@v1
         with:
-          version: "0.1.0"
+          version: "0.1.1"
           oidc-url: https://<your-kazix-app>.workers.dev
           post-version-command: cargo fmt --all
 ```
@@ -38,7 +38,7 @@ When `oidc-url` is omitted, pass an explicit `token` input or let the action fal
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `version` | `"0.1.0"` | Kazix release version without leading `v`, or `"latest"` |
+| `version` | `"0.1.1"` | Kazix release version without leading `v`, or `"latest"` |
 | `command` | `"ci release-pr"` | Kazix command and subcommand to run |
 | `base` | `""` | Base branch override forwarded via `--base` |
 | `token` | `""` | Explicit GitHub token (takes precedence over `oidc-url`) |
