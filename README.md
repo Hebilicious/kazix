@@ -250,38 +250,46 @@ See [`action/`](action/README.md) for all action inputs and outputs.
 
 ## Feature comparison
 
-Kazix targets agent-driven repositories and polyglot monorepos. It combines structured change notes with authored narrative releases, a zero-secret Cloudflare Worker GitHub App, and a single static Rust binary, while leaving registry publishing to tag-triggered CI workflows.
+Each tool optimizes for a different workflow: `release-please` is commit-driven across many languages, Changesets is built around JS/TS workspaces with interactive prompts and npm publishing, and Kazix is agent-first with explicit config, authored releases, and a zero-secret Cloudflare Worker GitHub App.
 
-| Capability | Kazix | release-please | Changesets |
-| --- | --- | --- | --- |
-| Structured change notes (`.kazix/notes/*.json`) | Yes | No | Yes (`.changeset/*.md`) |
-| Conventional Commits fallback | Planned | Yes | No |
-| Strict file ownership and PR branch checks (`kazix check`) | Yes | No | No |
-| Branch-time version bumping (`bump: "branch"`) | Yes | No | No |
-| Unversioned packages and `### Internal` note folding | Yes | No | No |
-| Authored releases (media validation, translations, fingerprints) | Yes | No | No |
-| In-app TypeScript release modules and build verification | Yes | No | No |
-| JSON, TOML, `Cargo.lock`, and marker-free regex version sync | Yes | Partial (markers / JSONPath / TOML) | No (`package.json` only) |
-| YAML, XML, and tag-only (Go) version targets | Planned | Yes | No |
-| `0.x` pre-major semver, prereleases, snapshots, and version overrides | Planned | Partial (no snapshots) | Partial (prereleases, snapshots) |
-| Internal dependency cascades | Yes (`patch` cascade) | Yes (workspace plugins) | Yes |
-| Rewrite internal dependency ranges and configurable cascade levels | Planned | Yes (workspace plugins) | Yes |
-| Linked and fixed version groups with optional group tags | Planned | Yes (`linked-versions`) | Partial (no group tags) |
-| Automated release PR (`kazix-release/<base>`) | Yes | Yes | Yes (`changesets/action`) |
-| Unified release-PR merge to git tags and optional draft GitHub Releases | Planned (`kazix github release` runs separately) | Yes | Partial (tags on publish; no drafts) |
-| Configurable per-package release PRs and non-default release branches | Planned | Yes | No |
-| Rich Markdown note details, commit/PR links, and changelog templates | Planned (full Markdown in `authored` mode) | Yes | Yes |
-| Stack-aware PR status comment (`branchCheck.prComment`) | Planned | No | Partial (Changeset Bot) |
-| Workspace manifest sync (`pnpm`, `npm`, `yarn`, `Cargo`) | Planned (explicit config sync) | Partial (workspace plugins) | Yes (runtime auto-discovery) |
-| Zero-secret Cloudflare Worker GitHub App and Actions OIDC broker | Yes (`kazix-app`) | No | No |
-| Typed Pkl config with presets and JSON fallback | Yes | No (JSON only) | No (JSON only) |
-| Single static Rust binary with uniform JSON verdicts | Yes | No (Node.js) | No (Node.js) |
-| Interactive TUI note prompt | Out of scope (agent-first CLI) | No | Yes |
-| Built-in package-manager registry publisher | Out of scope (tag-triggered CI) | No | Yes (`changeset publish`) |
+**Legend:** ✅ Supported · 🟡 Partial (subset, plugin, or separate step) · 🗓️ Planned in Kazix · ➖ Intentional non-goal · ❌ Not supported
+
+| Feature | Kazix | release-please | Changesets |
+| --- | :---: | :---: | :---: |
+| Structured change note files | ✅ | ➖ | ✅ |
+| Conventional Commits as change source | 🗓️ | ✅ | ➖ |
+| Interactive TUI prompt for authoring notes | ➖ | ➖ | ✅ |
+| Strict file-ownership and PR branch checks | ✅ | ❌ | ❌ |
+| PR status comment bot | 🗓️ | ❌ | ✅ |
+| Branch-time version bumping | ✅ | ❌ | ❌ |
+| `0.x` pre-major semver, prereleases, and version overrides | 🗓️ | ✅ | 🟡 |
+| Snapshot / canary releases | 🗓️ | ❌ | ✅ |
+| Multi-ecosystem version updaters (JSON, TOML, YAML, XML, Go, Python) | 🟡 | ✅ | ➖ |
+| Marker-free regex version targets | ✅ | ❌ | ➖ |
+| Linked and fixed version groups | 🗓️ | ✅ | ✅ |
+| Internal dependency cascades and manifest range rewrites | 🟡 | ✅ | ✅ |
+| Runtime workspace auto-discovery (`pnpm`, `npm`, `yarn`) | ➖ | 🟡 | ✅ |
+| Explicit workspace config sync (`kazix workspace sync`) | 🗓️ | ❌ | ➖ |
+| Unversioned packages and `### Internal` note folding | ✅ | ❌ | ❌ |
+| Automated release PRs | ✅ | ✅ | ✅ |
+| Separate per-package release PRs and non-default release branches | 🗓️ | ✅ | ❌ |
+| Automatic tags and (draft) GitHub Releases on release PR merge | 🗓️ | ✅ | 🟡 |
+| Built-in package-manager registry publishing | ➖ | ➖ | ✅ |
+| Rich Markdown changelogs, commit/PR links, and custom templates | 🟡 | ✅ | ✅ |
+| Authored narrative releases (media, translations, fingerprints) and TS app modules | ✅ | ❌ | ❌ |
+| Zero-secret hosted GitHub App and Actions OIDC token broker | ✅ | ❌ | ❌ |
+| Single static native binary with uniform JSON verdicts (no Node.js) | ✅ | ❌ | ❌ |
+| Typed config schema with presets (`kazix.pkl` + `kazix.json`) | ✅ | ❌ | ❌ |
+
+**Intentional non-goals in Kazix (➖):**
+
+- **No interactive TUI:** Kazix is built for agents and automation; commands take explicit flags and emit structured JSON verdicts.
+- **No built-in registry publisher:** Kazix stops at release PRs, git tags, and GitHub Releases so package publishing stays in tag-triggered CI workflows instead of wrapping package managers.
+- **No runtime workspace auto-discovery:** Packages and dependencies stay explicit in `kazix.pkl` / `kazix.json` so the CLI and Cloudflare Worker behave identically; `kazix workspace sync` (planned) will generate and check that config from workspace manifests.
 
 ### Parity roadmap checklist
 
-Tick items off here and flip their table status from `Planned` to `Yes` as each capability ships:
+Tick items off here and update their icon in the table above to ✅ as each capability ships:
 
 - [ ] `0.x` pre-major semver rules, prerelease channels, snapshots, and explicit version overrides
 - [ ] Linked and fixed version groups with optional group tags (for example `npm/v{version}`)
