@@ -119,8 +119,9 @@ checks pass. State what code or tests do only after reading and running them.
 ## Review
 
 Run `$code-review` before every human handoff, including after QA feedback. Fix
-Act-on findings in `Working`. Once clear, push and open or update the PR
-([Pull requests](references/pull-request.md)).
+Act-on findings in `Working`. When it is clear, run
+[`$razor`](../razor/SKILL.md) over the whole change set, re-run checks, then
+push and open or update the PR ([Pull requests](references/pull-request.md)).
 
 ## Doc-review
 
