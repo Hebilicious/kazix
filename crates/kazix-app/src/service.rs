@@ -3,9 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;
+use kazix_core::blocks::compare_versions;
 use kazix_core::cascade::{CascadePlan, resolve_bumps};
 use kazix_core::changelog::{
-    ChangelogMetadata, compute_deterministic_release_with_metadata, is_unversioned_only_note,
+    ChangelogMetadata, compute_deterministic_release_with_metadata, extract_changelog_section,
+    is_unversioned_only_note,
 };
 use kazix_core::check::{ChangeStatus, ChangedFile, level_for, touched_packages};
 use kazix_core::config::{
@@ -19,14 +21,15 @@ use kazix_core::notes::{Note, is_valid_note_slug, note_name_of, parse_note};
 use kazix_core::pkl::{
     PklPrefetchError, eval_pkl_source_with_files, prefetch_relative_pkl_imports,
 };
-use kazix_core::versions::package_version_owned;
+use kazix_core::release::{parse_release, release_path_for};
+use kazix_core::versions::{package_version_owned, parse_semver};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{mint_app_jwt, verify_oidc_jwt, verify_webhook_signature};
 use crate::error::AppError;
 use crate::github_api::{
-    AppEnvConfig, CheckRunConclusion, CheckRunRequest, CompareFile, CreatePrRequest, GitHubClient,
-    JwksProvider, TreeUpdateEntry,
+    AppEnvConfig, CheckRunConclusion, CheckRunRequest, CompareFile, CreatePrRequest,
+    CreateReleaseRequest, GitHubClient, JwksProvider, TreeUpdateEntry,
 };
 
 pub const PR_STATUS_COMMENT_MARKER: &str = "<!-- kazix-app:pr-status -->";
@@ -84,6 +87,10 @@ pub struct WebhookPullRequest {
     pub html_url: Option<String>,
     #[serde(default)]
     pub user: Option<WebhookOwner>,
+    #[serde(default)]
+    pub merged: bool,
+    #[serde(default)]
+    pub merge_commit_sha: Option<String>,
     pub head: WebhookPullRef,
     pub base: WebhookPullRef,
 }
@@ -93,6 +100,14 @@ pub struct WebhookPullRef {
     #[serde(rename = "ref")]
     pub ref_name: String,
     pub sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleasedPackageOutput {
+    pub package: String,
+    pub version: String,
+    pub tag: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +125,12 @@ pub struct WebhookResponse {
     pub check_conclusion: Option<CheckRunConclusion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<ReleasedPackageOutput>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -141,6 +162,9 @@ fn skipped_webhook(status: &str, reason: &str) -> WebhookResponse {
         bumped_packages: Vec::new(),
         check_conclusion: None,
         comment_action: None,
+        released: None,
+        tags: Vec::new(),
+        packages: Vec::new(),
     }
 }
 
@@ -563,6 +587,9 @@ async fn handle_push_payload(
         bumped_packages,
         check_conclusion: None,
         comment_action: None,
+        released: None,
+        tags: Vec::new(),
+        packages: Vec::new(),
     })
 }
 
@@ -581,6 +608,24 @@ async fn handle_pull_request_payload(
 ) -> Result<WebhookResponse, AppError> {
     let payload: PullRequestWebhookPayload = serde_json::from_slice(raw_body)
         .map_err(|e| AppError::BadRequest(format!("invalid pull_request webhook JSON: {e}")))?;
+
+    if payload.action == "closed" {
+        let pr = &payload.pull_request;
+        let expected_branch = format!("kazix-release/{}", pr.base.ref_name);
+        if !pr.merged {
+            return Ok(skipped_webhook(
+                "ignored",
+                "closed pull request was not merged",
+            ));
+        }
+        if pr.head.ref_name != expected_branch {
+            return Ok(skipped_webhook(
+                "ignored",
+                "merged pull request is not a kazix release PR",
+            ));
+        }
+        return handle_merged_release_pr(rt, &payload).await;
+    }
 
     if !matches!(
         payload.action.as_str(),
@@ -712,6 +757,288 @@ async fn handle_pull_request_payload(
         bumped_packages: eval.bumped_packages,
         check_conclusion,
         comment_action,
+        released: None,
+        tags: Vec::new(),
+        packages: Vec::new(),
+    })
+}
+
+struct MergedReleaseTarget {
+    tag: String,
+    title: String,
+    body: String,
+    prerelease: bool,
+    packages: Vec<(String, String)>,
+}
+
+async fn handle_merged_release_pr(
+    rt: &AppRuntime<'_>,
+    payload: &PullRequestWebhookPayload,
+) -> Result<WebhookResponse, AppError> {
+    let owner = &payload.repository.owner.login;
+    let repo = &payload.repository.name;
+    let pr = &payload.pull_request;
+    let target_sha = pr
+        .merge_commit_sha
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&pr.head.sha);
+
+    let app_jwt = mint_app_jwt(&rt.env.app_id, &rt.env.private_key_pem, rt.now_secs)?;
+    let installation_id = match &payload.installation {
+        Some(inst) => inst.id,
+        None => {
+            rt.github
+                .get_installation_for_repo(&app_jwt, owner, repo)
+                .await?
+        }
+    };
+
+    let (read_token, _) = rt
+        .github
+        .create_installation_token(
+            &app_jwt,
+            installation_id,
+            repo,
+            serde_json::json!({ "contents": "read" }),
+        )
+        .await?;
+
+    let cfg = match load_repo_config(rt.github, &read_token, owner, repo, target_sha).await? {
+        RepoConfigState::Absent => {
+            return Ok(skipped_webhook("ignored", "repository has no kazix config"));
+        }
+        RepoConfigState::Parsed(c) => c,
+    };
+
+    if !cfg.app.enabled || !cfg.app.webhook_release_pr {
+        return Ok(skipped_webhook(
+            "ignored",
+            "app webhook automation is disabled",
+        ));
+    }
+
+    let mut version_file_paths: BTreeSet<String> = BTreeSet::new();
+    for pkg in cfg.packages.values() {
+        if let Some(ver) = &pkg.version {
+            for vf in &ver.files {
+                version_file_paths.insert(vf.path().to_owned());
+            }
+        }
+    }
+
+    let mut base_files: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut merged_files: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for path in version_file_paths {
+        let base_text = rt
+            .github
+            .get_file(&read_token, owner, repo, &pr.base.sha, &path)
+            .await?;
+        let merged_text = rt
+            .github
+            .get_file(&read_token, owner, repo, target_sha, &path)
+            .await?;
+        base_files.insert(path.clone(), base_text);
+        merged_files.insert(path, merged_text);
+    }
+
+    let mut bumped: IndexMap<String, String> = IndexMap::new();
+    for (name, pkg) in &cfg.packages {
+        if pkg.version.is_none() {
+            continue;
+        }
+        let base_ver = package_version_owned(&cfg, name, |p| base_files.get(p).cloned().flatten())
+            .ok()
+            .flatten();
+        let merged_ver =
+            package_version_owned(&cfg, name, |p| merged_files.get(p).cloned().flatten())
+                .map_err(AppError::BadRequest)?;
+        if let Some(next_ver) = merged_ver
+            && base_ver.as_deref() != Some(next_ver.as_str())
+        {
+            bumped.insert(name.clone(), next_ver);
+        }
+    }
+
+    if bumped.is_empty() {
+        return Ok(skipped_webhook(
+            "noop",
+            "merged release PR changed no package versions",
+        ));
+    }
+
+    let mut pkg_notes: IndexMap<String, (String, String)> = IndexMap::new();
+    for (pkg_name, next_ver) in &bumped {
+        let pkg_cfg = &cfg.packages[pkg_name];
+        let pkg_scope = if cfg.is_single_release() {
+            None
+        } else {
+            Some(pkg_name.as_str())
+        };
+        let rel_path = release_path_for(&cfg, pkg_scope, next_ver);
+        let authored = match rt
+            .github
+            .get_file(&read_token, owner, repo, target_sha, &rel_path)
+            .await?
+        {
+            Some(text) => parse_release(&cfg, &rel_path, &text).ok(),
+            None => None,
+        };
+        if let Some(rel) = authored {
+            pkg_notes.insert(pkg_name.clone(), (rel.title, rel.body));
+            continue;
+        }
+        let cl_path = pkg_cfg.changelog.as_deref().unwrap_or("CHANGELOG.md");
+        let body = rt
+            .github
+            .get_file(&read_token, owner, repo, target_sha, cl_path)
+            .await?
+            .and_then(|text| extract_changelog_section(&text, next_ver))
+            .unwrap_or_else(|| format!("Release {pkg_name} {next_ver}"));
+        let tag = cfg.release_tag_for(pkg_name, next_ver);
+        pkg_notes.insert(pkg_name.clone(), (tag, body));
+    }
+
+    let mut targets: Vec<MergedReleaseTarget> = Vec::new();
+    let mut seen_tags: BTreeSet<String> = BTreeSet::new();
+
+    for (pkg_name, next_ver) in &bumped {
+        let suppressed_by_group = cfg
+            .group_of(pkg_name)
+            .is_some_and(|(_, grp)| grp.replace_package_tags && grp.tag.is_some());
+        if suppressed_by_group {
+            continue;
+        }
+        let tag = cfg.release_tag_for(pkg_name, next_ver);
+        if !seen_tags.insert(tag.clone()) {
+            continue;
+        }
+        let (title, body) = pkg_notes
+            .get(pkg_name)
+            .cloned()
+            .unwrap_or_else(|| (tag.clone(), format!("Release {pkg_name} {next_ver}")));
+        targets.push(MergedReleaseTarget {
+            tag,
+            title,
+            body,
+            prerelease: parse_semver(next_ver).is_ok_and(|v| !v.pre.is_empty()),
+            packages: vec![(pkg_name.clone(), next_ver.clone())],
+        });
+    }
+
+    for (group_name, group_cfg) in &cfg.groups {
+        if group_cfg.tag.is_none() {
+            continue;
+        }
+        let mut group_ver: Option<String> = None;
+        let mut group_pkgs = Vec::new();
+        let mut body_parts = Vec::new();
+        for member in &group_cfg.packages {
+            let Some(next_ver) = bumped.get(member) else {
+                continue;
+            };
+            if group_ver
+                .as_deref()
+                .is_none_or(|best| compare_versions(next_ver, best).is_gt())
+            {
+                group_ver = Some(next_ver.clone());
+            }
+            group_pkgs.push((member.clone(), next_ver.clone()));
+            let body = pkg_notes
+                .get(member)
+                .map(|(_, b)| b.as_str())
+                .unwrap_or_default();
+            body_parts.push(format!("### {member} ({next_ver})\n\n{body}"));
+        }
+        let Some(version) = group_ver else {
+            continue;
+        };
+        let Some(tag) = cfg.group_tag_for(group_name, &version) else {
+            continue;
+        };
+        if !seen_tags.insert(tag.clone()) {
+            continue;
+        }
+        targets.push(MergedReleaseTarget {
+            tag: tag.clone(),
+            title: tag,
+            body: body_parts.join("\n\n"),
+            prerelease: parse_semver(&version).is_ok_and(|v| !v.pre.is_empty()),
+            packages: group_pkgs,
+        });
+    }
+
+    let (write_token, _) = rt
+        .github
+        .create_installation_token(
+            &app_jwt,
+            installation_id,
+            repo,
+            serde_json::json!({ "contents": "write" }),
+        )
+        .await?;
+
+    let mut created_tags = Vec::new();
+    let mut released_packages = Vec::new();
+    for target in &targets {
+        let mut created = false;
+        let existing_tag = rt
+            .github
+            .get_ref_commit(&write_token, owner, repo, &format!("tags/{}", target.tag))
+            .await?;
+        if existing_tag.is_none() {
+            created |= rt
+                .github
+                .create_tag_ref(&write_token, owner, repo, &target.tag, target_sha)
+                .await?;
+        }
+        let existing_release = rt
+            .github
+            .get_release_by_tag(&write_token, owner, repo, &target.tag)
+            .await?;
+        if existing_release.is_none() {
+            created |= rt
+                .github
+                .create_release(
+                    &write_token,
+                    owner,
+                    repo,
+                    CreateReleaseRequest {
+                        tag_name: &target.tag,
+                        target_commitish: target_sha,
+                        name: &target.title,
+                        body: &target.body,
+                        draft: cfg.release.draft,
+                        prerelease: target.prerelease,
+                    },
+                )
+                .await?
+                .is_some();
+        }
+        if created {
+            created_tags.push(target.tag.clone());
+            for (pkg, ver) in &target.packages {
+                released_packages.push(ReleasedPackageOutput {
+                    package: pkg.clone(),
+                    version: ver.clone(),
+                    tag: target.tag.clone(),
+                });
+            }
+        }
+    }
+
+    let is_noop = created_tags.is_empty();
+    Ok(WebhookResponse {
+        status: if is_noop { "noop" } else { "released" }.to_owned(),
+        reason: is_noop.then(|| "all tags and releases already exist".to_owned()),
+        pr_url: pr.html_url.clone(),
+        branch: Some(pr.head.ref_name.clone()),
+        bumped_packages: bumped.keys().cloned().collect(),
+        check_conclusion: None,
+        comment_action: None,
+        released: Some(!is_noop),
+        tags: created_tags,
+        packages: released_packages,
     })
 }
 

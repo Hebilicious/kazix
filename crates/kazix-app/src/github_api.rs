@@ -118,6 +118,26 @@ pub struct CheckRunInfo {
     pub html_url: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateReleaseRequest<'a> {
+    pub tag_name: &'a str,
+    pub target_commitish: &'a str,
+    pub name: &'a str,
+    pub body: &'a str,
+    pub draft: bool,
+    pub prerelease: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubReleaseInfo {
+    pub id: u64,
+    pub tag_name: String,
+    #[serde(default)]
+    pub html_url: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
     Get,
@@ -302,6 +322,31 @@ pub trait GitHubClient {
         check: CheckRunRequest<'_>,
     ) -> BoxFuture<'_, CheckRunInfo>;
 
+    fn create_tag_ref(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+        sha: &str,
+    ) -> BoxFuture<'_, bool>;
+
+    fn get_release_by_tag(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+    ) -> BoxFuture<'_, Option<GitHubReleaseInfo>>;
+
+    fn create_release(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        release: CreateReleaseRequest<'_>,
+    ) -> BoxFuture<'_, Option<GitHubReleaseInfo>>;
+
     fn list_tags(&self, token: &str, owner: &str, repo: &str) -> BoxFuture<'_, Vec<String>>;
 
     fn list_commits_since(
@@ -409,6 +454,37 @@ impl<T: HttpTransport> GitHubRestClient<T> {
             AppError::Upstream(format!("failed decoding response JSON for {path}: {e}"))
         })?;
         Ok((200, Some(parsed)))
+    }
+
+    async fn post_idempotent<B: Serialize>(
+        &self,
+        path: &str,
+        bearer: &str,
+        payload: &B,
+    ) -> Result<Option<String>, AppError> {
+        let json_body = serde_json::to_string(payload)
+            .map_err(|e| AppError::Internal(format!("JSON encode error: {e}")))?;
+        let url = self.resolve_url(path);
+        let resp = self
+            .transport
+            .send(
+                HttpMethod::Post,
+                &url,
+                Some(bearer),
+                "application/vnd.github+json",
+                Some(json_body),
+            )
+            .await?;
+        if resp.status == 422 && resp.body.to_ascii_lowercase().contains("already") {
+            return Ok(None);
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(AppError::Upstream(format!(
+                "GitHub API {path} returned {}: {}",
+                resp.status, resp.body
+            )));
+        }
+        Ok(Some(resp.body))
     }
 
     async fn fetch_git_tree(
@@ -1191,6 +1267,75 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                 )
                 .await?;
             parsed.ok_or_else(|| AppError::Upstream("create check run returned empty".to_owned()))
+        })
+    }
+
+    fn create_tag_ref(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+        sha: &str,
+    ) -> BoxFuture<'_, bool> {
+        let tok = token.to_owned();
+        let path = format!("/repos/{owner}/{repo}/git/refs");
+        let payload = serde_json::json!({
+            "ref": format!("refs/tags/{tag}"),
+            "sha": sha,
+        });
+        Box::pin(async move { Ok(self.post_idempotent(&path, &tok, &payload).await?.is_some()) })
+    }
+
+    fn get_release_by_tag(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+    ) -> BoxFuture<'_, Option<GitHubReleaseInfo>> {
+        let tok = token.to_owned();
+        let encoded_tag = urlencoding::encode(tag);
+        let path = format!("/repos/{owner}/{repo}/releases/tags/{encoded_tag}");
+        Box::pin(async move {
+            let (_, parsed): (u16, Option<GitHubReleaseInfo>) = self
+                .github_request::<(), GitHubReleaseInfo>(
+                    HttpMethod::Get,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    None,
+                )
+                .await?;
+            Ok(parsed)
+        })
+    }
+
+    fn create_release(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        release: CreateReleaseRequest<'_>,
+    ) -> BoxFuture<'_, Option<GitHubReleaseInfo>> {
+        let tok = token.to_owned();
+        let path = format!("/repos/{owner}/{repo}/releases");
+        let payload = serde_json::json!({
+            "tag_name": release.tag_name,
+            "target_commitish": release.target_commitish,
+            "name": release.name,
+            "body": release.body,
+            "draft": release.draft,
+            "prerelease": release.prerelease,
+        });
+        Box::pin(async move {
+            let Some(raw) = self.post_idempotent(&path, &tok, &payload).await? else {
+                return Ok(None);
+            };
+            let parsed: GitHubReleaseInfo = serde_json::from_str(&raw).map_err(|e| {
+                AppError::Upstream(format!("failed decoding response JSON for {path}: {e}"))
+            })?;
+            Ok(Some(parsed))
         })
     }
 

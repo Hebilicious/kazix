@@ -201,6 +201,8 @@ pub struct ReleaseConfig {
     pub release_as: Option<String>,
     #[serde(default, skip_serializing_if = "CascadeBump::is_default")]
     pub cascade_bump: CascadeBump,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub templates: Option<ReleaseTemplates>,
 }
@@ -291,6 +293,10 @@ pub struct Config {
 
 fn default_true() -> bool {
     true
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_base() -> String {

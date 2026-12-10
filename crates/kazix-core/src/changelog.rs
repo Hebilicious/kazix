@@ -1347,3 +1347,36 @@ where
         pr_body,
     })
 }
+
+/// Extract the body of a `## [<version>]` or `## <version>` section from a changelog.
+pub fn extract_changelog_section(changelog: &str, version: &str) -> Option<String> {
+    let bracket_prefix = format!("## [{version}]");
+    let plain_prefix = format!("## {version}");
+    let mut in_section = false;
+    let mut body = Vec::new();
+
+    for line in changelog.lines() {
+        if line.starts_with("## ") {
+            if in_section {
+                break;
+            }
+            if line.strip_prefix(&bracket_prefix).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with('(') || rest.starts_with(' ')
+            }) || line == plain_prefix
+                || line.starts_with(&format!("{plain_prefix} "))
+                || line.starts_with(&format!("{plain_prefix}("))
+            {
+                in_section = true;
+            }
+            continue;
+        }
+        if in_section {
+            body.push(line);
+        }
+    }
+
+    if !in_section {
+        return None;
+    }
+    Some(body.join("\n").trim().to_owned())
+}

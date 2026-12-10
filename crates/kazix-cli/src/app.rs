@@ -398,6 +398,9 @@ pub struct GithubReleaseInput {
     pub commit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
+    pub draft: bool,
+    #[serde(rename = "github-output", skip_serializing_if = "Option::is_none")]
+    pub github_output: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -836,6 +839,8 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
             call.context(),
             input.commit.as_deref(),
             input.build.as_deref(),
+            input.draft,
+            input.github_output.as_deref(),
         )
         .map_err(refusal)?;
         Ok(published)

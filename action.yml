@@ -49,6 +49,15 @@ outputs:
   pr_url:
     description: "Pull request URL created or updated by ci release-pr."
     value: ${{ steps.run-kazix.outputs.pr_url }}
+  released:
+    description: "Whether github release published one or more releases."
+    value: ${{ steps.run-kazix.outputs.released }}
+  tags:
+    description: "JSON array of tags created or updated by github release."
+    value: ${{ steps.run-kazix.outputs.tags }}
+  packages:
+    description: "JSON array of released packages ({package, version, tag}) from github release."
+    value: ${{ steps.run-kazix.outputs.packages }}
   binary:
     description: "Path to the installed kazix binary."
     value: ${{ steps.install.outputs.binary }}
