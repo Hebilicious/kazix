@@ -367,15 +367,26 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
     Ok(())
 }
 
-fn normalize_version_file_path(path: &str) -> &str {
-    let mut trimmed = path.trim();
-    while let Some(rest) = trimmed.strip_prefix("./") {
-        trimmed = rest;
+fn normalize_version_file_path(path: &str) -> String {
+    let normalized_sep = path.trim().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in normalized_sep.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if matches!(parts.last(), None | Some(&"..")) {
+                    parts.push("..");
+                } else {
+                    parts.pop();
+                }
+            }
+            other => parts.push(other),
+        }
     }
-    trimmed
+    parts.join("/")
 }
 
-fn version_file_identity(file: &VersionFile) -> (&'static str, &str, &str, &str) {
+fn version_file_identity(file: &VersionFile) -> (&'static str, String, &str, &str) {
     match file {
         VersionFile::Json { path, key } => {
             ("json", normalize_version_file_path(path), key.as_str(), "")

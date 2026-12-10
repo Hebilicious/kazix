@@ -159,6 +159,26 @@ fn rejects_duplicate_version_files_and_allows_distinct_targets_in_same_file() {
         "{err}"
     );
 
+    let dup_parent_path = r#"{
+      "packages": {
+        "core": {
+          "paths": ["packages/core/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "json", "path": "packages/core/package.json", "key": "version" },
+              { "format": "json", "path": "packages/../packages/core/package.json", "key": "version" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_parent_path).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("packages/core/package.json"),
+        "{err}"
+    );
+
     let dup_toml = r#"{
       "packages": {
         "core": {

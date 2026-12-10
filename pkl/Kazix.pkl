@@ -67,7 +67,7 @@ class VersionConfig {
   bump: BumpTiming = "release"
   hidden defaultFiles: Listing<VersionFile> = new {}
   hidden extraFiles: Listing<VersionFile> = new {}
-  files: Listing<VersionFile>(!isEmpty && toList().isDistinct) = new {
+  files: Listing<VersionFile>(!isEmpty) = new {
     for (file in defaultFiles) { file }
     for (file in extraFiles) { file }
   }

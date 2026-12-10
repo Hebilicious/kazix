@@ -53,7 +53,6 @@ fn pklr_rejects_invalid_schema_constraints() {
     for rejected in [
         "pkl/rejected/missing-version-files.pkl",
         "pkl/rejected/invalid-language.pkl",
-        "pkl/rejected/duplicate-version-file.pkl",
     ] {
         let err = eval_pkl_path_in_root(&root, &root.join(rejected))
             .expect_err(&format!("expected {rejected} to fail Pkl type constraints"));
@@ -239,8 +238,11 @@ packages { ["core"] = module.npmPackage(".") }
 #[test]
 fn pklr_evaluates_extra_version_files_and_explicit_replacement_without_duplicates() {
     let root = workspace_root();
-    let cfg = eval_pkl_path(&root.join("pkl/examples/npm-extra-version-files.pkl"))
-        .expect("evaluate npm-extra-version-files.pkl");
+    let cfg = eval_pkl_path_in_root(
+        &root,
+        &root.join("pkl/examples/npm-extra-version-files.pkl"),
+    )
+    .expect("evaluate npm-extra-version-files.pkl");
     let files = &cfg.packages["cssforge"].version.as_ref().unwrap().files;
     let paths: Vec<&str> = files.iter().map(|f| f.path()).collect();
     assert_eq!(
@@ -287,5 +289,27 @@ packages {
             "packages/cssforge/package.json",
             "packages/cssforge/jsr.json",
         ]
+    );
+
+    let duplicated = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+packages {
+  ["cssforge"] = (module.npmPackage("packages/cssforge")) {
+    version {
+      files {
+        new JsonVersionFile {
+          path = "packages/cssforge/package.json"
+          key = "version"
+        }
+      }
+    }
+  }
+}
+"#;
+    let err = eval_pkl_source(duplicated).expect_err("duplicate version file should fail");
+    assert!(
+        err.contains("duplicate version file entry") && err.contains("extraFiles"),
+        "{err}"
     );
 }
