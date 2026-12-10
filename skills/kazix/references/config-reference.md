@@ -7,7 +7,7 @@ Kazix evaluates `kazix.pkl` natively in pure Rust and WebAssembly with no extern
 Amend the canonical schema package (or `"kazix:/Kazix.pkl"` for bundled resolution):
 
 ```pkl
-amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.2.0#/Kazix.pkl"
 ```
 
 ## Package presets

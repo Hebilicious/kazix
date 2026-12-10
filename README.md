@@ -55,7 +55,7 @@ curl -fsSL https://github.com/Hebilicious/kazix/releases/latest/download/install
 Or pin it in `.prototools` via the [proto plugin](proto/kazix.toml):
 
 ```toml
-kazix = "0.1.1"
+kazix = "0.2.0"
 
 [plugins.tools]
 kazix = "https://raw.githubusercontent.com/Hebilicious/kazix/main/proto/kazix.toml"
@@ -66,7 +66,7 @@ kazix = "https://raw.githubusercontent.com/Hebilicious/kazix/main/proto/kazix.to
 Use typed presets in [`kazix.pkl`](pkl/README.md):
 
 ```pkl
-amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.2.0#/Kazix.pkl"
 
 packages {
   ["core"] = module.npmPackage("packages/core")
@@ -198,7 +198,7 @@ jobs:
 
       - uses: Hebilicious/kazix@v1
         with:
-          version: "0.1.1"
+          version: "0.2.0"
           oidc-url: https://<your-kazix-app>.workers.dev
           post-version-command: cargo fmt --all
 ```
