@@ -13,6 +13,7 @@ tasks:
       - "Cargo.toml"
       - "src/**/*.rs"
       - "tests/**/*.rs"
+      - "/skills/kazix/**/*"
     toolchains: ["system"]
 
   test:
@@ -23,4 +24,5 @@ tasks:
       - "Cargo.toml"
       - "src/**/*.rs"
       - "tests/**/*"
+      - "/skills/kazix/**/*"
     toolchains: ["system"]
