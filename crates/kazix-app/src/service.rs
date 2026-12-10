@@ -9,7 +9,9 @@ use kazix_core::config::{
 };
 use kazix_core::file_commit::FileChange;
 use kazix_core::notes::{note_name_of, parse_note};
-use kazix_core::pkl::{eval_pkl_source_with_files, prefetch_relative_pkl_imports};
+use kazix_core::pkl::{
+    PklPrefetchError, eval_pkl_source_with_files, prefetch_relative_pkl_imports,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{mint_app_jwt, verify_oidc_jwt, verify_webhook_signature};
@@ -148,7 +150,13 @@ async fn load_repo_config(
     let files = prefetch_relative_pkl_imports(&pkl_text, |rel| async move {
         github.get_file(token, owner, repo, git_ref, &rel).await
     })
-    .await?;
+    .await
+    .map_err(|err| match err {
+        PklPrefetchError::Fetch(e) => e,
+        PklPrefetchError::LimitExceeded(limit) => AppError::BadRequest(format!(
+            "{CONFIG_PKL_PATH}: exceeds maximum of {limit} relative Pkl imports"
+        )),
+    })?;
     let cfg = eval_pkl_source_with_files(&pkl_text, files)
         .map_err(|e| AppError::BadRequest(format!("invalid {CONFIG_PKL_PATH}: {e}")))?;
     Ok(RepoConfigState::Parsed(Box::new(cfg)))

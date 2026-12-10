@@ -155,83 +155,10 @@ where
     }
 }
 
-#[cfg(feature = "native")]
-struct NativeFsCapabilities;
-
-#[cfg(feature = "native")]
-impl EvalCapabilities for NativeFsCapabilities {
-    fn is_native_filesystem(&self) -> bool {
-        true
-    }
-
-    fn read_to_string(&mut self, path: &Path) -> PklResult<String> {
-        std::fs::read_to_string(path).map_err(|err| PklError::Io(path.to_path_buf(), err))
-    }
-
-    fn path_exists(&mut self, path: &Path) -> PklResult<bool> {
-        Ok(path.exists())
-    }
-
-    fn is_file(&mut self, path: &Path) -> PklResult<bool> {
-        Ok(path.is_file())
-    }
-
-    fn canonicalize(&mut self, path: &Path) -> PklResult<PathBuf> {
-        std::fs::canonicalize(path).map_err(|err| PklError::Io(path.to_path_buf(), err))
-    }
-
-    fn read_bytes(&mut self, path: &Path) -> PklResult<Vec<u8>> {
-        std::fs::read(path).map_err(|err| PklError::Io(path.to_path_buf(), err))
-    }
-
-    fn create_dir_all(&mut self, path: &Path) -> PklResult<()> {
-        Err(PklError::Unsupported(format!(
-            "filesystem writes are disabled during Pkl evaluation: {}",
-            path.display()
-        )))
-    }
-
-    fn write_atomic(&mut self, path: &Path, _bytes: &[u8]) -> PklResult<()> {
-        Err(PklError::Unsupported(format!(
-            "filesystem writes are disabled during Pkl evaluation: {}",
-            path.display()
-        )))
-    }
-
-    fn remove_file(&mut self, path: &Path) -> PklResult<()> {
-        Err(PklError::Unsupported(format!(
-            "filesystem writes are disabled during Pkl evaluation: {}",
-            path.display()
-        )))
-    }
-
-    fn read_env(&mut self, _name: &str) -> PklResult<Option<String>> {
-        Ok(None)
-    }
-
-    fn fetch_text(&mut self, url: &str) -> PklResult<String> {
-        if is_bundled_kazix_schema_url(url) {
-            return Ok(BUNDLED_KAZIX_SCHEMA.to_owned());
-        }
-        Err(PklError::Unsupported(format!(
-            "network imports are disabled during Kazix Pkl evaluation: {url}"
-        )))
-    }
-
-    fn fetch_bytes(&mut self, url: &str) -> PklResult<Vec<u8>> {
-        if is_bundled_kazix_schema_url(url) {
-            return Ok(BUNDLED_KAZIX_SCHEMA.as_bytes().to_vec());
-        }
-        Err(PklError::Unsupported(format!(
-            "network imports are disabled during Kazix Pkl evaluation: {url}"
-        )))
-    }
-
-    fn temp_dir(&mut self, _prefix: &str) -> PklResult<PathBuf> {
-        Err(PklError::Unsupported(
-            "temporary directories are disabled during Kazix Pkl evaluation".to_owned(),
-        ))
-    }
+#[derive(Debug, PartialEq, Eq)]
+pub enum PklPrefetchError<E> {
+    Fetch(E),
+    LimitExceeded(usize),
 }
 
 fn configure_evaluator(caps: impl EvalCapabilities + 'static) -> Result<Evaluator, String> {
@@ -312,19 +239,62 @@ pub fn eval_pkl_source_with_files(
 }
 
 #[cfg(feature = "native")]
-pub fn eval_pkl_path(path: &Path) -> Result<Config, String> {
-    let source_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(CONFIG_PKL_PATH);
-    let mut evaluator = configure_evaluator(NativeFsCapabilities)?;
-    if let Some(parent) = path.parent() {
-        evaluator.set_base_path(parent);
+pub fn eval_pkl_path_in_root(root: &Path, path: &Path) -> Result<Config, String> {
+    let canonical_root = std::fs::canonicalize(root)
+        .map_err(|err| format!("failed to resolve Pkl root {}: {err}", root.display()))?;
+    let canonical_entry = std::fs::canonicalize(path)
+        .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    let rel = canonical_entry.strip_prefix(&canonical_root).map_err(|_| {
+        format!(
+            "Pkl config `{}` escapes repository root `{}`",
+            path.display(),
+            root.display()
+        )
+    })?;
+    let mut parts = Vec::new();
+    for component in rel.components() {
+        match component {
+            Component::Normal(seg) => {
+                let s = seg
+                    .to_str()
+                    .ok_or_else(|| format!("non-UTF-8 Pkl config path: {}", path.display()))?;
+                parts.push(s);
+            }
+            _ => {
+                return Err(format!(
+                    "Pkl config `{}` escapes repository root `{}`",
+                    path.display(),
+                    root.display()
+                ));
+            }
+        }
     }
-    let value = evaluator
-        .eval_file(path)
-        .map_err(|err| format!("{}: {err}", path.display()))?;
-    value_to_config(source_name, &mut evaluator, value)
+    let source_name = if parts.is_empty() {
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(CONFIG_PKL_PATH)
+            .to_owned()
+    } else {
+        parts.join("/")
+    };
+    let source = std::fs::read_to_string(&canonical_entry)
+        .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    eval_pkl_source_with_reader(&source_name, &source, move |rel_import| {
+        let canon = std::fs::canonicalize(canonical_root.join(rel_import)).ok()?;
+        if !canon.starts_with(&canonical_root) {
+            return None;
+        }
+        std::fs::read_to_string(&canon).ok()
+    })
+}
+
+#[cfg(feature = "native")]
+pub fn eval_pkl_path(path: &Path) -> Result<Config, String> {
+    let root = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    eval_pkl_path_in_root(root, path)
 }
 
 /// Collect normalized repo-relative `.pkl` import paths declared in `source`
@@ -366,7 +336,7 @@ pub fn collect_relative_pkl_imports(
 pub async fn prefetch_relative_pkl_imports<F, Fut, E>(
     entry_source: &str,
     mut fetch: F,
-) -> Result<BTreeMap<String, String>, E>
+) -> Result<BTreeMap<String, String>, PklPrefetchError<E>>
 where
     F: FnMut(String) -> Fut,
     Fut: std::future::Future<Output = Result<Option<String>, E>>,
@@ -383,21 +353,24 @@ where
     if let Ok(initial) = collect_relative_pkl_imports(entry_source, CONFIG_PKL_PATH) {
         for rel in initial {
             if visited.insert(rel.clone()) {
+                if visited.len() > MAX_IMPORTED_FILES {
+                    return Err(PklPrefetchError::LimitExceeded(MAX_IMPORTED_FILES));
+                }
                 queue.push_back(rel);
             }
         }
     }
 
     while let Some(rel) = queue.pop_front() {
-        if files.len() >= MAX_IMPORTED_FILES {
-            break;
-        }
-        let Some(content) = fetch(rel.clone()).await? else {
+        let Some(content) = fetch(rel.clone()).await.map_err(PklPrefetchError::Fetch)? else {
             continue;
         };
         if let Ok(nested) = collect_relative_pkl_imports(&content, &rel) {
             for next in nested {
                 if visited.insert(next.clone()) {
+                    if visited.len() > MAX_IMPORTED_FILES {
+                        return Err(PklPrefetchError::LimitExceeded(MAX_IMPORTED_FILES));
+                    }
                     queue.push_back(next);
                 }
             }

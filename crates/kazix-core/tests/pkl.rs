@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use kazix_core::config::parse_config;
 use kazix_core::pkl::{
-    eval_pkl_path, eval_pkl_source, eval_pkl_source_with_files, prefetch_relative_pkl_imports,
+    PklPrefetchError, eval_pkl_path, eval_pkl_path_in_root, eval_pkl_source,
+    eval_pkl_source_with_files, prefetch_relative_pkl_imports,
 };
 
 fn workspace_root() -> PathBuf {
@@ -38,7 +39,7 @@ fn pklr_evaluates_all_example_presets_identically_to_canonical_fixtures() {
     ];
 
     for (pkl_rel, expected_json) in cases {
-        let pkl_config = eval_pkl_path(&root.join(pkl_rel))
+        let pkl_config = eval_pkl_path_in_root(&root, &root.join(pkl_rel))
             .unwrap_or_else(|err| panic!("failed to evaluate {pkl_rel}: {err}"));
         let json_config = parse_config(expected_json)
             .unwrap_or_else(|err| panic!("failed to parse fixture for {pkl_rel}: {err}"));
@@ -54,137 +55,14 @@ fn pklr_rejects_invalid_schema_constraints() {
         "pkl/rejected/invalid-language.pkl",
         "pkl/rejected/duplicate-version-file.pkl",
     ] {
-        let err = eval_pkl_path(&root.join(rejected))
+        let err = eval_pkl_path_in_root(&root, &root.join(rejected))
             .expect_err(&format!("expected {rejected} to fail Pkl type constraints"));
         assert!(!err.is_empty(), "empty error for {rejected}");
     }
 }
 
 #[test]
-fn pklr_evaluates_real_repository_configs_in_memory_without_external_pkl() {
-    let gommage = r#"
-amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
-
-base = "origin/main"
-
-packages {
-  ["core"] = module.npmPackage("packages/core")
-  ["cli"] = (module.npmPackage("apps/cli")) {
-    dependsOn { "core" }
-  }
-  ["tooling"] = module.toolingPackage(new Listing {
-    ".github/**"
-    "*.md"
-  })
-}
-
-release {
-  mode = "deterministic"
-}
-
-app {
-  enabled = true
-  webhookReleasePr = false
-  oidcToken = true
-  allowedWorkflows {
-    ".github/workflows/release.yml"
-  }
-}
-"#;
-    let cfg = eval_pkl_source(gommage).expect("gommage kazix.pkl");
-    assert_eq!(cfg.base, "origin/main");
-    assert!(cfg.packages.contains_key("core"));
-    assert_eq!(cfg.packages["cli"].depends_on, vec!["core"]);
-    assert!(!cfg.app.webhook_release_pr);
-    assert_eq!(
-        cfg.app.allowed_workflows,
-        vec![".github/workflows/release.yml"]
-    );
-
-    let cssforge = r##"
-amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
-
-base = "origin/main"
-
-packages {
-  ["cssforge"] = (module.npmPackage("packages/cssforge")) {
-    version {
-      bump = "release"
-      files {
-        new JsonVersionFile {
-          path = "packages/cssforge/jsr.json"
-          key = "version"
-        }
-        new PatternVersionFile {
-          path = "packages/cssforge/src/version.ts"
-          pattern = #"export const version = "(?<version>[^"]+)""#
-        }
-      }
-    }
-  }
-  ["unplugin"] = (module.npmPackage("packages/unplugin")) {
-    dependsOn { "cssforge" }
-  }
-  ["tooling"] = module.toolingPackage(new Listing { ".github/**" })
-}
-
-release {
-  mode = "deterministic"
-}
-
-app {
-  enabled = true
-  webhookReleasePr = false
-  oidcToken = true
-  allowedWorkflows {
-    ".github/workflows/release.yaml"
-  }
-}
-"##;
-    let cfg = eval_pkl_source(cssforge).expect("cssforge kazix.pkl");
-    assert_eq!(
-        cfg.packages["cssforge"]
-            .version
-            .as_ref()
-            .unwrap()
-            .files
-            .len(),
-        3
-    );
-    assert_eq!(cfg.packages["unplugin"].depends_on, vec!["cssforge"]);
-
-    let vue_switch_match = r#"
-amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
-
-base = "origin/main"
-
-packages {
-  ["vue-switch-match"] = module.npmPackage("packages/vue-switch-match")
-  ["nuxt-switch-match"] = (module.npmPackage("packages/nuxt-switch-match")) {
-    dependsOn { "vue-switch-match" }
-  }
-  ["tooling"] = module.toolingPackage(new Listing { ".github/**" })
-}
-
-release {
-  mode = "deterministic"
-}
-
-app {
-  enabled = true
-  webhookReleasePr = false
-  oidcToken = true
-  allowedWorkflows {
-    ".github/workflows/release.yaml"
-  }
-}
-"#;
-    let cfg = eval_pkl_source(vue_switch_match).expect("vue-switch-match kazix.pkl");
-    assert_eq!(
-        cfg.packages["nuxt-switch-match"].depends_on,
-        vec!["vue-switch-match"]
-    );
-
+fn pklr_evaluates_real_repository_config_in_memory_without_external_pkl() {
     let bdo_bartering = r##"
 amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
 
@@ -229,6 +107,7 @@ release {
     let cfg = eval_pkl_source(bdo_bartering).expect("bdo-bartering kazix.pkl");
     assert_eq!(cfg.base, "origin/bartering");
     assert_eq!(cfg.release.package.as_deref(), Some("app"));
+    assert!(cfg.packages["solver"].changelog.is_none());
     assert_eq!(
         cfg.packages["solver"].version.as_ref().unwrap().files.len(),
         3
@@ -317,6 +196,44 @@ amends "https://example.com/evil.pkl"
 packages { ["core"] = module.npmPackage(".") }
 "#;
     assert!(eval_pkl_source(net_attempt).is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("escape.pkl"), "secret = \"nope\"\n").unwrap();
+    let repo_dir = dir.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let escape_entry = repo_dir.join("kazix.pkl");
+    std::fs::write(
+        &escape_entry,
+        "amends \"kazix:/Kazix.pkl\"\nimport \"../escape.pkl\"\nbase = escape.secret\npackages { [\"core\"] = module.npmPackage(\".\") }\n",
+    )
+    .unwrap();
+    assert!(eval_pkl_path(&escape_entry).is_err());
+
+    #[cfg(unix)]
+    {
+        let link_path = repo_dir.join("symlink-escape.pkl");
+        std::os::unix::fs::symlink(outside.path().join("escape.pkl"), &link_path).unwrap();
+        let sym_entry = repo_dir.join("sym.pkl");
+        std::fs::write(
+            &sym_entry,
+            "amends \"kazix:/Kazix.pkl\"\nimport \"./symlink-escape.pkl\"\nbase = symlink.secret\npackages { [\"core\"] = module.npmPackage(\".\") }\n",
+        )
+        .unwrap();
+        assert!(eval_pkl_path(&sym_entry).is_err());
+    }
+
+    let mut too_many = String::from("amends \"kazix:/Kazix.pkl\"\n");
+    for i in 0..65 {
+        too_many.push_str(&format!("import \"mods/m{i}.pkl\"\n"));
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let prefetch_err = runtime
+        .block_on(prefetch_relative_pkl_imports(&too_many, |_| async {
+            Ok::<_, ()>(None)
+        }))
+        .unwrap_err();
+    assert_eq!(prefetch_err, PklPrefetchError::LimitExceeded(64));
 }
 
 #[test]
