@@ -1,5 +1,6 @@
-//! Async GitHub REST/Git Data API and JWKS client traits plus Cloudflare Worker `Fetch` implementation.
+//! Async GitHub REST/Git Data API and JWKS client traits plus transport-backed and Cloudflare Worker implementations.
 
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -11,6 +12,7 @@ use crate::error::AppError;
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AppError>> + 'a>>;
 
 pub const GITHUB_JWKS_URL: &str = "https://token.actions.githubusercontent.com/.well-known/jwks";
+const FALLBACK_NOTES_DIR: &str = ".kazix/notes";
 
 #[derive(Debug, Clone)]
 pub struct AppEnvConfig {
@@ -60,6 +62,30 @@ pub struct CreatePrRequest<'a> {
     pub base: &'a str,
     pub title: &'a str,
     pub body: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Patch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+pub trait HttpTransport {
+    fn send<'a>(
+        &'a self,
+        method: HttpMethod,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        accept: &'a str,
+        json_body: Option<String>,
+    ) -> BoxFuture<'a, HttpResponse>;
 }
 
 pub trait JwksProvider {
@@ -180,93 +206,203 @@ pub trait GitHubClient {
     ) -> BoxFuture<'_, PullRequestInfo>;
 }
 
-#[cfg(target_arch = "wasm32")]
-pub struct WorkerHttpClient {
+pub struct GitHubRestClient<T> {
     api_base: String,
+    transport: T,
 }
 
-#[cfg(target_arch = "wasm32")]
-impl Default for WorkerHttpClient {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Deserialize)]
+struct GitTreeResponse {
+    tree: Vec<GitTreeItem>,
+    #[serde(default)]
+    truncated: bool,
 }
 
-#[cfg(target_arch = "wasm32")]
-impl WorkerHttpClient {
-    pub fn new() -> Self {
+#[derive(Deserialize)]
+struct GitTreeItem {
+    path: String,
+    mode: String,
+    sha: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+fn encode_path_segments(path: &str) -> String {
+    path.trim_start_matches('/')
+        .split('/')
+        .map(|seg| urlencoding::encode(seg).into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+impl<T: HttpTransport> GitHubRestClient<T> {
+    pub fn with_transport(transport: T) -> Self {
         Self {
             api_base: "https://api.github.com".to_owned(),
+            transport,
+        }
+    }
+
+    pub fn with_api_base(api_base: impl Into<String>, transport: T) -> Self {
+        Self {
+            api_base: api_base.into(),
+            transport,
+        }
+    }
+
+    fn resolve_url(&self, path: &str) -> String {
+        if path.starts_with("http://") || path.starts_with("https://") {
+            path.to_owned()
+        } else {
+            format!("{}{path}", self.api_base)
         }
     }
 
     async fn github_request<B: Serialize, R: for<'de> Deserialize<'de>>(
         &self,
-        method: worker::Method,
+        method: HttpMethod,
         path: &str,
         bearer: Option<&str>,
         accept: &str,
         body: Option<&B>,
     ) -> Result<(u16, Option<R>), AppError> {
-        let headers = worker::Headers::new();
-        headers
-            .set("User-Agent", "kazix-app/0.1")
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-        headers
-            .set("Accept", accept)
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-        headers
-            .set("X-GitHub-Api-Version", "2022-11-28")
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-        if let Some(tok) = bearer {
-            headers
-                .set("Authorization", &format!("Bearer {tok}"))
-                .map_err(|e| AppError::Internal(e.to_string()))?;
-        }
-        let mut init = worker::RequestInit::new();
-        init.with_method(method).with_headers(headers);
-        if let Some(payload) = body {
-            let serialized = serde_json::to_string(payload)
-                .map_err(|e| AppError::Internal(format!("JSON encode error: {e}")))?;
-            init.headers
-                .set("Content-Type", "application/json")
-                .map_err(|e| AppError::Internal(e.to_string()))?;
-            init.with_body(Some(worker::wasm_bindgen::JsValue::from_str(&serialized)));
-        }
-
-        let url = if path.starts_with("http://") || path.starts_with("https://") {
-            path.to_owned()
-        } else {
-            format!("{}{path}", self.api_base)
+        let json_body = match body {
+            Some(payload) => Some(
+                serde_json::to_string(payload)
+                    .map_err(|e| AppError::Internal(format!("JSON encode error: {e}")))?,
+            ),
+            None => None,
         };
-        let req = worker::Request::new_with_init(&url, &init)
-            .map_err(|e| AppError::Internal(format!("request build failed: {e}")))?;
-        let mut resp = worker::Fetch::Request(req)
-            .send()
-            .await
-            .map_err(|e| AppError::Upstream(format!("fetch failed: {e}")))?;
-        let status = resp.status_code();
-        if status == 404 {
-            return Ok((status, None));
+        let url = self.resolve_url(path);
+        let resp = self
+            .transport
+            .send(method, &url, bearer, accept, json_body)
+            .await?;
+        if resp.status == 404 {
+            return Ok((resp.status, None));
         }
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| AppError::Upstream(format!("failed reading response body: {e}")))?;
-        if !(200..300).contains(&status) {
+        if !(200..300).contains(&resp.status) {
             return Err(AppError::Upstream(format!(
-                "GitHub API {path} returned {status}: {text}"
+                "GitHub API {path} returned {}: {}",
+                resp.status, resp.body
             )));
         }
-        let parsed: R = serde_json::from_str(&text).map_err(|e| {
+        let parsed: R = serde_json::from_str(&resp.body).map_err(|e| {
             AppError::Upstream(format!("failed decoding response JSON for {path}: {e}"))
         })?;
-        Ok((status, Some(parsed)))
+        Ok((resp.status, Some(parsed)))
+    }
+
+    async fn fetch_git_tree(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        tree_sha: &str,
+        recursive: bool,
+    ) -> Result<Option<GitTreeResponse>, AppError> {
+        let encoded_sha = urlencoding::encode(tree_sha);
+        let path = if recursive {
+            format!("/repos/{owner}/{repo}/git/trees/{encoded_sha}?recursive=1")
+        } else {
+            format!("/repos/{owner}/{repo}/git/trees/{encoded_sha}")
+        };
+        let (_, parsed): (u16, Option<GitTreeResponse>) = self
+            .github_request::<(), GitTreeResponse>(
+                HttpMethod::Get,
+                &path,
+                Some(token),
+                "application/vnd.github+json",
+                None,
+            )
+            .await?;
+        Ok(parsed)
+    }
+
+    async fn traverse_target_dir(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        root_tree_sha: &str,
+        known_tree_shas: &HashMap<String, String>,
+        target_dir: &str,
+    ) -> Result<Vec<RepoTreeEntry>, AppError> {
+        let segments: Vec<&str> = target_dir
+            .trim_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        if segments.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut current_sha = root_tree_sha.to_owned();
+        let mut start_idx = 0usize;
+        for depth in (1..=segments.len()).rev() {
+            let prefix = segments[..depth].join("/");
+            if let Some(sha) = known_tree_shas.get(&prefix) {
+                current_sha = sha.clone();
+                start_idx = depth;
+                break;
+            }
+        }
+
+        for segment in &segments[start_idx..] {
+            let Some(resp) = self
+                .fetch_git_tree(token, owner, repo, &current_sha, false)
+                .await?
+            else {
+                return Ok(Vec::new());
+            };
+            if let Some(next_tree) = resp
+                .tree
+                .into_iter()
+                .find(|item| item.kind == "tree" && item.path == *segment)
+            {
+                current_sha = next_tree.sha;
+            } else if resp.truncated {
+                return Err(AppError::Upstream(format!(
+                    "non-recursive git tree {current_sha} was truncated while resolving {target_dir}"
+                )));
+            } else {
+                return Ok(Vec::new());
+            }
+        }
+
+        let mut found = Vec::new();
+        let target_prefix = segments.join("/");
+        let mut pending = vec![(target_prefix, current_sha)];
+        while let Some((dir_prefix, dir_sha)) = pending.pop() {
+            let Some(resp) = self
+                .fetch_git_tree(token, owner, repo, &dir_sha, false)
+                .await?
+            else {
+                continue;
+            };
+            if resp.truncated {
+                return Err(AppError::Upstream(format!(
+                    "git tree for {dir_prefix} was truncated"
+                )));
+            }
+            for item in resp.tree {
+                let full_path = format!("{dir_prefix}/{}", item.path);
+                if item.kind == "blob" {
+                    found.push(RepoTreeEntry {
+                        path: full_path,
+                        mode: item.mode,
+                        sha: item.sha,
+                    });
+                } else if item.kind == "tree" {
+                    pending.push((full_path, item.sha));
+                }
+            }
+        }
+        Ok(found)
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-impl JwksProvider for WorkerHttpClient {
+impl<T: HttpTransport> JwksProvider for GitHubRestClient<T> {
     fn fetch_jwks(&self, url: &str) -> BoxFuture<'_, Vec<JwkKey>> {
         let target = url.to_owned();
         Box::pin(async move {
@@ -276,7 +412,7 @@ impl JwksProvider for WorkerHttpClient {
             }
             let (_, doc): (u16, Option<JwksDoc>) = self
                 .github_request::<(), JwksDoc>(
-                    worker::Method::Get,
+                    HttpMethod::Get,
                     &target,
                     None,
                     "application/json",
@@ -288,8 +424,7 @@ impl JwksProvider for WorkerHttpClient {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-impl GitHubClient for WorkerHttpClient {
+impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
     fn get_installation_for_repo(
         &self,
         app_jwt: &str,
@@ -305,7 +440,7 @@ impl GitHubClient for WorkerHttpClient {
             }
             let (_, parsed): (u16, Option<Inst>) = self
                 .github_request::<(), Inst>(
-                    worker::Method::Get,
+                    HttpMethod::Get,
                     &path,
                     Some(&jwt),
                     "application/vnd.github+json",
@@ -339,7 +474,7 @@ impl GitHubClient for WorkerHttpClient {
             }
             let (_, parsed): (u16, Option<TokenResp>) = self
                 .github_request(
-                    worker::Method::Post,
+                    HttpMethod::Post,
                     &path,
                     Some(&jwt),
                     "application/vnd.github+json",
@@ -364,7 +499,7 @@ impl GitHubClient for WorkerHttpClient {
         Box::pin(async move {
             let (_, parsed): (u16, Option<RepoMetadata>) = self
                 .github_request::<(), RepoMetadata>(
-                    worker::Method::Get,
+                    HttpMethod::Get,
                     &path,
                     Some(&tok),
                     "application/vnd.github+json",
@@ -384,50 +519,31 @@ impl GitHubClient for WorkerHttpClient {
         file_path: &str,
     ) -> BoxFuture<'_, Option<String>> {
         let tok = token.to_owned();
-        let encoded_path: String = file_path
-            .split('/')
-            .map(|seg| urlencoding::encode(seg).into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
+        let encoded_path = encode_path_segments(file_path);
         let encoded_ref = urlencoding::encode(git_ref);
         let path = format!("/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}");
         Box::pin(async move {
-            let headers = worker::Headers::new();
-            headers
-                .set("User-Agent", "kazix-app/0.1")
-                .map_err(|e| AppError::Internal(e.to_string()))?;
-            headers
-                .set("Accept", "application/vnd.github.raw+json")
-                .map_err(|e| AppError::Internal(e.to_string()))?;
-            headers
-                .set("X-GitHub-Api-Version", "2022-11-28")
-                .map_err(|e| AppError::Internal(e.to_string()))?;
-            headers
-                .set("Authorization", &format!("Bearer {tok}"))
-                .map_err(|e| AppError::Internal(e.to_string()))?;
-            let mut init = worker::RequestInit::new();
-            init.with_method(worker::Method::Get).with_headers(headers);
-            let url = format!("{}{path}", self.api_base);
-            let req = worker::Request::new_with_init(&url, &init)
-                .map_err(|e| AppError::Internal(e.to_string()))?;
-            let mut resp = worker::Fetch::Request(req)
-                .send()
-                .await
-                .map_err(|e| AppError::Upstream(e.to_string()))?;
-            let status = resp.status_code();
-            if status == 404 {
+            let url = self.resolve_url(&path);
+            let resp = self
+                .transport
+                .send(
+                    HttpMethod::Get,
+                    &url,
+                    Some(&tok),
+                    "application/vnd.github.raw+json",
+                    None,
+                )
+                .await?;
+            if resp.status == 404 {
                 return Ok(None);
             }
-            let text = resp
-                .text()
-                .await
-                .map_err(|e| AppError::Upstream(e.to_string()))?;
-            if !(200..300).contains(&status) {
+            if !(200..300).contains(&resp.status) {
                 return Err(AppError::Upstream(format!(
-                    "GitHub API {path} returned {status}: {text}"
+                    "GitHub API {path} returned {}: {}",
+                    resp.status, resp.body
                 )));
             }
-            Ok(Some(text))
+            Ok(Some(resp.body))
         })
     }
 
@@ -439,49 +555,48 @@ impl GitHubClient for WorkerHttpClient {
         tree_sha: &str,
     ) -> BoxFuture<'_, Vec<RepoTreeEntry>> {
         let tok = token.to_owned();
-        let path = format!("/repos/{owner}/{repo}/git/trees/{tree_sha}?recursive=1");
+        let owner = owner.to_owned();
+        let repo = repo.to_owned();
+        let tree_sha = tree_sha.to_owned();
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct TreeResp {
-                tree: Vec<TreeItem>,
-                #[serde(default)]
-                truncated: bool,
+            let Some(parsed) = self
+                .fetch_git_tree(&tok, &owner, &repo, &tree_sha, true)
+                .await?
+            else {
+                return Ok(Vec::new());
+            };
+            let mut blobs = BTreeMap::new();
+            let mut known_tree_shas = HashMap::new();
+            for item in parsed.tree {
+                if item.kind == "blob" {
+                    blobs.insert(
+                        item.path.clone(),
+                        RepoTreeEntry {
+                            path: item.path,
+                            mode: item.mode,
+                            sha: item.sha,
+                        },
+                    );
+                } else if item.kind == "tree" {
+                    known_tree_shas.insert(item.path, item.sha);
+                }
             }
-            #[derive(Deserialize)]
-            struct TreeItem {
-                path: String,
-                mode: String,
-                sha: String,
-                #[serde(rename = "type")]
-                kind: String,
+            if parsed.truncated {
+                for entry in self
+                    .traverse_target_dir(
+                        &tok,
+                        &owner,
+                        &repo,
+                        &tree_sha,
+                        &known_tree_shas,
+                        FALLBACK_NOTES_DIR,
+                    )
+                    .await?
+                {
+                    blobs.insert(entry.path.clone(), entry);
+                }
             }
-            let (_, parsed): (u16, Option<TreeResp>) = self
-                .github_request::<(), TreeResp>(
-                    worker::Method::Get,
-                    &path,
-                    Some(&tok),
-                    "application/vnd.github+json",
-                    None,
-                )
-                .await?;
-            if parsed.as_ref().is_some_and(|t| t.truncated) {
-                return Err(AppError::Upstream(
-                    "repository git tree response was truncated".to_owned(),
-                ));
-            }
-            Ok(parsed
-                .map(|t| {
-                    t.tree
-                        .into_iter()
-                        .filter(|e| e.kind == "blob")
-                        .map(|e| RepoTreeEntry {
-                            path: e.path,
-                            mode: e.mode,
-                            sha: e.sha,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default())
+            Ok(blobs.into_values().collect())
         })
     }
 
@@ -493,7 +608,8 @@ impl GitHubClient for WorkerHttpClient {
         git_ref: &str,
     ) -> BoxFuture<'_, Option<GitCommitInfo>> {
         let tok = token.to_owned();
-        let ref_path = format!("/repos/{owner}/{repo}/git/ref/{git_ref}");
+        let encoded_ref = encode_path_segments(git_ref);
+        let ref_path = format!("/repos/{owner}/{repo}/git/ref/{encoded_ref}");
         let owner = owner.to_owned();
         let repo = repo.to_owned();
         Box::pin(async move {
@@ -516,7 +632,7 @@ impl GitHubClient for WorkerHttpClient {
             }
             let (_, ref_resp): (u16, Option<RefObj>) = self
                 .github_request::<(), RefObj>(
-                    worker::Method::Get,
+                    HttpMethod::Get,
                     &ref_path,
                     Some(&tok),
                     "application/vnd.github+json",
@@ -529,7 +645,7 @@ impl GitHubClient for WorkerHttpClient {
             let commit_path = format!("/repos/{owner}/{repo}/git/commits/{}", ref_obj.object.sha);
             let (_, commit): (u16, Option<CommitObj>) = self
                 .github_request::<(), CommitObj>(
-                    worker::Method::Get,
+                    HttpMethod::Get,
                     &commit_path,
                     Some(&tok),
                     "application/vnd.github+json",
@@ -560,7 +676,7 @@ impl GitHubClient for WorkerHttpClient {
             }
             let (_, resp): (u16, Option<ShaResp>) = self
                 .github_request(
-                    worker::Method::Post,
+                    HttpMethod::Post,
                     &path,
                     Some(&tok),
                     "application/vnd.github+json",
@@ -590,7 +706,7 @@ impl GitHubClient for WorkerHttpClient {
             }
             let (_, resp): (u16, Option<ShaResp>) = self
                 .github_request(
-                    worker::Method::Post,
+                    HttpMethod::Post,
                     &path,
                     Some(&tok),
                     "application/vnd.github+json",
@@ -625,7 +741,7 @@ impl GitHubClient for WorkerHttpClient {
             }
             let (_, resp): (u16, Option<ShaResp>) = self
                 .github_request(
-                    worker::Method::Post,
+                    HttpMethod::Post,
                     &path,
                     Some(&tok),
                     "application/vnd.github+json",
@@ -653,11 +769,12 @@ impl GitHubClient for WorkerHttpClient {
         let sha = sha.to_owned();
         Box::pin(async move {
             if exists {
-                let path = format!("/repos/{owner}/{repo}/git/refs/heads/{branch}");
+                let encoded_branch = encode_path_segments(&branch);
+                let path = format!("/repos/{owner}/{repo}/git/refs/heads/{encoded_branch}");
                 let payload = serde_json::json!({ "sha": sha, "force": true });
                 let _: (u16, Option<serde_json::Value>) = self
                     .github_request(
-                        worker::Method::Patch,
+                        HttpMethod::Patch,
                         &path,
                         Some(&tok),
                         "application/vnd.github+json",
@@ -672,7 +789,7 @@ impl GitHubClient for WorkerHttpClient {
                 });
                 let _: (u16, Option<serde_json::Value>) = self
                     .github_request(
-                        worker::Method::Post,
+                        HttpMethod::Post,
                         &path,
                         Some(&tok),
                         "application/vnd.github+json",
@@ -694,8 +811,11 @@ impl GitHubClient for WorkerHttpClient {
         base: &str,
     ) -> BoxFuture<'_, Option<PullRequestInfo>> {
         let tok = token.to_owned();
+        let head_param = format!("{head_owner}:{head_branch}");
+        let encoded_head = urlencoding::encode(&head_param);
+        let encoded_base = urlencoding::encode(base);
         let path = format!(
-            "/repos/{owner}/{repo}/pulls?state=open&head={head_owner}:{head_branch}&base={base}"
+            "/repos/{owner}/{repo}/pulls?state=open&head={encoded_head}&base={encoded_base}"
         );
         Box::pin(async move {
             #[derive(Deserialize)]
@@ -705,7 +825,7 @@ impl GitHubClient for WorkerHttpClient {
             }
             let (_, parsed): (u16, Option<Vec<PrItem>>) = self
                 .github_request::<(), Vec<PrItem>>(
-                    worker::Method::Get,
+                    HttpMethod::Get,
                     &path,
                     Some(&tok),
                     "application/vnd.github+json",
@@ -744,7 +864,7 @@ impl GitHubClient for WorkerHttpClient {
             }
             let (_, parsed): (u16, Option<PrItem>) = self
                 .github_request(
-                    worker::Method::Post,
+                    HttpMethod::Post,
                     &path,
                     Some(&tok),
                     "application/vnd.github+json",
@@ -780,7 +900,7 @@ impl GitHubClient for WorkerHttpClient {
             }
             let (_, parsed): (u16, Option<PrItem>) = self
                 .github_request(
-                    worker::Method::Patch,
+                    HttpMethod::Patch,
                     &path,
                     Some(&tok),
                     "application/vnd.github+json",
@@ -794,5 +914,86 @@ impl GitHubClient for WorkerHttpClient {
                 })
                 .ok_or_else(|| AppError::Upstream("update PR returned empty".to_owned()))
         })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub struct WorkerFetchTransport;
+
+#[cfg(target_arch = "wasm32")]
+impl HttpTransport for WorkerFetchTransport {
+    fn send<'a>(
+        &'a self,
+        method: HttpMethod,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        accept: &'a str,
+        json_body: Option<String>,
+    ) -> BoxFuture<'a, HttpResponse> {
+        let url = url.to_owned();
+        let bearer = bearer.map(str::to_owned);
+        let accept = accept.to_owned();
+        Box::pin(async move {
+            let headers = worker::Headers::new();
+            headers
+                .set("User-Agent", "kazix-app/0.1")
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+            headers
+                .set("Accept", &accept)
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+            headers
+                .set("X-GitHub-Api-Version", "2022-11-28")
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+            if let Some(tok) = bearer {
+                headers
+                    .set("Authorization", &format!("Bearer {tok}"))
+                    .map_err(|e| AppError::Internal(e.to_string()))?;
+            }
+            let worker_method = match method {
+                HttpMethod::Get => worker::Method::Get,
+                HttpMethod::Post => worker::Method::Post,
+                HttpMethod::Patch => worker::Method::Patch,
+            };
+            let mut init = worker::RequestInit::new();
+            init.with_method(worker_method).with_headers(headers);
+            if let Some(serialized) = json_body {
+                init.headers
+                    .set("Content-Type", "application/json")
+                    .map_err(|e| AppError::Internal(e.to_string()))?;
+                init.with_body(Some(worker::wasm_bindgen::JsValue::from_str(&serialized)));
+            }
+            let req = worker::Request::new_with_init(&url, &init)
+                .map_err(|e| AppError::Internal(format!("request build failed: {e}")))?;
+            let mut resp = worker::Fetch::Request(req)
+                .send()
+                .await
+                .map_err(|e| AppError::Upstream(format!("fetch failed: {e}")))?;
+            let status = resp.status_code();
+            let body = if status == 404 {
+                String::new()
+            } else {
+                resp.text()
+                    .await
+                    .map_err(|e| AppError::Upstream(format!("failed reading response body: {e}")))?
+            };
+            Ok(HttpResponse { status, body })
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub type WorkerHttpClient = GitHubRestClient<WorkerFetchTransport>;
+
+#[cfg(target_arch = "wasm32")]
+impl Default for WorkerHttpClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WorkerHttpClient {
+    pub fn new() -> Self {
+        Self::with_transport(WorkerFetchTransport)
     }
 }
