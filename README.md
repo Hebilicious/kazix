@@ -278,6 +278,7 @@ Each tool optimizes for a different workflow: `release-please` is commit-driven 
 | [`pkl/`](pkl) | Typed `Kazix.pkl` schema package and presets (`npmPackage`, `jsrPackage`, `cargoPackage`, `cargoWorkspacePackage`, `webApp`, `toolingPackage`) | [pkl/README.md](pkl/README.md) |
 | [`action/`](action) | Composite GitHub Action (`Hebilicious/kazix@v1`), installer, and `proto` plugin manifest | [action/README.md](action/README.md) |
 | [`skills/kazix/`](skills/kazix) | Repo-distributable coding-agent skill covering deterministic notes and authored releases | [skills/kazix/SKILL.md](skills/kazix/SKILL.md) |
+| [`evals/`](evals) | Repeatable coding-agent evaluation harness verifying Kazix workflows in isolated git fixtures | [evals/README.md](evals/README.md) |
 
 ## Development
 
