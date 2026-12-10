@@ -1,0 +1,25 @@
+amends "../Kazix.pkl"
+
+packages {
+  ["cssforge"] = (module.npmPackage("packages/cssforge")) {
+    version {
+      extraFiles {
+        new JsonVersionFile {
+          path = "packages/cssforge/jsr.json"
+          key = "version"
+        }
+        new PatternVersionFile {
+          path = "packages/cssforge/src/version.ts"
+          pattern = #"export const version = "(?<version>[^"]+)""#
+        }
+      }
+    }
+  }
+  ["unplugin"] = (module.npmPackage("packages/unplugin")) {
+    dependsOn { "cssforge" }
+  }
+}
+
+release {
+  mode = "deterministic"
+}

@@ -234,3 +234,82 @@ packages { ["core"] = module.npmPackage(".") }
         .unwrap_err();
     assert_eq!(prefetch_err, PklPrefetchError::LimitExceeded(64));
 }
+
+#[test]
+fn pklr_evaluates_extra_version_files_and_explicit_replacement_without_duplicates() {
+    let root = workspace_root();
+    let cfg = eval_pkl_path_in_root(
+        &root,
+        &root.join("pkl/examples/npm-extra-version-files.pkl"),
+    )
+    .expect("evaluate npm-extra-version-files.pkl");
+    let files = &cfg.packages["cssforge"].version.as_ref().unwrap().files;
+    let paths: Vec<&str> = files.iter().map(|f| f.path()).collect();
+    assert_eq!(
+        paths,
+        vec![
+            "packages/cssforge/package.json",
+            "packages/cssforge/jsr.json",
+            "packages/cssforge/src/version.ts",
+        ]
+    );
+
+    let replaced = r##"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+packages {
+  ["cssforge"] = (module.npmPackage("packages/cssforge")) {
+    version {
+      files = new {
+        new JsonVersionFile {
+          path = "packages/cssforge/package.json"
+          key = "version"
+        }
+        new JsonVersionFile {
+          path = "packages/cssforge/jsr.json"
+          key = "version"
+        }
+      }
+    }
+  }
+}
+"##;
+    let cfg = eval_pkl_source(replaced).expect("explicit version.files replacement");
+    let paths: Vec<&str> = cfg.packages["cssforge"]
+        .version
+        .as_ref()
+        .unwrap()
+        .files
+        .iter()
+        .map(|f| f.path())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            "packages/cssforge/package.json",
+            "packages/cssforge/jsr.json",
+        ]
+    );
+
+    let duplicated = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+packages {
+  ["cssforge"] = (module.npmPackage("packages/cssforge")) {
+    version {
+      files {
+        new JsonVersionFile {
+          path = "packages/cssforge/package.json"
+          key = "version"
+        }
+      }
+    }
+  }
+}
+"#;
+    let err = eval_pkl_source(duplicated).expect_err("duplicate version file should fail");
+    assert!(
+        err.contains("duplicate version file entry") && err.contains("extraFiles"),
+        "{err}"
+    );
+}
