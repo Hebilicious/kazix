@@ -1,5 +1,9 @@
 <div align="center">
 
+<p>
+  <img src="docs/assets/kazix-banner.jpg" alt="Kazix: a matte white-ceramic biomechanical stalker with massive dark curved triple scythe-blades crouched on a calibrated release build plate inside a vast precision atelier lined with library volumes, hanging change notes, brass semver counters, and violet dependency prisms." width="100%">
+</p>
+
 <h1>Kazix</h1>
 
 <p><strong>Release notes, semantic versions, changelogs, and CI release automation for single-product repositories and monorepos.</strong></p>
@@ -279,6 +283,7 @@ Each tool optimizes for a different workflow: `release-please` is commit-driven 
 | [`action/`](action) | Composite GitHub Action (`Hebilicious/kazix@v1`), installer, and `proto` plugin manifest | [action/README.md](action/README.md) |
 | [`skills/kazix/`](skills/kazix) | Repo-distributable coding-agent skill covering deterministic notes and authored releases | [skills/kazix/SKILL.md](skills/kazix/SKILL.md) |
 | [`evals/`](evals) | Repeatable coding-agent evaluation harness verifying Kazix workflows in isolated git fixtures | [evals/README.md](evals/README.md) |
+| [`brand/`](brand) | Cohesive brand identity: SVGs, favicons, `kazix-release` GitHub App avatars, and WebGPU/WebGL2 `LivingPlate` hero | [brand/README.md](brand/README.md) |
 
 ## Development
 

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Kazix hallmark: geometric "K" triple-scythe slash + faceted porcelain spine + violet-brass singularity -->
+  <g stroke="#0e1318" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Left faceted bone-white porcelain blade-spine -->
+    <path d="M9 8 L22 12 L22 52 L9 56 Z" fill="#f0eee9"/>
+    <!-- Upper sweeping porcelain crest-blade (upper arm of K) -->
+    <path d="M23 27 C33 16 44 9.5 56.5 7.5 C46.5 17 37.5 25.5 27 34.5 Z" fill="#e5e2da"/>
+    <!-- Sweeping mid obsidian scythe blade -->
+    <path d="M26 28 C37.5 29.2 48 30.2 59 28.4 C48.5 35.4 37.5 36.8 26 34.5 Z" fill="#3b495c"/>
+    <!-- Primary colossal curved dark-obsidian scythe (lower arm of K) -->
+    <path d="M24.5 31 C36.5 37.2 48 45.6 58.5 55.5 C44.5 52.8 33 45.5 22 36.5 Z" fill="#2b3746"/>
+    <!-- Third lower curved obsidian scythe blade completing the 3-blade fan -->
+    <path d="M23 38.5 C32.5 46.8 41.5 52.8 50.5 58.5 C38.5 57.6 29.5 51.5 20.5 43.5 Z" fill="#1e2733"/>
+  </g>
+
+  <!-- Inner porcelain facet shading -->
+  <path d="M9 8 L15 14 L15 50 L9 56 Z" fill="#c6c2b8"/>
+  <!-- Violet crest trim -->
+  <path d="M27.5 25 C35.5 17.5 44.5 12 53 9.5" stroke="#a855f7" stroke-width="2.1" stroke-linecap="round"/>
+  <!-- Honed steel leading edges on all three sweeping scythe blades -->
+  <path d="M28.5 29.2 C38.8 30.2 48 30.6 57.2 29" stroke="#f1f5f9" stroke-width="1.45" stroke-linecap="round"/>
+  <path d="M26.5 32.5 C37 38.4 47.2 45.8 56.6 54" stroke="#e2e8f0" stroke-width="1.45" stroke-linecap="round"/>
+  <path d="M24.5 39.8 C33 47 41 52.4 48.8 57.2" stroke="#94a3b8" stroke-width="1.3" stroke-linecap="round"/>
+
+  <!-- Luminous violet-and-brass singularity nexus at the K fulcrum -->
+  <circle cx="23.5" cy="32" r="7.8" fill="#0e1318" stroke="#c9a66b" stroke-width="1.7"/>
+  <circle cx="23.5" cy="32" r="4.8" fill="#08060d" stroke="#c084fc" stroke-width="1.9"/>
+  <circle cx="23.5" cy="32" r="2.1" fill="#f3e8ff"/>
+</svg>
