@@ -82,7 +82,6 @@ enum Token {
     Text(String),
     Var(String),
     SectionOpen(String),
-    InvertedOpen(String),
     SectionClose(String),
 }
 
@@ -90,11 +89,7 @@ enum Token {
 enum Node {
     Text(String),
     Var(String),
-    Section {
-        name: String,
-        inverted: bool,
-        body: Vec<Node>,
-    },
+    Section { name: String, body: Vec<Node> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,14 +141,6 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
                     ));
                 }
                 (Token::SectionOpen(name.to_owned()), true)
-            } else if let Some(name) = inner.strip_prefix('^') {
-                let name = name.trim();
-                if !is_valid_ident(name) {
-                    return Err(format!(
-                        "invalid inverted section name `{name}` in `{{{{^{name}}}}}`"
-                    ));
-                }
-                (Token::InvertedOpen(name.to_owned()), true)
             } else if let Some(name) = inner.strip_prefix('/') {
                 let name = name.trim();
                 if !is_valid_ident(name) {
@@ -260,17 +247,6 @@ fn parse_nodes(
                 let body = parse_nodes(tokens, index, Some(&section_name))?;
                 nodes.push(Node::Section {
                     name: section_name,
-                    inverted: false,
-                    body,
-                });
-            }
-            Token::InvertedOpen(name) => {
-                let section_name = name.clone();
-                *index += 1;
-                let body = parse_nodes(tokens, index, Some(&section_name))?;
-                nodes.push(Node::Section {
-                    name: section_name,
-                    inverted: true,
                     body,
                 });
             }
@@ -322,19 +298,13 @@ fn validate_nodes(nodes: &[Node], scopes: &[&TemplateSchema]) -> Result<(), Stri
                     ));
                 }
             }
-            Node::Section {
-                name,
-                inverted,
-                body,
-            } => {
+            Node::Section { name, body } => {
                 let mut child_scope: Option<&TemplateSchema> = None;
                 let mut found = false;
                 for scope in scopes.iter().rev() {
                     if let Some(child) = scope.list_child(name) {
                         found = true;
-                        if !*inverted {
-                            child_scope = Some(child);
-                        }
+                        child_scope = Some(child);
                         break;
                     }
                     if scope.has_scalar(name) || scope.has_flag(name) {
@@ -343,9 +313,8 @@ fn validate_nodes(nodes: &[Node], scopes: &[&TemplateSchema]) -> Result<(), Stri
                     }
                 }
                 if !found {
-                    let sigil = if *inverted { "^" } else { "#" };
                     return Err(format!(
-                        "unknown template section `{{{{{sigil}{name}}}}}` (allowed: {})",
+                        "unknown template section `{{{{#{name}}}}}` (allowed: {})",
                         allowed_in_scopes(scopes)
                     ));
                 }
@@ -394,32 +363,19 @@ fn render_nodes(nodes: &[Node], scopes: &[&TemplateContext], out: &mut String) {
                     out.push_str(text);
                 }
             }
-            Node::Section {
-                name,
-                inverted,
-                body,
-            } => {
-                let value = lookup(scopes, name);
-                if *inverted {
-                    if !is_truthy(value) {
-                        render_nodes(body, scopes, out);
-                    }
-                } else {
-                    match value {
-                        Some(TemplateValue::List(items)) => {
-                            for item in items {
-                                let mut next = scopes.to_vec();
-                                next.push(item);
-                                render_nodes(body, &next, out);
-                            }
-                        }
-                        other if is_truthy(other) => {
-                            render_nodes(body, scopes, out);
-                        }
-                        _ => {}
+            Node::Section { name, body } => match lookup(scopes, name) {
+                Some(TemplateValue::List(items)) => {
+                    for item in items {
+                        let mut next = scopes.to_vec();
+                        next.push(item);
+                        render_nodes(body, &next, out);
                     }
                 }
-            }
+                other if is_truthy(other) => {
+                    render_nodes(body, scopes, out);
+                }
+                _ => {}
+            },
         }
     }
 }

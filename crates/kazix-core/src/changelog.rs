@@ -839,7 +839,11 @@ pub fn upsert_changelog(
         if line == version_exact
             || line.starts_with(&version_prefix_space)
             || line.starts_with(&version_prefix_paren)
-            || line.starts_with(&version_prefix_bracket)
+            || line
+                .strip_prefix(&version_prefix_bracket)
+                .is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with('(') || rest.starts_with(' ')
+                })
         {
             let end_idx = heading_indices.get(pos + 1).copied().unwrap_or(lines.len());
             let before = lines[..start_idx].join("\n");
