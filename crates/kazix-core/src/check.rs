@@ -13,8 +13,8 @@ use crate::release::{
     release_problems_with_options, translation_problems,
 };
 use crate::versions::{
-    manifest_package_names, package_version_owned, read_version, rewrite_manifest_dependencies,
-    stronger_level, write_version,
+    manifest_package_names, package_version_owned, package_version_with_tags, read_version,
+    rewrite_manifest_dependencies, stronger_level, write_version,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,7 +201,21 @@ where
 
 pub fn expected_versions<F>(
     config: &Config,
+    at_base: F,
+    added: &[Note],
+    consumed: Option<&[Note]>,
+    problems: &mut Vec<String>,
+) -> IndexMap<String, String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    expected_versions_with_tags(config, at_base, &[], added, consumed, problems)
+}
+
+pub fn expected_versions_with_tags<F>(
+    config: &Config,
     mut at_base: F,
+    tags_at_base: &[String],
     added: &[Note],
     consumed: Option<&[Note]>,
     problems: &mut Vec<String>,
@@ -214,7 +228,7 @@ where
         if definition.version.is_none() {
             continue;
         }
-        match package_version_owned(config, name, &mut at_base) {
+        match package_version_with_tags(config, name, &mut at_base, tags_at_base) {
             Ok(Some(version)) => {
                 base_versions.insert(name.clone(), version);
             }
@@ -435,6 +449,13 @@ fn releases_of(view: &BranchView<'_>, problems: &mut Vec<String>) -> BranchRelea
 const VERSION_COMMAND_HINT: &str = "kazix version (in a stack: --base <branch below>)";
 
 pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
+    check_branch_with_tags(view, &[])
+}
+
+pub fn check_branch_with_tags(
+    view: &BranchView<'_>,
+    tags_at_base: &[String],
+) -> BranchCheckOutcome {
     let config = view.config;
     if !view.strict {
         if config.branch_check.enabled == Some(false) {
@@ -598,14 +619,18 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
         })
     {
         let mut version_problems = Vec::new();
-        let expected = expected_versions(
+        let expected = expected_versions_with_tags(
             config,
             |p| (view.at_base)(p),
+            tags_at_base,
             &added,
             None,
             &mut version_problems,
         );
         let version_moved = expected.iter().any(|(name, exp)| {
+            if config.packages[name].is_tag_only() {
+                return false;
+            }
             package_version_owned(config, name, |p| (view.at_head)(p))
                 .ok()
                 .flatten()
@@ -661,14 +686,18 @@ pub fn check_branch(view: &BranchView<'_>) -> BranchCheckOutcome {
         None
     };
 
-    let expected = expected_versions(
+    let expected = expected_versions_with_tags(
         config,
         |p| (view.at_base)(p),
+        tags_at_base,
         &added,
         consumed.as_deref(),
         &mut problems,
     );
     for (name, expected_version) in &expected {
+        if config.packages[name].is_tag_only() {
+            continue;
+        }
         match package_version_owned(config, name, |p| (view.at_head)(p)) {
             Err(problem) => problems.push(problem),
             Ok(Some(head_version)) if &head_version != expected_version => {

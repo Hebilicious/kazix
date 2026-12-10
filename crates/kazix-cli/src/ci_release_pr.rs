@@ -4,7 +4,9 @@ use std::path::Path;
 use std::process::Command;
 
 use base64::Engine as _;
-use kazix_core::changelog::{compute_deterministic_release_with_metadata, plan_release};
+use kazix_core::changelog::{
+    ReleasePlanOptions, compute_deterministic_release_full, plan_release_with,
+};
 use kazix_core::config::ReleaseMode;
 use kazix_core::file_commit::{FileChange, commit_files};
 use kazix_core::repository::Repository;
@@ -164,7 +166,16 @@ pub fn run_ci_release_pr(
         .to_owned();
     let release_date = date.map(str::to_owned).unwrap_or_else(today_utc);
 
-    let plan = plan_release(&config, |p| repo.file_in_tree(p), &resolved.notes, None)?;
+    let plan_options = ReleasePlanOptions {
+        tags: repo.reachable_tags("HEAD"),
+        ..Default::default()
+    };
+    let plan = plan_release_with(
+        &config,
+        |p| repo.file_in_tree(p),
+        &resolved.notes,
+        &plan_options,
+    )?;
 
     let output_target = github_output.map(str::to_owned).or_else(|| {
         std::env::var("GITHUB_OUTPUT")
@@ -199,11 +210,12 @@ pub fn run_ci_release_pr(
         )]);
     }
 
-    let computed = compute_deterministic_release_with_metadata(
+    let computed = compute_deterministic_release_full(
         &config,
         |p| repo.file_in_tree(p),
         &resolved.notes,
         &release_date,
+        &plan_options,
         &metadata,
     )?;
 

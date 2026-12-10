@@ -1,12 +1,15 @@
-//! Format-preserving semantic version reading and rewriting across JSON, TOML, Cargo.lock, and regex patterns.
+//! Format-preserving semantic version reading and rewriting across JSON, TOML, Cargo.lock, YAML, XML, and regex patterns.
 
 use std::collections::BTreeSet;
 
 use indexmap::IndexMap;
 use regex::RegexBuilder;
+use saphyr::{LoadableYamlNode, MarkedYaml, Scalar, YamlData};
 use semver::{Prerelease, Version};
 
 use crate::config::{BumpLevel, Config, PreMajorConfig, VersionFile};
+
+pub const DEFAULT_TAG_ONLY_VERSION: &str = "0.0.0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum VersionTarget {
@@ -411,6 +414,413 @@ fn write_toml_via_edit(table_path: &str, key: &str, text: &str, version: &str) -
     Some(out)
 }
 
+fn char_index_to_byte_offset(text: &str, char_idx: usize) -> Option<usize> {
+    if char_idx == 0 {
+        return Some(0);
+    }
+    let mut count = 0usize;
+    for (byte_idx, _) in text.char_indices() {
+        if count == char_idx {
+            return Some(byte_idx);
+        }
+        count += 1;
+    }
+    (count == char_idx).then_some(text.len())
+}
+
+fn yaml_scalar_token_end(text: &str, start: usize, max_end: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let limit = max_end.min(bytes.len());
+    let first = *bytes.get(start)?;
+    if first == b'"' {
+        let mut i = start + 1;
+        while i < limit {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'"' => return Some(i + 1),
+                _ => i += 1,
+            }
+        }
+        return None;
+    }
+    if first == b'\'' {
+        let mut i = start + 1;
+        while i < limit {
+            if bytes[i] == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                } else {
+                    return Some(i + 1);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        return None;
+    }
+    let mut i = start;
+    while i < limit {
+        match bytes[i] {
+            b'\n' | b'\r' | b',' | b'}' | b']' => break,
+            b'#' if i > start && matches!(bytes[i - 1], b' ' | b'\t') => break,
+            _ => i += 1,
+        }
+    }
+    let trimmed_len = text[start..i].trim_end().len();
+    (trimmed_len > 0).then_some(start + trimmed_len)
+}
+
+fn yaml_scalar_span(
+    path: &str,
+    key: &str,
+    text: &str,
+) -> Result<Option<(usize, usize, String)>, String> {
+    let docs = MarkedYaml::load_from_str(text).map_err(|_| format!("{path} is not valid YAML"))?;
+    let Some(doc) = docs.first() else {
+        return Ok(None);
+    };
+    let mut cursor = doc;
+    for segment in key.split('.') {
+        let Some(mapping) = cursor.data.as_mapping() else {
+            return Ok(None);
+        };
+        let next = mapping
+            .iter()
+            .find(|(k, _)| k.data.as_str() == Some(segment))
+            .map(|(_, v)| v);
+        match next {
+            Some(found) => cursor = found,
+            None => return Ok(None),
+        }
+    }
+    let version = match &cursor.data {
+        YamlData::Value(Scalar::String(s)) => s.to_string(),
+        _ => return Ok(None),
+    };
+    let Some(start) = char_index_to_byte_offset(text, cursor.span.start.index()) else {
+        return Ok(None);
+    };
+    let Some(raw_end) = char_index_to_byte_offset(text, cursor.span.end.index()) else {
+        return Ok(None);
+    };
+    if start > raw_end || raw_end > text.len() {
+        return Ok(None);
+    }
+    let Some(end) = yaml_scalar_token_end(text, start, raw_end) else {
+        return Ok(None);
+    };
+    Ok(Some((start, end, version)))
+}
+
+fn read_yaml_version(path: &str, key: &str, text: &str) -> Result<Option<String>, String> {
+    Ok(yaml_scalar_span(path, key, text)?.map(|(_, _, ver)| ver))
+}
+
+fn write_yaml_version(
+    path: &str,
+    key: &str,
+    text: &str,
+    version: &str,
+) -> Result<Option<String>, String> {
+    let Some((start, end, _)) = yaml_scalar_span(path, key, text)? else {
+        return Ok(None);
+    };
+    let token = &text[start..end];
+    if token.contains('\n') {
+        return Err(format!(
+            "{path}: multiline YAML scalar at {key} is not supported"
+        ));
+    }
+    let replacement = if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
+        serde_json::to_string(version)
+            .map_err(|err| format!("{path}: failed to encode version {version:?}: {err}"))?
+    } else if token.starts_with('\'') && token.ends_with('\'') && token.len() >= 2 {
+        format!("'{}'", version.replace('\'', "''"))
+    } else {
+        version.to_owned()
+    };
+    Ok(Some(format!(
+        "{}{}{}",
+        &text[..start],
+        replacement,
+        &text[end..]
+    )))
+}
+
+fn is_xml_name_char(b: u8) -> bool {
+    !b.is_ascii_whitespace() && !matches!(b, b'/' | b'>' | b'<' | b'=' | b'"' | b'\'')
+}
+
+fn skip_xml_ws(bytes: &[u8], i: &mut usize) {
+    while *i < bytes.len() && bytes[*i].is_ascii_whitespace() {
+        *i += 1;
+    }
+}
+
+fn skip_xml_doctype(bytes: &[u8], i: &mut usize) -> Result<(), String> {
+    let mut bracket_depth = 0usize;
+    while *i < bytes.len() {
+        match bytes[*i] {
+            b'"' | b'\'' => {
+                let quote = bytes[*i];
+                *i += 1;
+                while *i < bytes.len() && bytes[*i] != quote {
+                    *i += 1;
+                }
+                if *i >= bytes.len() {
+                    return Err("unclosed quote in XML declaration".to_owned());
+                }
+                *i += 1;
+            }
+            b'[' => {
+                bracket_depth += 1;
+                *i += 1;
+            }
+            b']' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                *i += 1;
+            }
+            b'>' if bracket_depth == 0 => {
+                *i += 1;
+                return Ok(());
+            }
+            _ => {
+                *i += 1;
+            }
+        }
+    }
+    Err("unclosed XML declaration".to_owned())
+}
+
+fn xml_version_span(
+    path: &str,
+    xpath: &str,
+    text: &str,
+) -> Result<Option<(usize, usize, String)>, String> {
+    let trimmed_xpath = xpath.trim();
+    let stripped = trimmed_xpath.strip_prefix('/').unwrap_or(trimmed_xpath);
+    let segments: Vec<&str> = stripped.split('/').collect();
+    if segments.is_empty() {
+        return Ok(None);
+    }
+    let (elem_path, attr_target) = match segments.last().and_then(|s| s.strip_prefix('@')) {
+        Some(attr) if !attr.is_empty() && segments.len() >= 2 => {
+            (&segments[..segments.len() - 1], Some(attr))
+        }
+        Some(_) => return Ok(None),
+        None => (&segments[..], None),
+    };
+
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut stack: Vec<&str> = Vec::new();
+
+    while i < bytes.len() {
+        let Some(rel_lt) = text[i..].find('<') else {
+            break;
+        };
+        i += rel_lt;
+
+        if text[i..].starts_with("<!--") {
+            let Some(end) = text[i + 4..].find("-->") else {
+                return Err(format!("{path} is not valid XML: unclosed comment"));
+            };
+            i += 4 + end + 3;
+            continue;
+        }
+        if text[i..].starts_with("<![CDATA[") {
+            let Some(end) = text[i + 9..].find("]]>") else {
+                return Err(format!("{path} is not valid XML: unclosed CDATA section"));
+            };
+            i += 9 + end + 3;
+            continue;
+        }
+        if text[i..].starts_with("<?") {
+            let Some(end) = text[i + 2..].find("?>") else {
+                return Err(format!(
+                    "{path} is not valid XML: unclosed processing instruction"
+                ));
+            };
+            i += 2 + end + 2;
+            continue;
+        }
+        if text[i..].starts_with("<!") {
+            i += 2;
+            skip_xml_doctype(bytes, &mut i)
+                .map_err(|err| format!("{path} is not valid XML: {err}"))?;
+            continue;
+        }
+        if text[i..].starts_with("</") {
+            i += 2;
+            skip_xml_ws(bytes, &mut i);
+            let name_start = i;
+            while i < bytes.len() && is_xml_name_char(bytes[i]) {
+                i += 1;
+            }
+            let close_name = &text[name_start..i];
+            skip_xml_ws(bytes, &mut i);
+            if bytes.get(i) != Some(&b'>') {
+                return Err(format!("{path} is not valid XML: malformed closing tag"));
+            }
+            i += 1;
+            let Some(open_name) = stack.pop() else {
+                return Err(format!(
+                    "{path} is not valid XML: unexpected closing tag </{close_name}>"
+                ));
+            };
+            if open_name != close_name {
+                return Err(format!(
+                    "{path} is not valid XML: mismatched closing tag </{close_name}> for <{open_name}>"
+                ));
+            }
+            continue;
+        }
+
+        i += 1;
+        let name_start = i;
+        while i < bytes.len() && is_xml_name_char(bytes[i]) {
+            i += 1;
+        }
+        if i == name_start {
+            return Err(format!("{path} is not valid XML: empty tag name"));
+        }
+        let tag_name = &text[name_start..i];
+
+        let mut attrs: Vec<(&str, usize, usize)> = Vec::new();
+        let self_closing;
+        loop {
+            skip_xml_ws(bytes, &mut i);
+            if i >= bytes.len() {
+                return Err(format!(
+                    "{path} is not valid XML: unclosed tag <{tag_name}>"
+                ));
+            }
+            if bytes[i] == b'>' {
+                i += 1;
+                self_closing = false;
+                break;
+            }
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'>') {
+                i += 2;
+                self_closing = true;
+                break;
+            }
+            let attr_start = i;
+            while i < bytes.len() && is_xml_name_char(bytes[i]) {
+                i += 1;
+            }
+            if i == attr_start {
+                return Err(format!(
+                    "{path} is not valid XML: invalid attribute in <{tag_name}>"
+                ));
+            }
+            let attr_name = &text[attr_start..i];
+            skip_xml_ws(bytes, &mut i);
+            if bytes.get(i) != Some(&b'=') {
+                return Err(format!(
+                    "{path} is not valid XML: expected '=' after attribute {attr_name}"
+                ));
+            }
+            i += 1;
+            skip_xml_ws(bytes, &mut i);
+            let Some(&quote) = bytes.get(i) else {
+                return Err(format!(
+                    "{path} is not valid XML: missing value for attribute {attr_name}"
+                ));
+            };
+            if quote != b'"' && quote != b'\'' {
+                return Err(format!(
+                    "{path} is not valid XML: unquoted value for attribute {attr_name}"
+                ));
+            }
+            i += 1;
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != quote {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return Err(format!(
+                    "{path} is not valid XML: unclosed value for attribute {attr_name}"
+                ));
+            }
+            let val_end = i;
+            i += 1;
+            attrs.push((attr_name, val_start, val_end));
+        }
+
+        stack.push(tag_name);
+        if stack.as_slice() == elem_path {
+            if let Some(target_attr) = attr_target {
+                if let Some(&(_, val_start, val_end)) =
+                    attrs.iter().find(|(name, _, _)| *name == target_attr)
+                {
+                    let raw = &text[val_start..val_end];
+                    let trimmed = raw.trim();
+                    if !trimmed.is_empty() {
+                        let lead = raw.len() - raw.trim_start().len();
+                        let start = val_start + lead;
+                        let end = start + trimmed.len();
+                        return Ok(Some((start, end, trimmed.to_owned())));
+                    }
+                }
+            } else if !self_closing {
+                let mut probe = i;
+                let mut found_span: Option<(usize, usize, String)> = None;
+                let mut has_child = false;
+                while probe < bytes.len() {
+                    let Some(next_rel) = text[probe..].find('<') else {
+                        return Err(format!(
+                            "{path} is not valid XML: unclosed tag <{tag_name}>"
+                        ));
+                    };
+                    let seg = &text[probe..probe + next_rel];
+                    let trimmed_seg = seg.trim();
+                    if !trimmed_seg.is_empty() && found_span.is_none() {
+                        let lead = seg.len() - seg.trim_start().len();
+                        let start = probe + lead;
+                        let end = start + trimmed_seg.len();
+                        found_span = Some((start, end, trimmed_seg.to_owned()));
+                    }
+                    probe += next_rel;
+                    if text[probe..].starts_with("<!--") {
+                        let Some(end) = text[probe + 4..].find("-->") else {
+                            return Err(format!("{path} is not valid XML: unclosed comment"));
+                        };
+                        probe += 4 + end + 3;
+                        continue;
+                    }
+                    if text[probe..].starts_with("</") {
+                        let mut c = probe + 2;
+                        skip_xml_ws(bytes, &mut c);
+                        let cn_start = c;
+                        while c < bytes.len() && is_xml_name_char(bytes[c]) {
+                            c += 1;
+                        }
+                        let close_name = &text[cn_start..c];
+                        if close_name == tag_name {
+                            break;
+                        }
+                        return Err(format!(
+                            "{path} is not valid XML: mismatched closing tag </{close_name}> for <{tag_name}>"
+                        ));
+                    }
+                    has_child = true;
+                    break;
+                }
+                if !has_child && let Some(span) = found_span {
+                    return Ok(Some(span));
+                }
+            }
+        }
+
+        if self_closing {
+            stack.pop();
+        }
+    }
+
+    Ok(None)
+}
+
 pub fn read_version(file: &VersionFile, text: &str) -> Result<String, String> {
     let missing = || format!("{} holds no version where config says it does", file.path());
     match file {
@@ -441,6 +851,10 @@ pub fn read_version(file: &VersionFile, text: &str) -> Result<String, String> {
         }
         VersionFile::CargoLock { .. } => find_line_version(file, text)
             .map(|m| m.version)
+            .ok_or_else(missing),
+        VersionFile::Yaml { path, key } => read_yaml_version(path, key, text)?.ok_or_else(missing),
+        VersionFile::Xml { path, xpath } => xml_version_span(path, xpath, text)?
+            .map(|(_, _, ver)| ver)
             .ok_or_else(missing),
     }
 }
@@ -489,7 +903,49 @@ pub fn write_version(file: &VersionFile, text: &str, version: &str) -> Result<St
                 format!("{indent}{} = \"{version}\"{suffix}", line_match.key);
             Ok(lines.join("\n"))
         }
+        VersionFile::Yaml { path, key } => write_yaml_version(path, key, text, version)?
+            .ok_or_else(|| format!("{path} holds no version where config says it does")),
+        VersionFile::Xml { path, xpath } => {
+            let (start, end, _) = xml_version_span(path, xpath, text)?
+                .ok_or_else(|| format!("{path} holds no version where config says it does"))?;
+            Ok(format!("{}{}{}", &text[..start], version, &text[end..]))
+        }
     }
+}
+
+pub fn tag_only_package_version(config: &Config, name: &str, tags: &[String]) -> String {
+    if let Some(ver) = config
+        .find_latest_package_tag(name, tags)
+        .and_then(|tag| config.parse_release_tag(name, tag))
+    {
+        return ver.to_string();
+    }
+    if let Some((group_name, _)) = config.group_of(name)
+        && let Some(ver) = config
+            .find_latest_group_tag(group_name, tags)
+            .and_then(|tag| config.parse_group_tag(group_name, tag))
+    {
+        return ver.to_string();
+    }
+    DEFAULT_TAG_ONLY_VERSION.to_owned()
+}
+
+pub fn package_version_with_tags<F>(
+    config: &Config,
+    name: &str,
+    read: F,
+    tags: &[String],
+) -> Result<Option<String>, String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let Some(definition) = config.packages.get(name).and_then(|p| p.version.as_ref()) else {
+        return Ok(None);
+    };
+    if definition.files.is_empty() {
+        return Ok(Some(tag_only_package_version(config, name, tags)));
+    }
+    package_version_owned(config, name, read)
 }
 
 pub fn package_version<'a, F>(
@@ -556,7 +1012,18 @@ where
 
 pub fn check_versions<F>(
     config: &Config,
+    read: F,
+) -> Result<IndexMap<String, Option<String>>, Vec<String>>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    check_versions_with_tags(config, read, &[])
+}
+
+pub fn check_versions_with_tags<F>(
+    config: &Config,
     mut read: F,
+    tags: &[String],
 ) -> Result<IndexMap<String, Option<String>>, Vec<String>>
 where
     F: FnMut(&str) -> Option<String>,
@@ -564,7 +1031,7 @@ where
     let mut versions = IndexMap::new();
     let mut problems = Vec::new();
     for name in config.packages.keys() {
-        match package_version_owned(config, name, &mut read) {
+        match package_version_with_tags(config, name, &mut read, tags) {
             Ok(version) => {
                 versions.insert(name.clone(), version);
             }
@@ -880,7 +1347,7 @@ where
                     names.push(package.clone());
                 }
             }
-            VersionFile::Pattern { .. } => {}
+            VersionFile::Yaml { .. } | VersionFile::Xml { .. } | VersionFile::Pattern { .. } => {}
         }
     }
     names

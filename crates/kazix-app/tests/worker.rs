@@ -2173,3 +2173,122 @@ async fn rest_client_list_commits_since_paginates_and_rejects_over_cap() {
         other => panic!("unexpected error: {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn push_and_merged_pr_webhooks_handle_tag_only_go_module_from_github_tags() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 91,
+        tags: vec!["sdk/client/v0.4.0".to_owned()],
+        ..Default::default()
+    };
+    state.branches.insert(
+        "heads/main".to_owned(),
+        GitCommitInfo {
+            sha: "main-sha-go".to_owned(),
+            tree_sha: "tree-sha-go".to_owned(),
+        },
+    );
+    state.files.insert(
+        "kazix.pkl".to_owned(),
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["client"] = module.goModule("sdk/client")
+}
+
+release {
+  mode = "deterministic"
+}
+"#
+        .to_owned(),
+    );
+    state.files.insert(
+        ".kazix/notes/add-retry.json".to_owned(),
+        r#"{
+  "summary": "Add exponential backoff.",
+  "kind": "feature",
+  "changes": { "client": "minor" }
+}"#
+        .to_owned(),
+    );
+
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+
+    let push_payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": "main-sha-go",
+        "repository": { "name": "go-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 91 }
+    }))
+    .unwrap();
+    let push_sig = sign_webhook_body(&rt.env.webhook_secret, &push_payload);
+    let push_res = handle_webhook(&rt, "push", &push_sig, &push_payload)
+        .await
+        .unwrap();
+    assert_eq!(push_res.status, "updated");
+    assert_eq!(push_res.bumped_packages, vec!["client"]);
+
+    let cl_text = {
+        let s = mock.state.lock().unwrap();
+        let written: Vec<&str> = s
+            .last_tree_updates
+            .iter()
+            .filter(|e| e.sha.is_some())
+            .map(|e| e.path.as_str())
+            .collect();
+        assert_eq!(written, vec!["sdk/client/CHANGELOG.md"]);
+        let cl_sha = s
+            .last_tree_updates
+            .iter()
+            .find(|e| e.path == "sdk/client/CHANGELOG.md")
+            .and_then(|e| e.sha.as_ref())
+            .unwrap();
+        let cl = s.blobs[cl_sha].clone();
+        assert!(cl.contains("0.5.0"), "{cl}");
+        cl
+    };
+
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.files_by_ref.insert(
+            (
+                "merge-sha-go".to_owned(),
+                "sdk/client/CHANGELOG.md".to_owned(),
+            ),
+            cl_text,
+        );
+    }
+
+    let merge_payload = serde_json::to_vec(&serde_json::json!({
+        "action": "closed",
+        "pull_request": {
+            "number": 7,
+            "html_url": "https://github.com/Hebilicious/go-demo/pull/7",
+            "merged": true,
+            "merge_commit_sha": "merge-sha-go",
+            "head": { "ref": "kazix-release/main", "sha": "release-head" },
+            "base": { "ref": "main", "sha": "main-sha-go" }
+        },
+        "repository": { "name": "go-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 91 }
+    }))
+    .unwrap();
+    let merge_sig = sign_webhook_body(&rt.env.webhook_secret, &merge_payload);
+    let merge_res = handle_webhook(&rt, "pull_request", &merge_sig, &merge_payload)
+        .await
+        .unwrap();
+    assert_eq!(merge_res.status, "released");
+    assert_eq!(merge_res.tags, vec!["sdk/client/v0.5.0"]);
+}

@@ -1,0 +1,36 @@
+amends "../Kazix.pkl"
+
+packages {
+  ["root"] = module.goModule(".")
+  ["client"] = module.goModule("sdk/client")
+  ["chart"] {
+    paths { "charts/app/**" }
+    version {
+      bump = "release"
+      files {
+        new YamlVersionFile {
+          path = "charts/app/Chart.yaml"
+          key = "version"
+        }
+      }
+    }
+    changelog = "charts/app/CHANGELOG.md"
+  }
+  ["service"] {
+    paths { "services/api/**" }
+    version {
+      bump = "release"
+      files {
+        new XmlVersionFile {
+          path = "services/api/pom.xml"
+          xpath = "project/version"
+        }
+      }
+    }
+    changelog = "services/api/CHANGELOG.md"
+  }
+}
+
+release {
+  mode = "deterministic"
+}

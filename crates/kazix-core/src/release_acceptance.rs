@@ -101,8 +101,17 @@ pub fn accept_release_with(
         }
     };
 
-    let plan = match plan_release_with(&config, |p| repo.file_in_tree(p), &resolved.notes, options)
-    {
+    let mut effective_options = options.clone();
+    if effective_options.tags.is_empty() {
+        effective_options.tags = repo.reachable_tags("HEAD");
+    }
+
+    let plan = match plan_release_with(
+        &config,
+        |p| repo.file_in_tree(p),
+        &resolved.notes,
+        &effective_options,
+    ) {
         Ok(p) => p,
         Err(errs) => return Refusable::Refused(errs),
     };
@@ -131,7 +140,7 @@ pub fn accept_release_with(
             |p| repo.file_in_tree(p),
             &resolved.notes,
             release_date,
-            options,
+            &effective_options,
             &metadata,
         ) {
             Ok(c) => c,

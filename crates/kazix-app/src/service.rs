@@ -6,8 +6,8 @@ use indexmap::IndexMap;
 use kazix_core::blocks::compare_versions;
 use kazix_core::cascade::{CascadePlan, resolve_bumps};
 use kazix_core::changelog::{
-    ChangelogMetadata, compute_deterministic_release_with_metadata, extract_changelog_section,
-    is_unversioned_only_note,
+    ChangelogMetadata, ReleasePlanOptions, compute_deterministic_release_full,
+    extract_changelog_section, is_unversioned_only_note, latest_changelog_version,
 };
 use kazix_core::check::{ChangeStatus, ChangedFile, level_for, touched_packages};
 use kazix_core::config::{
@@ -22,7 +22,7 @@ use kazix_core::pkl::{
     PklPrefetchError, eval_pkl_source_with_files, prefetch_relative_pkl_imports,
 };
 use kazix_core::release::{parse_release, release_path_for};
-use kazix_core::versions::{package_version_owned, parse_semver};
+use kazix_core::versions::{package_version_owned, package_version_with_tags, parse_semver};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{mint_app_jwt, verify_oidc_jwt, verify_webhook_signature};
@@ -354,11 +354,27 @@ async fn handle_push_payload(
         ..Default::default()
     };
 
-    let notes = if cfg.release.source == ReleaseSource::Notes {
+    let (notes, repo_tags) = if cfg.release.source == ReleaseSource::Notes {
         if explicit_notes.is_empty() {
             return Ok(skipped_webhook("noop", "no pending kazix notes"));
         }
-        explicit_notes
+        let tags = if cfg.has_tag_only_packages() {
+            let fetched = rt.github.list_tags(&read_token, owner, repo).await?;
+            for (pkg_name, pkg_cfg) in &cfg.packages {
+                if pkg_cfg.version.is_none() {
+                    continue;
+                }
+                if let Some(tag) = cfg.find_latest_package_tag(pkg_name, &fetched) {
+                    metadata
+                        .previous_tags
+                        .insert(pkg_name.clone(), tag.to_owned());
+                }
+            }
+            fetched
+        } else {
+            Vec::new()
+        };
+        (explicit_notes, tags)
     } else {
         let tags = rt.github.list_tags(&read_token, owner, repo).await?;
         let covered_packages: BTreeSet<&str> =
@@ -416,7 +432,7 @@ async fn handle_push_payload(
                 "no pending kazix notes or conventional commits",
             ));
         }
-        resolved.notes
+        (resolved.notes, tags)
     };
 
     let mut needed_paths: Vec<String> = Vec::new();
@@ -452,11 +468,16 @@ async fn handle_push_payload(
     }
 
     let today = format_utc_date(rt.now_secs);
-    let computed = compute_deterministic_release_with_metadata(
+    let plan_options = ReleasePlanOptions {
+        tags: repo_tags,
+        ..Default::default()
+    };
+    let computed = compute_deterministic_release_full(
         &cfg,
         |p| file_cache.get(p).cloned().flatten(),
         &notes,
         &today,
+        &plan_options,
         &metadata,
     )
     .map_err(|errs| AppError::BadRequest(errs.join("; ")))?;
@@ -824,6 +845,10 @@ async fn handle_merged_release_pr(
             for vf in &ver.files {
                 version_file_paths.insert(vf.path().to_owned());
             }
+            if ver.files.is_empty() {
+                let cl_path = pkg.changelog.as_deref().unwrap_or("CHANGELOG.md");
+                version_file_paths.insert(cl_path.to_owned());
+            }
         }
     }
 
@@ -845,6 +870,23 @@ async fn handle_merged_release_pr(
     let mut bumped: IndexMap<String, String> = IndexMap::new();
     for (name, pkg) in &cfg.packages {
         if pkg.version.is_none() {
+            continue;
+        }
+        if pkg.is_tag_only() {
+            let cl_path = pkg.changelog.as_deref().unwrap_or("CHANGELOG.md");
+            let base_ver = base_files
+                .get(cl_path)
+                .and_then(Option::as_deref)
+                .and_then(latest_changelog_version);
+            let merged_ver = merged_files
+                .get(cl_path)
+                .and_then(Option::as_deref)
+                .and_then(latest_changelog_version);
+            if let Some(next_ver) = merged_ver
+                && base_ver.as_deref() != Some(next_ver.as_str())
+            {
+                bumped.insert(name.clone(), next_ver);
+            }
             continue;
         }
         let base_ver = package_version_owned(&cfg, name, |p| base_files.get(p).cloned().flatten())
@@ -1204,12 +1246,23 @@ async fn evaluate_pull_request(
         .cloned()
         .collect();
 
+    let repo_tags = if cfg.has_tag_only_packages() {
+        github.list_tags(read_token, owner, repo).await?
+    } else {
+        Vec::new()
+    };
+
     let mut base_versions: IndexMap<String, String> = IndexMap::new();
     for (name, pkg) in &cfg.packages {
         if pkg.version.is_none() {
             continue;
         }
-        match package_version_owned(cfg, name, |p| base_files.get(p).cloned().flatten()) {
+        match package_version_with_tags(
+            cfg,
+            name,
+            |p| base_files.get(p).cloned().flatten(),
+            &repo_tags,
+        ) {
             Ok(Some(ver)) => {
                 base_versions.insert(name.clone(), ver);
             }
@@ -1225,7 +1278,7 @@ async fn evaluate_pull_request(
             let Some(ver_cfg) = &pkg.version else {
                 continue;
             };
-            if ver_cfg.bump != BumpTiming::Branch {
+            if ver_cfg.bump != BumpTiming::Branch || ver_cfg.files.is_empty() {
                 continue;
             }
             let Some(expected) = cascade

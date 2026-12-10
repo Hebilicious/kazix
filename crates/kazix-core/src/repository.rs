@@ -9,7 +9,9 @@ use indexmap::IndexMap;
 use crate::changelog::{
     ChangelogMetadata, NoteMetadata, extract_pr_number, normalize_repository_url,
 };
-use crate::check::{BranchCheckOutcome, BranchView, ChangeStatus, ChangedFile, check_branch};
+use crate::check::{
+    BranchCheckOutcome, BranchView, ChangeStatus, ChangedFile, check_branch_with_tags,
+};
 use crate::config::{
     CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH, Config, ReleaseSource, directory_of,
     retired_json_config_error, retired_snapshot_config_error,
@@ -259,6 +261,7 @@ impl Repository {
         } else {
             Some(head.to_owned())
         };
+        let tags_at_base = self.reachable_tags(&fork_point);
         let outcome = {
             let view = BranchView {
                 config: &config,
@@ -276,7 +279,7 @@ impl Repository {
                 author: None,
                 strict,
             };
-            check_branch(&view)
+            check_branch_with_tags(&view, &tags_at_base)
         };
         let range = format!("{base}..{head}");
         Ok((range, fork_point, outcome))

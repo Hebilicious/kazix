@@ -91,6 +91,14 @@ pub enum VersionFile {
         path: String,
         package: String,
     },
+    Yaml {
+        path: String,
+        key: String,
+    },
+    Xml {
+        path: String,
+        xpath: String,
+    },
     Pattern {
         path: String,
         pattern: String,
@@ -103,6 +111,8 @@ impl VersionFile {
             Self::Json { path, .. }
             | Self::Toml { path, .. }
             | Self::CargoLock { path, .. }
+            | Self::Yaml { path, .. }
+            | Self::Xml { path, .. }
             | Self::Pattern { path, .. } => path,
         }
     }
@@ -112,6 +122,7 @@ impl VersionFile {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VersionConfig {
     pub bump: BumpTiming,
+    #[serde(default)]
     pub files: Vec<VersionFile>,
 }
 
@@ -154,6 +165,12 @@ pub struct PackageConfig {
     pub release_as: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cascade_bump: Option<CascadeBump>,
+}
+
+impl PackageConfig {
+    pub fn is_tag_only(&self) -> bool {
+        self.version.as_ref().is_some_and(|v| v.files.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -418,11 +435,6 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
                 .map_err(|err| format!("{source_name}: packages.{name}.releaseAs: {err}"))?;
         }
         if let Some(version) = &pkg.version {
-            if version.files.is_empty() {
-                return Err(format!(
-                    "{source_name}: packages.{name}.version.files must not be empty"
-                ));
-            }
             let mut seen_files = HashSet::new();
             for file in &version.files {
                 validate_version_file(source_name, name, file)?;
@@ -617,6 +629,15 @@ fn version_file_identity(file: &VersionFile) -> (&'static str, String, &str, &st
             package.as_str(),
             "",
         ),
+        VersionFile::Yaml { path, key } => {
+            ("yaml", normalize_version_file_path(path), key.as_str(), "")
+        }
+        VersionFile::Xml { path, xpath } => (
+            "xml",
+            normalize_version_file_path(path),
+            xpath.trim_start_matches('/'),
+            "",
+        ),
         VersionFile::Pattern { path, pattern } => (
             "pattern",
             normalize_version_file_path(path),
@@ -650,6 +671,34 @@ fn validate_version_file(
             if path.trim().is_empty() || package.trim().is_empty() {
                 return Err(format!(
                     "{source_name}: packages.{pkg_name}.version file cargo-lock requires non-empty path and package"
+                ));
+            }
+        }
+        VersionFile::Yaml { path, key } => {
+            if path.trim().is_empty()
+                || key.trim().is_empty()
+                || key.split('.').any(|seg| seg.trim().is_empty())
+            {
+                return Err(format!(
+                    "{source_name}: packages.{pkg_name}.version file yaml requires non-empty path and dot-separated key"
+                ));
+            }
+        }
+        VersionFile::Xml { path, xpath } => {
+            let trimmed_xpath = xpath.trim();
+            let stripped = trimmed_xpath.strip_prefix('/').unwrap_or(trimmed_xpath);
+            let segments: Vec<&str> = stripped.split('/').collect();
+            let valid_xpath = !stripped.is_empty()
+                && segments.iter().enumerate().all(|(idx, seg)| {
+                    if let Some(attr) = seg.strip_prefix('@') {
+                        idx > 0 && idx + 1 == segments.len() && !attr.trim().is_empty()
+                    } else {
+                        !seg.trim().is_empty()
+                    }
+                });
+            if path.trim().is_empty() || !valid_xpath {
+                return Err(format!(
+                    "{source_name}: packages.{pkg_name}.version file xml requires non-empty path and valid xpath"
                 ));
             }
         }
@@ -727,6 +776,10 @@ impl Config {
         self.release.package.is_some()
     }
 
+    pub fn has_tag_only_packages(&self) -> bool {
+        self.packages.values().any(PackageConfig::is_tag_only)
+    }
+
     pub fn effective_release_mode(&self, package: Option<&str>) -> ReleaseMode {
         if let Some(pkg_name) = package
             && let Some(pkg) = self.packages.get(pkg_name)
@@ -793,6 +846,37 @@ impl Config {
                 .replace("{group}", group_name)
                 .replace("{version}", version),
         )
+    }
+
+    pub fn parse_group_tag(&self, group_name: &str, tag: &str) -> Option<semver::Version> {
+        let template = self.groups.get(group_name)?.tag.as_deref()?;
+        let resolved_template = template.replace("{group}", group_name);
+        let (prefix, suffix) = resolved_template.split_once("{version}")?;
+        let rest = tag.strip_prefix(prefix)?.strip_suffix(suffix)?;
+        if rest.contains("{version}") {
+            return None;
+        }
+        semver::Version::parse(rest).ok()
+    }
+
+    pub fn find_latest_group_tag<'a>(
+        &self,
+        group_name: &str,
+        tags: &'a [String],
+    ) -> Option<&'a str> {
+        let mut best: Option<(semver::Version, &'a str)> = None;
+        for tag in tags {
+            if let Some(ver) = self.parse_group_tag(group_name, tag) {
+                let replace = match &best {
+                    None => true,
+                    Some((best_ver, _)) => ver > *best_ver,
+                };
+                if replace {
+                    best = Some((ver, tag.as_str()));
+                }
+            }
+        }
+        best.map(|(_, tag)| tag)
     }
 
     pub fn release_tag_template(&self, package: &str) -> &str {

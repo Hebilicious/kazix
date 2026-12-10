@@ -3,10 +3,9 @@ amends "../Kazix.pkl"
 
 packages {
   ["app"] {
-    paths { "**" }
+    paths {}
     version {
       bump = "release"
-      files {}
     }
   }
 }

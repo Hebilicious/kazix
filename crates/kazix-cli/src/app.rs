@@ -22,7 +22,7 @@ use kazix_core::notes::{Note, NoteKind};
 use kazix_core::refusals::Refusable;
 use kazix_core::release::{parse_release, release_path_for, source_fingerprint_of};
 use kazix_core::repository::Repository;
-use kazix_core::versions::{check_versions, parse_semver};
+use kazix_core::versions::{check_versions_with_tags, parse_semver};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -567,7 +567,9 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     .run(|(), call| async move {
         let repo = open_repo(call.context())?;
         let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
-        let raw = check_versions(&config, |p| repo.file_in_tree(p)).map_err(refusal)?;
+        let tags = repo.reachable_tags("HEAD");
+        let raw =
+            check_versions_with_tags(&config, |p| repo.file_in_tree(p), &tags).map_err(refusal)?;
         let mut versions = BTreeMap::new();
         let mut unversioned = Vec::new();
         for (pkg, ver) in raw {
@@ -619,7 +621,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         let (resolved, _) = repo
             .resolve_release_notes(&config, "HEAD")
             .map_err(refusal)?;
-        let options = build_release_plan_options(
+        let mut options = build_release_plan_options(
             &config,
             input.mode.map(Into::into),
             input.prerelease,
@@ -628,6 +630,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
             &input.set_version,
         )
         .map_err(|e| refusal(vec![e]))?;
+        options.tags = repo.reachable_tags("HEAD");
         let plan = plan_release_with(&config, |p| repo.file_in_tree(p), &resolved.notes, &options)
             .map_err(refusal)?;
         Ok(ReleasePlanOutput {
@@ -677,7 +680,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     .run(|input, call| async move {
         let repo = open_repo(call.context())?;
         let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
-        let options = build_release_plan_options(
+        let mut options = build_release_plan_options(
             &config,
             input.mode.map(Into::into),
             input.prerelease,
@@ -686,6 +689,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
             &input.set_version,
         )
         .map_err(|e| refusal(vec![e]))?;
+        options.tags = repo.reachable_tags("HEAD");
         let accepted = from_refusable(kazix_core::release_acceptance::accept_release_with(
             &repo,
             &options,
@@ -1113,5 +1117,6 @@ fn build_release_plan_options(
         graduate,
         snapshot: parsed_snapshot,
         version_overrides,
+        tags: Vec::new(),
     })
 }

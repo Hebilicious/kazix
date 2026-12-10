@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use indexmap::IndexMap;
 use serde::Serialize;
 
-use crate::check::{expected_versions, touched_packages};
+use crate::check::{expected_versions_with_tags, touched_packages};
 use crate::config::{BumpLevel, BumpTiming, directory_of};
 use crate::file_commit::{FileChange, commit_files};
 use crate::notes::{Note, note_path_of};
@@ -83,9 +83,11 @@ pub fn write_versions(repo: &Repository, from: Option<&str>) -> Refusable<Raised
         }
     }
 
-    let expected = expected_versions(
+    let tags_at_base = repo.reachable_tags(&fork_point);
+    let expected = expected_versions_with_tags(
         &config,
         |p| repo.file_at(&fork_point, p),
+        &tags_at_base,
         &added,
         None,
         &mut problems,
@@ -125,7 +127,7 @@ pub fn write_versions(repo: &Repository, from: Option<&str>) -> Refusable<Raised
             .packages
             .get(&name)
             .and_then(|p| p.version.as_ref())
-            .is_none_or(|v| v.bump != BumpTiming::Branch)
+            .is_none_or(|v| v.bump != BumpTiming::Branch || v.files.is_empty())
         {
             continue;
         }

@@ -250,6 +250,10 @@ fn rejects_duplicate_version_files_and_allows_distinct_targets_in_same_file() {
               { "format": "json", "path": "packages/core/package.json", "key": "extra.version" },
               { "format": "cargo-lock", "path": "Cargo.lock", "package": "core-a" },
               { "format": "cargo-lock", "path": "Cargo.lock", "package": "core-b" },
+              { "format": "yaml", "path": "Chart.yaml", "key": "version" },
+              { "format": "yaml", "path": "Chart.yaml", "key": "appVersion" },
+              { "format": "xml", "path": "pom.xml", "xpath": "project/version" },
+              { "format": "xml", "path": "pom.xml", "xpath": "project/properties/revision" },
               { "format": "pattern", "path": "src/version.ts", "pattern": "A = \"(?<version>[^\"]+)\"" },
               { "format": "pattern", "path": "src/version.ts", "pattern": "B = \"(?<version>[^\"]+)\"" }
             ]
@@ -258,6 +262,61 @@ fn rejects_duplicate_version_files_and_allows_distinct_targets_in_same_file() {
       }
     }"#;
     assert!(parse_config(distinct_targets).is_ok());
+
+    let tag_only = r#"{
+      "packages": {
+        "go-sdk": {
+          "paths": ["sdk/**"],
+          "tag": "sdk/v{version}",
+          "version": { "bump": "release", "files": [] }
+        }
+      }
+    }"#;
+    let parsed_tag_only = parse_config(tag_only).expect("empty version.files allowed for tag-only");
+    assert!(parsed_tag_only.packages["go-sdk"].is_tag_only());
+    assert!(parsed_tag_only.has_tag_only_packages());
+
+    let dup_xml = r#"{
+      "packages": {
+        "svc": {
+          "paths": ["svc/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "xml", "path": "svc/pom.xml", "xpath": "/project/version" },
+              { "format": "xml", "path": "svc/pom.xml", "xpath": "project/version" }
+            ]
+          }
+        }
+      }
+    }"#;
+    assert!(parse_config(dup_xml).unwrap_err().contains("duplicate"));
+
+    let bad_xml_xpath = r#"{
+      "packages": {
+        "svc": {
+          "paths": ["svc/**"],
+          "version": {
+            "bump": "release",
+            "files": [{ "format": "xml", "path": "svc/pom.xml", "xpath": "@version" }]
+          }
+        }
+      }
+    }"#;
+    assert!(parse_config(bad_xml_xpath).unwrap_err().contains("xpath"));
+
+    let bad_yaml_key = r#"{
+      "packages": {
+        "chart": {
+          "paths": ["chart/**"],
+          "version": {
+            "bump": "release",
+            "files": [{ "format": "yaml", "path": "Chart.yaml", "key": "a..b" }]
+          }
+        }
+      }
+    }"#;
+    assert!(parse_config(bad_yaml_key).unwrap_err().contains("yaml"));
 }
 
 #[test]

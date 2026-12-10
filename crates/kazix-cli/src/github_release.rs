@@ -7,7 +7,7 @@ use std::process::Command;
 use indexmap::IndexMap;
 use kazix_core::app_module::build_holds_release;
 use kazix_core::blocks::compare_versions;
-use kazix_core::changelog::extract_changelog_section;
+use kazix_core::changelog::{extract_changelog_section, latest_changelog_version};
 use kazix_core::config::{Config, ReleaseMode, directory_of};
 use kazix_core::release::{
     RELEASE_FILE_NAME, Release, github_body_of, parse_release, release_dir_of, release_path_for,
@@ -242,20 +242,27 @@ fn collect_publish_targets(
         if mode != ReleaseMode::Deterministic {
             continue;
         }
-        let version = match package_version_owned(config, pkg_name, |p| repo.file_at(commit, p)) {
-            Ok(Some(v)) => v,
-            Ok(None) => continue,
-            Err(err) => {
-                problems.push(err);
-                continue;
-            }
-        };
         let changelog_path = pkg_cfg
             .changelog
             .clone()
             .unwrap_or_else(|| "CHANGELOG.md".to_owned());
         let Some(changelog_text) = repo.file_at(commit, &changelog_path) else {
             continue;
+        };
+        let version = if pkg_cfg.is_tag_only() {
+            match latest_changelog_version(&changelog_text) {
+                Some(v) => v,
+                None => continue,
+            }
+        } else {
+            match package_version_owned(config, pkg_name, |p| repo.file_at(commit, p)) {
+                Ok(Some(v)) => v,
+                Ok(None) => continue,
+                Err(err) => {
+                    problems.push(err);
+                    continue;
+                }
+            }
         };
         let Some(section_body) = extract_changelog_section(&changelog_text, &version) else {
             continue;
