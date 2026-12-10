@@ -1,12 +1,11 @@
 //! Create or update a `kazix-release/<base>` pull request from pending notes.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
 use base64::Engine as _;
 use kazix_core::changelog::{compute_deterministic_release, plan_release};
-use kazix_core::config::{BumpTiming, Config, ReleaseMode};
+use kazix_core::config::ReleaseMode;
 use kazix_core::file_commit::{FileChange, commit_files};
 use kazix_core::repository::Repository;
 use schemars::JsonSchema;
@@ -42,38 +41,13 @@ pub fn today_utc() -> String {
     format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum OriginalRef {
-    Branch { name: String, head_sha: String },
-    Detached { head_sha: String },
-}
-
-impl OriginalRef {
-    fn head_sha(&self) -> &str {
-        match self {
-            Self::Branch { head_sha, .. } | Self::Detached { head_sha } => head_sha,
-        }
-    }
-
-    fn is_branch(&self, branch: &str) -> bool {
-        matches!(self, Self::Branch { name, .. } if name == branch)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TransactionPhase {
-    Active,
-    Finalized,
-    RolledBack,
-}
-
 struct ReleaseBranchTransaction<'a> {
     repo: &'a Repository,
-    original_ref: OriginalRef,
+    original_branch: Option<String>,
+    original_head_sha: String,
     release_branch: String,
-    prior_release_branch_sha: Option<String>,
     created_paths: Vec<String>,
-    phase: TransactionPhase,
+    done: bool,
 }
 
 impl<'a> ReleaseBranchTransaction<'a> {
@@ -82,32 +56,23 @@ impl<'a> ReleaseBranchTransaction<'a> {
         release_branch: &str,
         changes: &[FileChange],
     ) -> Result<Self, Vec<String>> {
-        let head_sha = repo
+        let original_head_sha = repo
             .git(&["rev-parse", "--verify", "HEAD"])
             .map_err(|e| vec![e])?
             .trim()
             .to_owned();
-        let original_ref = match repo.current_branch() {
-            Some(name) => OriginalRef::Branch { name, head_sha },
-            None => OriginalRef::Detached { head_sha },
-        };
-        let branch_ref = format!("refs/heads/{release_branch}");
-        let prior_release_branch_sha = repo
-            .git(&["rev-parse", "--verify", "--quiet", &branch_ref])
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
+        let original_branch = repo.current_branch();
 
         let created_paths: Vec<String> = changes
             .iter()
             .filter_map(|change| match change {
-                FileChange::Write { path, .. } if !repo.root.join(path).exists() => {
+                FileChange::Write { path, .. }
+                    if !repo.root.join(path).exists() && !is_tracked_in_index(repo, path) =>
+                {
                     Some(path.clone())
                 }
                 _ => None,
             })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
             .collect();
 
         repo.git(&["checkout", "-B", release_branch])
@@ -115,29 +80,26 @@ impl<'a> ReleaseBranchTransaction<'a> {
 
         Ok(Self {
             repo,
-            original_ref,
+            original_branch,
+            original_head_sha,
             release_branch: release_branch.to_owned(),
-            prior_release_branch_sha,
             created_paths,
-            phase: TransactionPhase::Active,
+            done: false,
         })
     }
 
     fn finish(mut self) {
-        self.phase = TransactionPhase::Finalized;
+        self.done = true;
     }
 
     fn rollback(&mut self) -> Result<(), String> {
-        if self.phase != TransactionPhase::Active {
+        if self.done {
             return Ok(());
         }
-        self.phase = TransactionPhase::RolledBack;
+        self.done = true;
         let mut errors = Vec::new();
 
-        if let Err(err) = self
-            .repo
-            .git(&["reset", "--hard", self.original_ref.head_sha()])
-        {
+        if let Err(err) = self.repo.git(&["reset", "--hard", &self.original_head_sha]) {
             errors.push(err);
         }
 
@@ -150,32 +112,28 @@ impl<'a> ReleaseBranchTransaction<'a> {
             }
         }
 
-        match &self.original_ref {
-            OriginalRef::Branch { name, .. } => {
-                if name != &self.release_branch
-                    && let Err(err) = self.repo.git(&["checkout", "--force", name])
+        match &self.original_branch {
+            Some(branch) => {
+                if branch != &self.release_branch
+                    && let Err(err) = self.repo.git(&["checkout", "--force", branch])
                 {
                     errors.push(err);
                 }
             }
-            OriginalRef::Detached { head_sha } => {
-                if let Err(err) = self
-                    .repo
-                    .git(&["checkout", "--force", "--detach", head_sha])
+            None => {
+                if let Err(err) =
+                    self.repo
+                        .git(&["checkout", "--force", "--detach", &self.original_head_sha])
                 {
                     errors.push(err);
                 }
             }
         }
 
-        if !self.original_ref.is_branch(&self.release_branch) {
-            let restore = match &self.prior_release_branch_sha {
-                Some(sha) => self.repo.git(&["branch", "-f", &self.release_branch, sha]),
-                None => self.repo.git(&["branch", "-D", &self.release_branch]),
-            };
-            if let Err(err) = restore {
-                errors.push(err);
-            }
+        if self.original_branch.as_deref() != Some(self.release_branch.as_str())
+            && let Err(err) = self.repo.git(&["branch", "-D", &self.release_branch])
+        {
+            errors.push(err);
         }
 
         if errors.is_empty() {
@@ -183,40 +141,6 @@ impl<'a> ReleaseBranchTransaction<'a> {
         } else {
             Err(errors.join("; "))
         }
-    }
-}
-
-impl Drop for ReleaseBranchTransaction<'_> {
-    fn drop(&mut self) {
-        if self.phase == TransactionPhase::Active {
-            let _ = self.rollback();
-        }
-    }
-}
-
-fn is_authored_only_config(config: &Config) -> bool {
-    if let Some(primary) = config.release.package.as_deref() {
-        return config.effective_release_mode(Some(primary)) == ReleaseMode::Authored;
-    }
-
-    let mut has_release_bumped = false;
-    for (name, pkg) in &config.packages {
-        if pkg
-            .version
-            .as_ref()
-            .is_some_and(|v| v.bump == BumpTiming::Release)
-        {
-            has_release_bumped = true;
-            if config.effective_release_mode(Some(name)) == ReleaseMode::Deterministic {
-                return false;
-            }
-        }
-    }
-
-    if has_release_bumped {
-        true
-    } else {
-        config.effective_release_mode(None) == ReleaseMode::Authored
     }
 }
 
@@ -230,12 +154,6 @@ pub fn run_ci_release_pr(
 ) -> Result<CiReleasePrOutput, Vec<String>> {
     let repo = Repository::open(root).map_err(|e| vec![e])?;
     let config = repo.tree_config().map_err(|e| vec![e])?;
-    if is_authored_only_config(&config) {
-        return Err(vec![format!(
-            "ci release-pr only supports deterministic releases, but this repository uses authored mode; write releases under {} and run `kazix release accept` instead",
-            config.releases,
-        )]);
-    }
 
     let readings = repo.tree_notes(&config);
     if !readings.problems.is_empty() {
@@ -375,8 +293,14 @@ pub fn run_ci_release_pr(
 }
 
 fn is_tracked_in_index(repo: &Repository, path: &str) -> bool {
-    repo.git(&["ls-files", "--error-unmatch", "--", path])
-        .is_ok()
+    repo.git(&[
+        "--literal-pathspecs",
+        "ls-files",
+        "--error-unmatch",
+        "--",
+        path,
+    ])
+    .is_ok()
 }
 
 fn stage_release_changes(
@@ -392,8 +316,8 @@ fn stage_release_changes(
         }
     }
     if !managed_paths.is_empty() {
-        let mut args = Vec::with_capacity(managed_paths.len() + 3);
-        args.extend(["add", "-A", "--"]);
+        let mut args = Vec::with_capacity(managed_paths.len() + 4);
+        args.extend(["--literal-pathspecs", "add", "-A", "--"]);
         args.extend(managed_paths);
         repo.git(&args).map_err(|e| vec![e])?;
     }
