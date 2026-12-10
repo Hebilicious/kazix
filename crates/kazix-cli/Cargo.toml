@@ -16,6 +16,7 @@ base64.workspace = true
 hex.workspace = true
 indexmap.workspace = true
 kazix-core = { path = "../kazix-core" }
+saphyr.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

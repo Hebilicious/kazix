@@ -194,6 +194,8 @@ fn cli_help_and_list_expose_all_capabilities() {
     let list_text = String::from_utf8_lossy(&list.stdout);
     for expected in [
         "repo.init",
+        "workspace.sync",
+        "workspace.check",
         "branch.check",
         "note.add",
         "notes.pending",
@@ -1008,6 +1010,372 @@ fn cli_init_scaffolds_npm_cargo_jsr_and_authored_repos_passing_versions_and_plan
         Command::new(env!("CARGO_BIN_EXE_kazix"))
             .args(["versions", "check"])
             .current_dir(jsr_dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn cli_workspace_sync_and_check_handle_pnpm_npm_yarn_and_cargo_workspaces() {
+    let pnpm_dir = TempDir::new().unwrap();
+    run_git(
+        pnpm_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        pnpm_dir.path().join("pnpm-workspace.yaml"),
+        "packages:\n  - \"packages/*\"\n  - \"!packages/ignored\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(pnpm_dir.path().join("packages/core")).unwrap();
+    fs::write(
+        pnpm_dir.path().join("packages/core/package.json"),
+        r#"{"name":"@acme/core","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(pnpm_dir.path().join("packages/cli")).unwrap();
+    fs::write(
+        pnpm_dir.path().join("packages/cli/package.json"),
+        r#"{"name":"@acme/cli","version":"0.2.0","dependencies":{"@acme/core":"workspace:*"}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(pnpm_dir.path().join("packages/ignored")).unwrap();
+    fs::write(
+        pnpm_dir.path().join("packages/ignored/package.json"),
+        r#"{"name":"@acme/ignored","version":"0.1.0"}"#,
+    )
+    .unwrap();
+
+    let dry = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync", "--dry-run"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stdout)
+    );
+    assert!(!pnpm_dir.path().join("kazix.pkl").exists());
+
+    let sync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sync.stdout)
+    );
+    let sync_json: serde_json::Value = serde_json::from_slice(&sync.stdout).unwrap();
+    assert_eq!(sync_json["changed"], true);
+    assert_eq!(
+        sync_json["sources"],
+        serde_json::json!(["pnpm-workspace.yaml"])
+    );
+    assert_eq!(sync_json["packages"].as_array().unwrap().len(), 2);
+    assert_eq!(sync_json["packages"][0]["key"], "core");
+    assert_eq!(sync_json["packages"][1]["key"], "cli");
+    assert_eq!(
+        sync_json["packages"][1]["dependsOn"],
+        serde_json::json!(["core"])
+    );
+
+    let ws_check = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "check"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        ws_check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ws_check.stdout)
+    );
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_kazix"))
+            .args(["versions", "check"])
+            .current_dir(pnpm_dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    fs::create_dir_all(pnpm_dir.path().join("packages/utils")).unwrap();
+    fs::write(
+        pnpm_dir.path().join("packages/utils/package.json"),
+        r#"{"name":"@acme/utils","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    fs::write(
+        pnpm_dir.path().join("packages/cli/package.json"),
+        r#"{"name":"@acme/cli","version":"0.2.0","dependencies":{"@acme/core":"workspace:*","@acme/utils":"workspace:*"}}"#,
+    )
+    .unwrap();
+
+    let drifted = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "check"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(!drifted.status.success());
+    let drift_out = String::from_utf8_lossy(&drifted.stdout);
+    assert!(drift_out.contains("utils"), "{drift_out}");
+
+    let resync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        resync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resync.stdout)
+    );
+    let clean_check = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "check"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        clean_check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clean_check.stdout)
+    );
+
+    fs::write(
+        pnpm_dir.path().join("packages/cli/package.json"),
+        r#"{"name":"@acme/cli","version":"0.2.0","dependencies":{"@acme/utils":"workspace:*"}}"#,
+    )
+    .unwrap();
+    let dep_drift = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "check"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(!dep_drift.status.success());
+    let dep_out = String::from_utf8_lossy(&dep_drift.stdout);
+    assert!(
+        dep_out.contains("dependsOn") && dep_out.contains("core"),
+        "{dep_out}"
+    );
+
+    let npm_dir = TempDir::new().unwrap();
+    run_git(
+        npm_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        npm_dir.path().join("package.json"),
+        r#"{"private":true,"workspaces":["libs/*"]}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(npm_dir.path().join("libs/alpha")).unwrap();
+    fs::write(
+        npm_dir.path().join("libs/alpha/package.json"),
+        r#"{"name":"alpha","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(npm_dir.path().join("libs/beta")).unwrap();
+    fs::write(
+        npm_dir.path().join("libs/beta/package.json"),
+        r#"{"name":"beta","version":"1.0.0","peerDependencies":{"alpha":"^1.0.0"}}"#,
+    )
+    .unwrap();
+
+    let npm_sync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(npm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        npm_sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&npm_sync.stdout)
+    );
+    let npm_json: serde_json::Value = serde_json::from_slice(&npm_sync.stdout).unwrap();
+    assert_eq!(npm_json["packages"][1]["key"], "beta");
+    assert_eq!(
+        npm_json["packages"][1]["dependsOn"],
+        serde_json::json!(["alpha"])
+    );
+
+    let yarn_dir = TempDir::new().unwrap();
+    run_git(
+        yarn_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        yarn_dir.path().join("package.json"),
+        r#"{"private":true,"workspaces":{"packages":["modules/*"]}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(yarn_dir.path().join("modules/one")).unwrap();
+    fs::write(
+        yarn_dir.path().join("modules/one/package.json"),
+        r#"{"name":"one","version":"0.5.0"}"#,
+    )
+    .unwrap();
+    let yarn_sync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(yarn_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        yarn_sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&yarn_sync.stdout)
+    );
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_kazix"))
+            .args(["workspace", "check"])
+            .current_dir(yarn_dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let cargo_dir = TempDir::new().unwrap();
+    run_git(
+        cargo_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        cargo_dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/bench\"]\n\n[workspace.package]\nversion = \"0.3.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        cargo_dir.path().join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"demo-core\"\nversion = \"0.3.0\"\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.4.0\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(cargo_dir.path().join("crates/core")).unwrap();
+    fs::write(
+        cargo_dir.path().join("crates/core/Cargo.toml"),
+        "[package]\nname = \"demo-core\"\nversion.workspace = true\n",
+    )
+    .unwrap();
+    fs::create_dir_all(cargo_dir.path().join("crates/cli")).unwrap();
+    fs::write(
+        cargo_dir.path().join("crates/cli/Cargo.toml"),
+        "[package]\nname = \"demo-cli\"\nversion = \"0.4.0\"\n\n[dependencies]\ncore_lib = { package = \"demo-core\", path = \"../core\" }\n",
+    )
+    .unwrap();
+    fs::create_dir_all(cargo_dir.path().join("crates/bench")).unwrap();
+    fs::write(
+        cargo_dir.path().join("crates/bench/Cargo.toml"),
+        "[package]\nname = \"demo-bench\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let cargo_sync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_sync.stdout)
+    );
+    let cargo_json: serde_json::Value = serde_json::from_slice(&cargo_sync.stdout).unwrap();
+    assert_eq!(cargo_json["packages"].as_array().unwrap().len(), 2);
+    assert_eq!(cargo_json["packages"][0]["key"], "demo-core");
+    assert_eq!(cargo_json["packages"][1]["key"], "demo-cli");
+    assert_eq!(
+        cargo_json["packages"][1]["dependsOn"],
+        serde_json::json!(["demo-core"])
+    );
+
+    let cargo_ws_check = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "check"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_ws_check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_ws_check.stdout)
+    );
+    let cargo_versions = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["versions", "check"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_versions.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_versions.stdout)
+    );
+    let cargo_ver_json: serde_json::Value = serde_json::from_slice(&cargo_versions.stdout).unwrap();
+    assert_eq!(cargo_ver_json["versions"]["demo-core"], "0.3.0");
+    assert_eq!(cargo_ver_json["versions"]["demo-cli"], "0.4.0");
+
+    let custom_dir = TempDir::new().unwrap();
+    run_git(
+        custom_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        custom_dir.path().join("package.json"),
+        r#"{"private":true,"workspaces":["packages/*"]}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(custom_dir.path().join("packages/sdk")).unwrap();
+    fs::write(
+        custom_dir.path().join("packages/sdk/package.json"),
+        r#"{"name":"sdk","version":"0.2.0"}"#,
+    )
+    .unwrap();
+    fs::write(
+        custom_dir.path().join("kazix.pkl"),
+        r#"amends "kazix:/Kazix.pkl"
+
+base = "origin/develop"
+
+packages {
+  ["tooling"] = module.toolingPackage(new { ".github/**" })
+  ["legacy"] = module.npmPackage("packages/removed")
+}
+
+release {
+  mode = "deterministic"
+  postVersionCommand = "echo synced"
+}
+"#,
+    )
+    .unwrap();
+    let custom_sync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(custom_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        custom_sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&custom_sync.stdout)
+    );
+    let updated_pkl = fs::read_to_string(custom_dir.path().join("kazix.pkl")).unwrap();
+    assert!(
+        updated_pkl.contains("base = \"origin/develop\""),
+        "{updated_pkl}"
+    );
+    assert!(
+        updated_pkl.contains("postVersionCommand = \"echo synced\""),
+        "{updated_pkl}"
+    );
+    assert!(updated_pkl.contains("[\"tooling\"]"), "{updated_pkl}");
+    assert!(!updated_pkl.contains("[\"legacy\"]"), "{updated_pkl}");
+    assert!(updated_pkl.contains("[\"sdk\"]"), "{updated_pkl}");
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_kazix"))
+            .args(["workspace", "check"])
+            .current_dir(custom_dir.path())
             .output()
             .unwrap()
             .status
