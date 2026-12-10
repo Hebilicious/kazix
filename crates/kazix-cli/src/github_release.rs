@@ -177,6 +177,7 @@ fn collect_publish_targets(
         });
     }
 
+    let mut deterministic_sections: IndexMap<String, (String, String, String)> = IndexMap::new();
     for (pkg_name, pkg_cfg) in &config.packages {
         if pkg_cfg.version.is_none() {
             continue;
@@ -193,10 +194,6 @@ fn collect_publish_targets(
                 continue;
             }
         };
-        let tag = config.release_tag_for(pkg_name, &version);
-        if seen_tags.contains(&tag) {
-            continue;
-        }
         let changelog_path = pkg_cfg
             .changelog
             .clone()
@@ -207,17 +204,79 @@ fn collect_publish_targets(
         let Some(section_body) = extract_changelog_section(&changelog_text, &version) else {
             continue;
         };
+        let target_commit = added_commit_for(repo, commit, &changelog_path);
+        deterministic_sections.insert(
+            pkg_name.clone(),
+            (version.clone(), section_body.clone(), target_commit.clone()),
+        );
+
+        let suppressed_by_group = config
+            .group_of(pkg_name)
+            .is_some_and(|(_, grp)| grp.replace_package_tags && grp.tag.is_some());
+        if suppressed_by_group {
+            continue;
+        }
+        let tag = config.release_tag_for(pkg_name, &version);
+        if seen_tags.contains(&tag) {
+            continue;
+        }
         seen_tags.insert(tag.clone());
         targets.push(PublishTarget {
             package: Some(pkg_name.clone()),
-            version: version.clone(),
+            version,
             tag: tag.clone(),
             title: tag,
             body: section_body,
-            target_commit: added_commit_for(repo, commit, &changelog_path),
+            target_commit,
             asset_files: Vec::new(),
             release_dir: None,
             release_path: changelog_path,
+            translations: Vec::new(),
+        });
+    }
+
+    for (group_name, group_cfg) in &config.groups {
+        if group_cfg.tag.is_none() {
+            continue;
+        }
+        let mut group_version: Option<String> = None;
+        let mut body_parts = Vec::new();
+        let mut group_commit: Option<String> = None;
+        for member in &group_cfg.packages {
+            let Some((ver, body, target_commit)) = deterministic_sections.get(member) else {
+                continue;
+            };
+            if group_version
+                .as_deref()
+                .is_none_or(|best| compare_versions(ver, best).is_gt())
+            {
+                group_version = Some(ver.clone());
+            }
+            if group_commit.is_none() {
+                group_commit = Some(target_commit.clone());
+            }
+            body_parts.push(format!("### {member} ({ver})\n\n{body}"));
+        }
+        let Some(version) = group_version else {
+            continue;
+        };
+        let Some(tag) = config.group_tag_for(group_name, &version) else {
+            continue;
+        };
+        if seen_tags.contains(&tag) {
+            continue;
+        }
+        seen_tags.insert(tag.clone());
+        targets.push(PublishTarget {
+            package: None,
+            version,
+            tag: tag.clone(),
+            title: tag,
+            body: body_parts.join("\n\n"),
+            target_commit: group_commit.unwrap_or_else(|| commit.to_owned()),
+            asset_files: Vec::new(),
+            release_dir: None,
+            release_path: format!("group:{group_name}"),
             translations: Vec::new(),
         });
     }

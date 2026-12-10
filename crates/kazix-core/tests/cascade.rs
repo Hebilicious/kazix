@@ -183,6 +183,147 @@ release {
     assert_eq!(plan_global_none.next_versions["cli"], "3.1.0");
 }
 
+#[test]
+fn cascade_fixed_and_linked_version_groups_and_invalid_member_refusals() {
+    let fixed_cfg = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["sdk"] = module.npmPackage("packages/sdk")
+  ["app"] = (module.npmPackage("packages/app")) {
+    dependsOn { "sdk" }
+  }
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "sdk" }
+    tag = "npm/v{version}"
+  }
+}
+"#,
+    )
+    .unwrap();
+    let base = IndexMap::from([
+        ("core".into(), "1.0.0".into()),
+        ("sdk".into(), "1.2.0".into()),
+        ("app".into(), "0.5.0".into()),
+    ]);
+    let direct = IndexMap::from([("core".into(), BumpLevel::Minor)]);
+    let fixed_plan = resolve_bumps(&fixed_cfg, &direct, Some(BumpTiming::Release), &base).unwrap();
+    assert_eq!(fixed_plan.levels["core"], BumpLevel::Minor);
+    assert_eq!(fixed_plan.levels["sdk"], BumpLevel::Minor);
+    assert_eq!(fixed_plan.next_versions["core"], "1.3.0");
+    assert_eq!(fixed_plan.next_versions["sdk"], "1.3.0");
+    assert_eq!(fixed_plan.levels["app"], BumpLevel::Patch);
+    assert_eq!(fixed_plan.next_versions["app"], "0.5.1");
+
+    let linked_cfg = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["a"] = module.npmPackage("packages/a")
+  ["b"] = module.npmPackage("packages/b")
+  ["c"] = module.npmPackage("packages/c")
+}
+
+groups {
+  ["suite"] {
+    mode = "linked"
+    packages { "a"; "b"; "c" }
+    tag = "suite/v{version}"
+  }
+}
+"#,
+    )
+    .unwrap();
+    let linked_base = IndexMap::from([
+        ("a".into(), "1.0.0".into()),
+        ("b".into(), "2.0.0".into()),
+        ("c".into(), "1.0.0".into()),
+    ]);
+    let linked_direct = IndexMap::from([
+        ("a".into(), BumpLevel::Patch),
+        ("b".into(), BumpLevel::Minor),
+    ]);
+    let linked_plan = resolve_bumps(
+        &linked_cfg,
+        &linked_direct,
+        Some(BumpTiming::Release),
+        &linked_base,
+    )
+    .unwrap();
+    assert_eq!(linked_plan.levels["a"], BumpLevel::Minor);
+    assert_eq!(linked_plan.levels["b"], BumpLevel::Minor);
+    assert_eq!(linked_plan.next_versions["a"], "1.1.0");
+    assert_eq!(linked_plan.next_versions["b"], "2.1.0");
+    assert!(!linked_plan.next_versions.contains_key("c"));
+
+    let unknown_member = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+}
+
+groups {
+  ["npm"] {
+    packages { "core"; "ghost" }
+  }
+}
+"#,
+    )
+    .unwrap_err();
+    assert!(
+        unknown_member.contains("unknown package ghost"),
+        "{unknown_member}"
+    );
+
+    let unversioned_member = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["tooling"] = module.toolingPackage(new Listing { "scripts/**" })
+}
+
+groups {
+  ["npm"] {
+    packages { "core"; "tooling" }
+  }
+}
+"#,
+    )
+    .unwrap_err();
+    assert!(
+        unversioned_member.contains("unversioned package tooling"),
+        "{unversioned_member}"
+    );
+
+    let overlap = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+}
+
+groups {
+  ["g1"] { packages { "core" } }
+  ["g2"] { packages { "core" } }
+}
+"#,
+    )
+    .unwrap_err();
+    assert!(overlap.contains("more than one version group"), "{overlap}");
+}
+
 proptest! {
     #[test]
     fn cascade_direct_bump_level_always_bounds_cascade_level(

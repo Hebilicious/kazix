@@ -18,6 +18,8 @@ typealias ReleaseMode = "authored" | "deterministic"
 
 typealias CascadeBump = "patch" | "minor" | "none"
 
+typealias VersionGroupMode = "fixed" | "linked"
+
 typealias VersionFile = JsonVersionFile | TomlVersionFile | CargoLockVersionFile | PatternVersionFile
 
 typealias LanguageTag = String(matches(Regex(#"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$"#)))
@@ -33,6 +35,8 @@ notes: String(isNotEmpty) = ".kazix/notes"
 releases: String(isNotEmpty) = ".kazix/releases"
 
 packages: Mapping<String, Package> = new {}
+
+groups: Mapping<String, VersionGroup> = new {}
 
 derived: Listing<String> = new {}
 
@@ -93,6 +97,13 @@ class Package {
   prerelease: PrereleaseChannel?
   releaseAs: SemVer?
   cascadeBump: CascadeBump?
+}
+
+class VersionGroup {
+  mode: VersionGroupMode = "fixed"
+  packages: Listing<String>(!isEmpty)
+  tag: String?
+  replacePackageTags: Boolean = false
 }
 
 class ReleaseLanguage {

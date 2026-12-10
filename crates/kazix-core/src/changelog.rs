@@ -5,8 +5,9 @@ use std::collections::BTreeSet;
 use indexmap::IndexMap;
 use serde::Serialize;
 
+use crate::blocks::compare_versions;
 use crate::cascade::{DependencyUpdate, ResolveOptions, resolve_bumps_with};
-use crate::config::{BumpLevel, BumpTiming, Config, ReleaseMode};
+use crate::config::{BumpLevel, BumpTiming, Config, ReleaseMode, VersionGroupMode};
 use crate::file_commit::FileChange;
 use crate::notes::{Note, NoteKind, note_path_of};
 use crate::release::{Release, release_path_for};
@@ -53,6 +54,8 @@ pub struct PlannedPackageRelease {
     pub next_version: String,
     pub bump: BumpLevel,
     pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub mode: ReleaseMode,
     pub release_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,9 +66,24 @@ pub struct PlannedPackageRelease {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PlannedGroupRelease {
+    pub group: String,
+    pub mode: VersionGroupMode,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub packages: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReleasePlan {
     pub has_release: bool,
     pub packages: Vec<PlannedPackageRelease>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<PlannedGroupRelease>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub internal_notes: Vec<String>,
     pub consumed_notes: Vec<String>,
 }
@@ -167,6 +185,8 @@ where
         return Ok(ReleasePlan {
             has_release: false,
             packages: Vec::new(),
+            groups: Vec::new(),
+            tags: Vec::new(),
             internal_notes: internal_names,
             consumed_notes: Vec::new(),
         });
@@ -208,6 +228,8 @@ where
         return Ok(ReleasePlan {
             has_release: false,
             packages: Vec::new(),
+            groups: Vec::new(),
+            tags: Vec::new(),
             internal_notes: internal_names,
             consumed_notes: Vec::new(),
         });
@@ -261,18 +283,68 @@ where
             })
             .unwrap_or_default();
 
+        let group = config.group_of(pkg_name).map(|(g, _)| g.to_owned());
+
         packages.push(PlannedPackageRelease {
             package: pkg_name.clone(),
             current_version: current_ver,
             next_version: next_ver.clone(),
             bump,
             tag,
+            group,
             mode,
             release_path,
             changelog_path,
             notes: pkg_notes,
             updated_dependencies,
         });
+    }
+
+    let mut groups = Vec::new();
+    for (group_name, group_cfg) in &config.groups {
+        let released_members: Vec<String> = group_cfg
+            .packages
+            .iter()
+            .filter(|member| cascade.next_versions.contains_key(*member))
+            .cloned()
+            .collect();
+        if released_members.is_empty() {
+            continue;
+        }
+        let mut group_version = cascade.next_versions[&released_members[0]].clone();
+        for member in released_members.iter().skip(1) {
+            let member_ver = &cascade.next_versions[member];
+            if compare_versions(member_ver, &group_version).is_gt() {
+                group_version = member_ver.clone();
+            }
+        }
+        let group_tag = config.group_tag_for(group_name, &group_version);
+        groups.push(PlannedGroupRelease {
+            group: group_name.clone(),
+            mode: group_cfg.mode,
+            version: group_version,
+            tag: group_tag,
+            packages: released_members,
+        });
+    }
+
+    let mut tags = Vec::new();
+    for pkg_plan in &packages {
+        let suppressed_by_group = pkg_plan
+            .group
+            .as_deref()
+            .and_then(|g| config.groups.get(g))
+            .is_some_and(|grp| grp.replace_package_tags && grp.tag.is_some());
+        if !suppressed_by_group && !tags.contains(&pkg_plan.tag) {
+            tags.push(pkg_plan.tag.clone());
+        }
+    }
+    for grp_plan in &groups {
+        if let Some(tag) = &grp_plan.tag
+            && !tags.contains(tag)
+        {
+            tags.push(tag.clone());
+        }
     }
 
     let consumed_notes: Vec<String> = pending_notes
@@ -292,6 +364,8 @@ where
     Ok(ReleasePlan {
         has_release: true,
         packages,
+        groups,
+        tags,
         internal_notes: internal_names,
         consumed_notes,
     })
