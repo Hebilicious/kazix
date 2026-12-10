@@ -8,11 +8,12 @@ repository.workspace = true
 
 [features]
 default = ["native"]
-native = ["dep:tempfile"]
+native = []
 
 [dependencies]
 hex = { workspace = true }
 indexmap = { workspace = true }
+pklr = { workspace = true }
 pulldown-cmark = { workspace = true }
 regex = { workspace = true }
 saphyr = { workspace = true }
@@ -20,7 +21,6 @@ semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-tempfile = { workspace = true, optional = true }
 thiserror = { workspace = true }
 time = { workspace = true }
 toml_edit = { workspace = true }

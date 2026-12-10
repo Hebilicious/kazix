@@ -8,13 +8,15 @@ use indexmap::IndexMap;
 
 use crate::check::{BranchCheckOutcome, BranchView, ChangeStatus, ChangedFile, check_branch};
 use crate::config::{
-    CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH, Config, directory_of, parse_config,
+    CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH, Config, directory_of,
+    retired_json_config_error, retired_snapshot_config_error,
 };
-use crate::config_loader::{eval_pkl_with_snapshot, find_config_in, load_config_from_dir};
+use crate::config_loader::{find_config_in, load_config_from_dir};
 use crate::file_commit::FileChange;
 use crate::notes::{
     Note, note_name_of, note_path_of, parse_draft_note, parse_note, rewrite_note_changes,
 };
+use crate::pkl::eval_pkl_source_with_reader;
 use crate::release::{
     RELEASE_FILE_NAME, TranslatedRelease, parse_release, release_dir_of, release_path_for,
     translation_problems,
@@ -53,7 +55,7 @@ fn find_root(from: &Path) -> Result<PathBuf, String> {
         }
         let Some(parent) = current.parent() else {
             return Err(format!(
-                "no {CONFIG_JSON_PATH} or {CONFIG_PKL_PATH} in {} or any directory above it",
+                "no {CONFIG_PKL_PATH} in {} or any directory above it",
                 from.display()
             ));
         };
@@ -154,26 +156,30 @@ impl Repository {
     }
 
     pub fn config_at_revision(&self, revision: &str) -> Result<Config, String> {
-        let json_opt = self.file_at(revision, CONFIG_JSON_PATH);
-        let pkl_opt = self.file_at(revision, CONFIG_PKL_PATH);
-        match (json_opt, pkl_opt) {
-            (Some(_), Some(_)) => Err(format!(
-                "{revision}: found both {CONFIG_JSON_PATH} and {CONFIG_PKL_PATH}"
-            )),
-            (Some(json), None) => parse_config(&json),
-            (None, Some(pkl)) => {
-                let tmp = tempfile::tempdir()
-                    .map_err(|err| format!("failed to create tempdir for pkl eval: {err}"))?;
-                let tmp_file = tmp.path().join(CONFIG_PKL_PATH);
-                std::fs::write(&tmp_file, pkl)
-                    .map_err(|err| format!("failed to write temporary {CONFIG_PKL_PATH}: {err}"))?;
-                let snapshot = self.file_at(revision, CONFIG_SNAPSHOT_PATH);
-                eval_pkl_with_snapshot(&tmp_file, snapshot.as_deref())
-            }
-            (None, None) => Err(format!(
-                "{revision}: no {CONFIG_JSON_PATH} or {CONFIG_PKL_PATH}"
-            )),
+        if self.file_at(revision, CONFIG_JSON_PATH).is_some() {
+            return Err(retired_json_config_error(revision));
         }
+        if self.file_at(revision, CONFIG_SNAPSHOT_PATH).is_some() {
+            return Err(retired_snapshot_config_error(revision));
+        }
+        let Some(pkl) = self.file_at(revision, CONFIG_PKL_PATH) else {
+            return Err(format!("{revision}: no {CONFIG_PKL_PATH}"));
+        };
+        let root = self.root.clone();
+        let rev = revision.to_owned();
+        eval_pkl_source_with_reader(CONFIG_PKL_PATH, &pkl, move |rel_path| {
+            let spec = format!("{rev}:{rel_path}");
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["show", &spec])
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            String::from_utf8(output.stdout).ok()
+        })
     }
 
     pub fn fork_point(&self, base: &str, head: &str) -> Result<String, String> {

@@ -7,10 +7,14 @@ use kazix_core::cascade::{CascadePlan, resolve_bumps};
 use kazix_core::changelog::{compute_deterministic_release, is_unversioned_only_note};
 use kazix_core::check::{ChangeStatus, ChangedFile, level_for, touched_packages};
 use kazix_core::config::{
-    AppConfig, BumpLevel, BumpTiming, Config, directory_of, matches_glob, parse_config,
+    AppConfig, BumpLevel, BumpTiming, CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH,
+    Config, directory_of, matches_glob, retired_json_config_error, retired_snapshot_config_error,
 };
 use kazix_core::file_commit::FileChange;
 use kazix_core::notes::{Note, is_valid_note_slug, note_name_of, parse_note};
+use kazix_core::pkl::{
+    PklPrefetchError, eval_pkl_source_with_files, prefetch_relative_pkl_imports,
+};
 use kazix_core::versions::package_version_owned;
 use serde::{Deserialize, Serialize};
 
@@ -121,7 +125,6 @@ pub struct TokenExchangeResponse {
 
 enum RepoConfigState {
     Absent,
-    PklWithoutJson,
     Parsed(Box<Config>),
 }
 
@@ -162,30 +165,42 @@ async fn load_repo_config(
     repo: &str,
     git_ref: &str,
 ) -> Result<RepoConfigState, AppError> {
-    if let Some(json_text) = github
-        .get_file(token, owner, repo, git_ref, "kazix.json")
-        .await?
-    {
-        let cfg = parse_config(&json_text)
-            .map_err(|e| AppError::BadRequest(format!("invalid kazix.json: {e}")))?;
-        return Ok(RepoConfigState::Parsed(Box::new(cfg)));
-    }
+    let location = format!("{owner}/{repo}@{git_ref}");
     if github
-        .get_file(token, owner, repo, git_ref, "kazix.pkl")
+        .get_file(token, owner, repo, git_ref, CONFIG_JSON_PATH)
         .await?
         .is_some()
     {
-        if let Some(fallback_json) = github
-            .get_file(token, owner, repo, git_ref, ".kazix/config.json")
-            .await?
-        {
-            let cfg = parse_config(&fallback_json)
-                .map_err(|e| AppError::BadRequest(format!("invalid .kazix/config.json: {e}")))?;
-            return Ok(RepoConfigState::Parsed(Box::new(cfg)));
-        }
-        return Ok(RepoConfigState::PklWithoutJson);
+        return Err(AppError::BadRequest(retired_json_config_error(&location)));
     }
-    Ok(RepoConfigState::Absent)
+    if github
+        .get_file(token, owner, repo, git_ref, CONFIG_SNAPSHOT_PATH)
+        .await?
+        .is_some()
+    {
+        return Err(AppError::BadRequest(retired_snapshot_config_error(
+            &location,
+        )));
+    }
+    let Some(pkl_text) = github
+        .get_file(token, owner, repo, git_ref, CONFIG_PKL_PATH)
+        .await?
+    else {
+        return Ok(RepoConfigState::Absent);
+    };
+    let files = prefetch_relative_pkl_imports(&pkl_text, |rel| async move {
+        github.get_file(token, owner, repo, git_ref, &rel).await
+    })
+    .await
+    .map_err(|err| match err {
+        PklPrefetchError::Fetch(e) => e,
+        PklPrefetchError::LimitExceeded(limit) => AppError::BadRequest(format!(
+            "{CONFIG_PKL_PATH}: exceeds maximum of {limit} relative Pkl imports"
+        )),
+    })?;
+    let cfg = eval_pkl_source_with_files(&pkl_text, files)
+        .map_err(|e| AppError::BadRequest(format!("invalid {CONFIG_PKL_PATH}: {e}")))?;
+    Ok(RepoConfigState::Parsed(Box::new(cfg)))
 }
 
 pub async fn handle_webhook(
@@ -252,12 +267,6 @@ async fn handle_push_payload(
     let cfg = match load_repo_config(rt.github, &read_token, owner, repo, &payload.after).await? {
         RepoConfigState::Absent => {
             return Ok(skipped_webhook("ignored", "repository has no kazix config"));
-        }
-        RepoConfigState::PklWithoutJson => {
-            return Ok(skipped_webhook(
-                "skipped",
-                "kazix.pkl without kazix.json requires Action/CLI release-pr evaluation",
-            ));
         }
         RepoConfigState::Parsed(c) => c,
     };
@@ -529,12 +538,6 @@ async fn handle_pull_request_payload(
     let cfg = match load_repo_config(rt.github, &read_token, owner, repo, &pr.base.sha).await? {
         RepoConfigState::Absent => {
             return Ok(skipped_webhook("ignored", "repository has no kazix config"));
-        }
-        RepoConfigState::PklWithoutJson => {
-            return Ok(skipped_webhook(
-                "skipped",
-                "kazix.pkl without .kazix/config.json requires Action/CLI evaluation",
-            ));
         }
         RepoConfigState::Parsed(c) => c,
     };
@@ -1188,29 +1191,16 @@ pub async fn handle_oidc_token_exchange(
         .github
         .get_repo_metadata(&read_token, owner, repo)
         .await?;
-    let app_policy = match load_repo_config(
-        rt.github,
-        &read_token,
-        owner,
-        repo,
-        &meta.default_branch,
-    )
-    .await?
-    {
-        RepoConfigState::Absent => {
-            return Err(AppError::Forbidden(format!(
-                "{} has no kazix.json or kazix.pkl on {}",
-                claims.repository, meta.default_branch
-            )));
-        }
-        RepoConfigState::PklWithoutJson => {
-            return Err(AppError::Forbidden(format!(
-                "{} uses kazix.pkl without .kazix/config.json; commit canonical .kazix/config.json policy for OIDC token exchange",
-                claims.repository
-            )));
-        }
-        RepoConfigState::Parsed(cfg) => cfg.app,
-    };
+    let app_policy =
+        match load_repo_config(rt.github, &read_token, owner, repo, &meta.default_branch).await? {
+            RepoConfigState::Absent => {
+                return Err(AppError::Forbidden(format!(
+                    "{} has no {CONFIG_PKL_PATH} on {}",
+                    claims.repository, meta.default_branch
+                )));
+            }
+            RepoConfigState::Parsed(cfg) => cfg.app,
+        };
 
     if !app_policy.enabled || !app_policy.oidc_token {
         return Err(AppError::Forbidden(format!(

@@ -213,8 +213,20 @@ fn semver_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^\d+\.\d+\.\d+$").unwrap())
 }
 
+pub fn retired_json_config_error(location: &str) -> String {
+    format!(
+        "{location}: {CONFIG_JSON_PATH} is no longer supported; migrate to {CONFIG_PKL_PATH} (Kazix evaluates {CONFIG_PKL_PATH} natively without an external pkl binary) and remove {CONFIG_JSON_PATH}"
+    )
+}
+
+pub fn retired_snapshot_config_error(location: &str) -> String {
+    format!(
+        "{location}: {CONFIG_SNAPSHOT_PATH} snapshots are no longer supported; Kazix evaluates {CONFIG_PKL_PATH} natively without snapshots — delete {CONFIG_SNAPSHOT_PATH}"
+    )
+}
+
 pub fn parse_config(text: &str) -> Result<Config, String> {
-    parse_config_named(CONFIG_JSON_PATH, text)
+    parse_config_named(CONFIG_PKL_PATH, text)
 }
 
 pub fn parse_config_named(source_name: &str, text: &str) -> Result<Config, String> {
@@ -281,8 +293,15 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
                     "{source_name}: packages.{name}.version.files must not be empty"
                 ));
             }
+            let mut seen_files = HashSet::new();
             for file in &version.files {
                 validate_version_file(source_name, name, file)?;
+                if !seen_files.insert(version_file_identity(file)) {
+                    return Err(format!(
+                        "{source_name}: packages.{name}.version.files contains duplicate version file entry for {:?}; omit the preset's default file when amending version.files, use version.extraFiles, or replace with version.files = new {{ ... }}",
+                        file.path()
+                    ));
+                }
             }
         }
     }
@@ -346,6 +365,51 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
     }
 
     Ok(())
+}
+
+fn normalize_version_file_path(path: &str) -> String {
+    let normalized_sep = path.trim().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in normalized_sep.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if matches!(parts.last(), None | Some(&"..")) {
+                    parts.push("..");
+                } else {
+                    parts.pop();
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+fn version_file_identity(file: &VersionFile) -> (&'static str, String, &str, &str) {
+    match file {
+        VersionFile::Json { path, key } => {
+            ("json", normalize_version_file_path(path), key.as_str(), "")
+        }
+        VersionFile::Toml { path, table, key } => (
+            "toml",
+            normalize_version_file_path(path),
+            table.as_str(),
+            key.as_str(),
+        ),
+        VersionFile::CargoLock { path, package } => (
+            "cargo-lock",
+            normalize_version_file_path(path),
+            package.as_str(),
+            "",
+        ),
+        VersionFile::Pattern { path, pattern } => (
+            "pattern",
+            normalize_version_file_path(path),
+            pattern.as_str(),
+            "",
+        ),
+    }
 }
 
 fn validate_version_file(
@@ -494,7 +558,7 @@ impl Config {
     }
 
     pub fn is_kazix_file(&self, path: &str) -> bool {
-        if path == CONFIG_JSON_PATH || path == CONFIG_PKL_PATH || path == CONFIG_SNAPSHOT_PATH {
+        if path == CONFIG_PKL_PATH {
             return true;
         }
         if path.starts_with(&directory_of(&self.notes)) {
