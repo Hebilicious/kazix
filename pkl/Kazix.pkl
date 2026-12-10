@@ -74,6 +74,7 @@ class VersionConfig {
 }
 
 class Package {
+  displayName: String(isNotEmpty)?
   paths: Listing<String>(!isEmpty)
   version: VersionConfig?
   dependsOn: Listing<String> = new {}
@@ -87,6 +88,11 @@ class ReleaseLanguage {
   since: SemVer
 }
 
+class ReleaseTemplates {
+  changelog: String(isNotEmpty)?
+  prBody: String(isNotEmpty)?
+}
+
 class ReleaseConfig {
   `package`: String?
   tag: String?
@@ -95,6 +101,7 @@ class ReleaseConfig {
   areas: Listing<String>?
   languages: Listing<ReleaseLanguage> = new {}
   postVersionCommand: String?
+  templates: ReleaseTemplates?
 }
 
 class BranchCheckConfig {

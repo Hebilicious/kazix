@@ -12,6 +12,7 @@ pub mod notes;
 pub mod pkl;
 pub mod refusals;
 pub mod release;
+pub mod template;
 pub mod versions;
 
 #[cfg(feature = "native")]

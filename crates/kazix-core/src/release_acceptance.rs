@@ -8,8 +8,9 @@ use serde::Serialize;
 use crate::app_module_files::{AppModuleReading, app_module_changes, read_app_modules};
 use crate::cascade::DependencyUpdate;
 use crate::changelog::{
-    compute_deterministic_release, internal_notes_carrier, is_unversioned_only_note, plan_release,
-    render_authored_changelog_section, render_deterministic_section, upsert_changelog,
+    DeterministicSectionInput, compute_deterministic_release_with_metadata, internal_notes_carrier,
+    is_unversioned_only_note, plan_release, render_authored_changelog_section,
+    render_deterministic_section_with_options, resolve_display_names, upsert_changelog,
 };
 use crate::config::{BumpTiming, ReleaseMode, directory_of};
 use crate::file_commit::{FileChange, commit_files};
@@ -91,11 +92,13 @@ pub fn accept_release(
                 &owned_today
             }
         };
-        let computed = match compute_deterministic_release(
+        let metadata = repo.changelog_metadata(&config, &readings.items);
+        let computed = match compute_deterministic_release_with_metadata(
             &config,
             |p| repo.file_in_tree(p),
             &readings.items,
             release_date,
+            &metadata,
         ) {
             Ok(c) => c,
             Err(errs) => return Refusable::Refused(errs),
@@ -215,6 +218,14 @@ pub fn accept_release(
         AppModuleReading::Read(files) => Some(files),
     };
 
+    let metadata = repo.changelog_metadata(&config, &readings.items);
+    let display_names = resolve_display_names(&config, &mut |p| repo.file_in_tree(p));
+    let changelog_template = config
+        .release
+        .templates
+        .as_ref()
+        .and_then(|t| t.changelog.as_deref());
+
     let mut changes: Vec<FileChange> = Vec::new();
     let mut versions = IndexMap::new();
     for pkg_plan in &plan.packages {
@@ -234,6 +245,10 @@ pub fn accept_release(
         versions.insert(pkg_plan.package.clone(), pkg_plan.next_version.clone());
 
         if let Some(cl_path) = &pkg_plan.changelog_path {
+            let display_name = display_names
+                .get(&pkg_plan.package)
+                .map(String::as_str)
+                .unwrap_or(&pkg_plan.package);
             let is_carrier = carrier == Some(pkg_plan.package.as_str());
             let internals = if is_carrier { &internal_notes[..] } else { &[] };
             let section = if let Some((parsed, _)) = parsed_releases.get(&pkg_plan.package) {
@@ -254,13 +269,23 @@ pub fn accept_release(
                         })
                     })
                     .collect();
-                render_deterministic_section(
-                    &pkg_plan.next_version,
-                    release_date,
-                    &pkg_notes,
-                    internals,
-                    &dep_updates,
-                )
+                match render_deterministic_section_with_options(&DeterministicSectionInput {
+                    package: &pkg_plan.package,
+                    display_name,
+                    version: &pkg_plan.next_version,
+                    previous_version: Some(&pkg_plan.current_version),
+                    date: release_date,
+                    tag: Some(&pkg_plan.tag),
+                    notes: &pkg_notes,
+                    internal_notes: internals,
+                    updated_dependencies: &dep_updates,
+                    display_names: &display_names,
+                    metadata: &metadata,
+                    template: changelog_template,
+                }) {
+                    Ok(rendered) => rendered,
+                    Err(err) => return Refusable::Refused(vec![err]),
+                }
             };
             let staged_idx = changes.iter().position(|c| c.path() == cl_path);
             let existing = match staged_idx.and_then(|i| match &changes[i] {
@@ -272,7 +297,7 @@ pub fn accept_release(
             };
             let updated_cl = upsert_changelog(
                 existing.as_deref(),
-                &pkg_plan.package,
+                display_name,
                 &pkg_plan.next_version,
                 &section,
             );
