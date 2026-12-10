@@ -1,13 +1,17 @@
 use std::collections::HashMap;
 
+use indexmap::IndexMap;
 use kazix_core::blocks::compare_versions;
-use kazix_core::changelog::{ReleasePlanOptions, plan_release_with};
+use kazix_core::changelog::{ReleasePlanOptions, compute_deterministic_release, plan_release_with};
 use kazix_core::config::{BumpLevel, PreMajorConfig, VersionFile, parse_config};
+use kazix_core::file_commit::FileChange;
 use kazix_core::notes::{Note, NoteKind};
 use kazix_core::pkl::eval_pkl_source;
 use kazix_core::versions::{
     BumpOptions, VersionTarget, bumped_version, bumped_version_with, check_versions,
-    format_snapshot_version, graduate_version, parse_semver, read_version, write_version,
+    format_snapshot_version, graduate_version, parse_semver, read_version,
+    rewrite_cargo_toml_dependencies, rewrite_jsr_json_dependencies,
+    rewrite_package_json_dependencies, write_version,
 };
 use proptest::prelude::*;
 
@@ -379,6 +383,164 @@ release {
     )
     .unwrap();
     assert_eq!(cli_override.packages[0].next_version, "2.0.0-rc.0");
+}
+
+#[test]
+fn versions_rewrites_internal_dependencies_preserving_format_and_workspace_protocols() {
+    let updates = IndexMap::from([
+        ("@scope/core".to_owned(), "1.2.0".to_owned()),
+        ("@scope/utils".to_owned(), "2.0.0".to_owned()),
+        ("@scope/peer".to_owned(), "3.1.0".to_owned()),
+        ("@scope/opt".to_owned(), "0.5.1".to_owned()),
+    ]);
+
+    let pkg_before = r#"{
+  "name": "@scope/cli",
+  "version": "1.0.0",
+  "dependencies": {
+    "@scope/core": "^1.1.0",
+    "@scope/utils": "workspace:*",
+    "@scope/ws-caret": "workspace:^",
+    "@scope/ws-tilde": "workspace:~",
+    "external": "^4.0.0"
+  },
+  "peerDependencies": {
+    "@scope/peer": ">=3.0.0"
+  },
+  "optionalDependencies": {
+    "@scope/opt": "~0.5.0"
+  }
+}
+"#;
+    let pkg_after = rewrite_package_json_dependencies(pkg_before, &updates)
+        .unwrap()
+        .unwrap();
+    let pkg_expected = r#"{
+  "name": "@scope/cli",
+  "version": "1.0.0",
+  "dependencies": {
+    "@scope/core": "^1.2.0",
+    "@scope/utils": "workspace:*",
+    "@scope/ws-caret": "workspace:^",
+    "@scope/ws-tilde": "workspace:~",
+    "external": "^4.0.0"
+  },
+  "peerDependencies": {
+    "@scope/peer": ">=3.1.0"
+  },
+  "optionalDependencies": {
+    "@scope/opt": "~0.5.1"
+  }
+}
+"#;
+    assert_eq!(pkg_after, pkg_expected);
+
+    let cargo_updates = IndexMap::from([
+        ("kazix-core".to_owned(), "0.2.0".to_owned()),
+        ("kazix-util".to_owned(), "1.4.0".to_owned()),
+    ]);
+    let cargo_before = r#"# workspace header
+[workspace.dependencies]
+kazix-core = { path = "crates/kazix-core", version = "0.1.0" } # keep comment
+serde = "1.0.0"
+
+[dependencies]
+kazix-core = "^0.1.0"
+util = { package = "kazix-util", version = "~1.3.0" }
+ws-dep = { workspace = true }
+"#;
+    let cargo_after = rewrite_cargo_toml_dependencies(cargo_before, &cargo_updates)
+        .unwrap()
+        .unwrap();
+    let cargo_expected = r#"# workspace header
+[workspace.dependencies]
+kazix-core = { path = "crates/kazix-core", version = "0.2.0" } # keep comment
+serde = "1.0.0"
+
+[dependencies]
+kazix-core = "^0.2.0"
+util = { package = "kazix-util", version = "~1.4.0" }
+ws-dep = { workspace = true }
+"#;
+    assert_eq!(cargo_after, cargo_expected);
+
+    let jsr_before = r#"{
+  "name": "@scope/cli",
+  "version": "1.0.0",
+  "imports": {
+    "@scope/core": "jsr:@scope/core@^1.1.0",
+    "lodash": "npm:lodash@^4.17.21"
+  }
+}
+"#;
+    let jsr_after = rewrite_jsr_json_dependencies(jsr_before, &updates)
+        .unwrap()
+        .unwrap();
+    let jsr_expected = r#"{
+  "name": "@scope/cli",
+  "version": "1.0.0",
+  "imports": {
+    "@scope/core": "jsr:@scope/core@^1.2.0",
+    "lodash": "npm:lodash@^4.17.21"
+  }
+}
+"#;
+    assert_eq!(jsr_after, jsr_expected);
+
+    let cfg = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = (module.npmPackage("packages/cli")) {
+    dependsOn { "core" }
+  }
+}
+
+release {
+  mode = "deterministic"
+}
+"#,
+    )
+    .unwrap();
+    let note = Note {
+        name: "bump-core".into(),
+        summary: "Add parser.".into(),
+        details: None,
+        kind: NoteKind::Feature,
+        changes: [("core".to_owned(), BumpLevel::Minor)]
+            .into_iter()
+            .collect(),
+        drops: vec![],
+        release_as: Default::default(),
+    };
+    let computed = compute_deterministic_release(
+        &cfg,
+        |p| match p {
+            "packages/core/package.json" => {
+                Some("{\n  \"name\": \"@scope/core\",\n  \"version\": \"1.0.0\"\n}\n".to_owned())
+            }
+            "packages/cli/package.json" => Some(
+                "{\n  \"name\": \"@scope/cli\",\n  \"version\": \"2.0.0\",\n  \"dependencies\": {\n    \"@scope/core\": \"^1.0.0\"\n  }\n}\n"
+                    .to_owned(),
+            ),
+            _ => None,
+        },
+        &[note],
+        "2026-12-10",
+    )
+    .unwrap();
+    let cli_write = computed
+        .changes
+        .iter()
+        .find(|c| c.path() == "packages/cli/package.json")
+        .unwrap();
+    let FileChange::Write { text, .. } = cli_write else {
+        panic!("expected write for cli package.json");
+    };
+    assert!(text.contains("\"version\": \"2.0.1\""), "{text}");
+    assert!(text.contains("\"@scope/core\": \"^1.1.0\""), "{text}");
 }
 
 proptest! {

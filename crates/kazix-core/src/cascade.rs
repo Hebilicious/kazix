@@ -147,11 +147,14 @@ pub fn resolve_bumps_with(
         if level.is_none() && options.version_overrides.contains_key(&name) {
             level = Some(BumpLevel::Patch);
         }
+        let cascade_level = config.effective_cascade_bump(&name).as_bump_level();
         let mut dep_updates = Vec::new();
 
         for dep in &pkg.depends_on {
             if let Some(dep_next_ver) = plan.next_versions.get(dep) {
-                level = Some(stronger_level(level, BumpLevel::Patch));
+                if let Some(bump) = cascade_level {
+                    level = Some(stronger_level(level, bump));
+                }
                 dep_updates.push(DependencyUpdate {
                     package: dep.clone(),
                     version: dep_next_ver.clone(),

@@ -16,6 +16,8 @@ typealias BumpTiming = "branch" | "release"
 
 typealias ReleaseMode = "authored" | "deterministic"
 
+typealias CascadeBump = "patch" | "minor" | "none"
+
 typealias VersionFile = JsonVersionFile | TomlVersionFile | CargoLockVersionFile | PatternVersionFile
 
 typealias LanguageTag = String(matches(Regex(#"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$"#)))
@@ -90,6 +92,7 @@ class Package {
   preMajor: PreMajorConfig?
   prerelease: PrereleaseChannel?
   releaseAs: SemVer?
+  cascadeBump: CascadeBump?
 }
 
 class ReleaseLanguage {
@@ -108,6 +111,7 @@ class ReleaseConfig {
   preMajor: PreMajorConfig = new {}
   prerelease: PrereleaseChannel?
   releaseAs: SemVer?
+  cascadeBump: CascadeBump = "patch"
 }
 
 class BranchCheckConfig {

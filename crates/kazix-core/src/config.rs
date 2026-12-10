@@ -43,6 +43,29 @@ pub enum ReleaseMode {
     Deterministic,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CascadeBump {
+    #[default]
+    Patch,
+    Minor,
+    None,
+}
+
+impl CascadeBump {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Patch)
+    }
+
+    pub fn as_bump_level(self) -> Option<BumpLevel> {
+        match self {
+            Self::Patch => Some(BumpLevel::Patch),
+            Self::Minor => Some(BumpLevel::Minor),
+            Self::None => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "format", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum VersionFile {
@@ -118,6 +141,8 @@ pub struct PackageConfig {
     pub prerelease: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_as: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cascade_bump: Option<CascadeBump>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +175,8 @@ pub struct ReleaseConfig {
     pub prerelease: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_as: Option<String>,
+    #[serde(default, skip_serializing_if = "CascadeBump::is_default")]
+    pub cascade_bump: CascadeBump,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -601,6 +628,13 @@ impl Config {
                     None
                 }
             })
+    }
+
+    pub fn effective_cascade_bump(&self, package: &str) -> CascadeBump {
+        self.packages
+            .get(package)
+            .and_then(|p| p.cascade_bump)
+            .unwrap_or(self.release.cascade_bump)
     }
 
     pub fn release_tag_for(&self, package: &str, version: &str) -> String {
