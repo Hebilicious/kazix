@@ -247,6 +247,26 @@ impl Default for AppConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionGroupMode {
+    #[default]
+    Fixed,
+    Linked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VersionGroupConfig {
+    #[serde(default)]
+    pub mode: VersionGroupMode,
+    pub packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub replace_package_tags: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
@@ -257,6 +277,8 @@ pub struct Config {
     #[serde(default = "default_releases")]
     pub releases: String,
     pub packages: IndexMap<String, PackageConfig>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub groups: IndexMap<String, VersionGroupConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived: Vec<String>,
     #[serde(default)]
@@ -408,6 +430,8 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
         }
     }
 
+    validate_groups(source_name, config)?;
+
     if let Some(release_pkg_name) = &config.release.package {
         let Some(release_pkg) = config.packages.get(release_pkg_name) else {
             return Err(format!(
@@ -494,6 +518,60 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
         }
     }
 
+    Ok(())
+}
+
+pub fn validate_groups(source_name: &str, config: &Config) -> Result<(), String> {
+    let mut assigned: HashSet<&str> = HashSet::new();
+    for (group_name, group) in &config.groups {
+        if group_name.trim().is_empty() {
+            return Err(format!("{source_name}: group name must not be empty"));
+        }
+        if group.packages.is_empty() {
+            return Err(format!(
+                "{source_name}: groups.{group_name}.packages must name at least one package"
+            ));
+        }
+        let mut seen_in_group: HashSet<&str> = HashSet::new();
+        for member in &group.packages {
+            if member.trim().is_empty() {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.packages must not contain empty names"
+                ));
+            }
+            let Some(pkg) = config.packages.get(member) else {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.packages references unknown package {member}"
+                ));
+            };
+            if pkg.version.is_none() {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.packages references unversioned package {member}"
+                ));
+            }
+            if !seen_in_group.insert(member.as_str()) {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.packages names {member} twice"
+                ));
+            }
+            if !assigned.insert(member.as_str()) {
+                return Err(format!(
+                    "{source_name}: package {member} belongs to more than one version group"
+                ));
+            }
+        }
+        if let Some(tag) = &group.tag {
+            if !tag.contains("{version}") {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.tag must contain {{version}}"
+                ));
+            }
+        } else if group.replace_package_tags {
+            return Err(format!(
+                "{source_name}: groups.{group_name}.replacePackageTags requires groups.{group_name}.tag"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -692,6 +770,23 @@ impl Config {
             .get(package)
             .and_then(|p| p.cascade_bump)
             .unwrap_or(self.release.cascade_bump)
+    }
+
+    pub fn group_of(&self, package: &str) -> Option<(&str, &VersionGroupConfig)> {
+        self.groups
+            .iter()
+            .find(|(_, grp)| grp.packages.iter().any(|p| p == package))
+            .map(|(name, grp)| (name.as_str(), grp))
+    }
+
+    pub fn group_tag_for(&self, group_name: &str, version: &str) -> Option<String> {
+        let group = self.groups.get(group_name)?;
+        let template = group.tag.as_deref()?;
+        Some(
+            template
+                .replace("{group}", group_name)
+                .replace("{version}", version),
+        )
     }
 
     pub fn release_tag_template(&self, package: &str) -> &str {

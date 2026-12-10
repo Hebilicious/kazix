@@ -18,6 +18,8 @@ typealias ReleaseMode = "authored" | "deterministic"
 
 typealias CascadeBump = "patch" | "minor" | "none"
 
+typealias VersionGroupMode = "fixed" | "linked"
+
 typealias ReleaseSource = "notes" | "commits" | "notes-or-commits"
 
 typealias VersionFile = JsonVersionFile | TomlVersionFile | CargoLockVersionFile | PatternVersionFile
@@ -35,6 +37,8 @@ notes: String(isNotEmpty) = ".kazix/notes"
 releases: String(isNotEmpty) = ".kazix/releases"
 
 packages: Mapping<String, Package> = new {}
+
+groups: Mapping<String, VersionGroup> = new {}
 
 derived: Listing<String> = new {}
 
@@ -96,6 +100,13 @@ class Package {
   prerelease: PrereleaseChannel?
   releaseAs: SemVer?
   cascadeBump: CascadeBump?
+}
+
+class VersionGroup {
+  mode: VersionGroupMode = "fixed"
+  packages: Listing<String>(!isEmpty)
+  tag: String?
+  replacePackageTags: Boolean = false
 }
 
 class ReleaseLanguage {

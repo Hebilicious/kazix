@@ -1137,12 +1137,18 @@ fn render_pr_summary(
             let touched = touched_versioned.iter().any(|p| p == name)
                 || touched_unversioned.iter().any(|p| p == name);
             let coverage = match (versioned, covered.contains(name)) {
-                (false, true) => "noted (internal)",
-                (false, false) => "optional",
-                (true, true) => "covered",
-                (true, false) if cascade.updated_dependencies.contains_key(name) => "cascade",
-                (true, false) if touched => "missing",
-                (true, false) => "untouched",
+                (false, true) => "noted (internal)".to_owned(),
+                (false, false) => "optional".to_owned(),
+                (true, true) => "covered".to_owned(),
+                (true, false) if cascade.updated_dependencies.contains_key(name) => {
+                    "cascade".to_owned()
+                }
+                (true, false) if cascade.next_versions.contains_key(name) => cfg
+                    .group_of(name)
+                    .map(|(g, _)| format!("group ({g})"))
+                    .unwrap_or_else(|| "cascade".to_owned()),
+                (true, false) if touched => "missing".to_owned(),
+                (true, false) => "untouched".to_owned(),
             };
             let bump = match (versioned, covered.contains(name)) {
                 (false, true) => "folds into `### Internal`".to_owned(),

@@ -14,7 +14,7 @@ use kazix_core::app_module_files::{
 use kazix_core::branch_version::write_versions;
 use kazix_core::changelog::{ReleasePlanOptions, plan_release_with};
 use kazix_core::check::BranchCheckOutcome;
-use kazix_core::config::{BumpLevel, Config, ReleaseMode};
+use kazix_core::config::{BumpLevel, Config, ReleaseMode, VersionGroupMode};
 use kazix_core::file_commit::commit_files;
 use kazix_core::note_add::{AddNoteInput, add_note};
 use kazix_core::note_drop::drop_note;
@@ -264,6 +264,22 @@ pub struct ReleasePlanInput {
     pub set_version: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionGroupModeSchema {
+    Fixed,
+    Linked,
+}
+
+impl From<VersionGroupMode> for VersionGroupModeSchema {
+    fn from(value: VersionGroupMode) -> Self {
+        match value {
+            VersionGroupMode::Fixed => Self::Fixed,
+            VersionGroupMode::Linked => Self::Linked,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannedPackageReleaseSchema {
@@ -272,6 +288,8 @@ pub struct PlannedPackageReleaseSchema {
     pub next_version: String,
     pub bump: BumpLevelSchema,
     pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub mode: ReleaseModeSchema,
     pub release_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -282,9 +300,24 @@ pub struct PlannedPackageReleaseSchema {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct PlannedGroupReleaseSchema {
+    pub group: String,
+    pub mode: VersionGroupModeSchema,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub packages: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ReleasePlanOutput {
     pub has_release: bool,
     pub packages: Vec<PlannedPackageReleaseSchema>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<PlannedGroupReleaseSchema>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub internal_notes: Vec<String>,
     pub consumed_notes: Vec<String>,
 }
@@ -605,6 +638,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
                     next_version: p.next_version,
                     bump: p.bump.into(),
                     tag: p.tag,
+                    group: p.group,
                     mode: p.mode.into(),
                     release_path: p.release_path,
                     changelog_path: p.changelog_path,
@@ -612,6 +646,18 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
                     updated_dependencies: p.updated_dependencies,
                 })
                 .collect(),
+            groups: plan
+                .groups
+                .into_iter()
+                .map(|g| PlannedGroupReleaseSchema {
+                    group: g.group,
+                    mode: g.mode.into(),
+                    version: g.version,
+                    tag: g.tag,
+                    packages: g.packages,
+                })
+                .collect(),
+            tags: plan.tags,
             internal_notes: plan.internal_notes,
             consumed_notes: plan.consumed_notes,
         })
