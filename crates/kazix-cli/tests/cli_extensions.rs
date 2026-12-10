@@ -193,6 +193,7 @@ fn cli_help_and_list_expose_all_capabilities() {
     assert!(list.status.success());
     let list_text = String::from_utf8_lossy(&list.stdout);
     for expected in [
+        "repo.init",
         "branch.check",
         "note.add",
         "notes.pending",
@@ -796,4 +797,220 @@ release {
             .is_empty()
     );
     assert!(detach_env.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn cli_init_scaffolds_npm_cargo_jsr_and_authored_repos_passing_versions_and_plan() {
+    let npm_dir = TempDir::new().unwrap();
+    run_git(
+        npm_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        npm_dir.path().join("package.json"),
+        r#"{"name":"@acme/widget","version":"1.2.0"}"#,
+    )
+    .unwrap();
+
+    let npm_init = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["init", "--install-skill"])
+        .current_dir(npm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        npm_init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&npm_init.stdout)
+    );
+    let npm_json: serde_json::Value = serde_json::from_slice(&npm_init.stdout).unwrap();
+    assert_eq!(npm_json["preset"], "npm");
+    assert_eq!(npm_json["package"], "widget");
+    assert_eq!(npm_json["skillInstalled"], true);
+    assert_eq!(
+        npm_json["workflowPath"],
+        ".github/workflows/kazix-release.yml"
+    );
+    assert!(npm_dir.path().join("kazix.pkl").is_file());
+    assert!(
+        npm_dir
+            .path()
+            .join(".github/workflows/kazix-release.yml")
+            .is_file()
+    );
+    assert_eq!(
+        fs::read_to_string(npm_dir.path().join(".agents/skills/kazix/SKILL.md")).unwrap(),
+        include_str!("../../../skills/kazix/SKILL.md")
+    );
+
+    let npm_versions = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["versions", "check"])
+        .current_dir(npm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        npm_versions.status.success(),
+        "{}",
+        String::from_utf8_lossy(&npm_versions.stdout)
+    );
+    let versions_json: serde_json::Value = serde_json::from_slice(&npm_versions.stdout).unwrap();
+    assert_eq!(versions_json["versions"]["widget"], "1.2.0");
+
+    let npm_plan = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["release", "plan"])
+        .current_dir(npm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        npm_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&npm_plan.stdout)
+    );
+    let plan_json: serde_json::Value = serde_json::from_slice(&npm_plan.stdout).unwrap();
+    assert_eq!(plan_json["hasRelease"], false);
+
+    let second = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["init"])
+        .current_dir(npm_dir.path())
+        .output()
+        .unwrap();
+    assert!(!second.status.success());
+    assert!(String::from_utf8_lossy(&second.stdout).contains("--force"));
+
+    let cargo_dir = TempDir::new().unwrap();
+    run_git(
+        cargo_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        cargo_dir.path().join("Cargo.toml"),
+        "[package]\nname = \"demo-cli\"\nversion = \"0.3.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(
+        cargo_dir.path().join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.3.0\"\n",
+    )
+    .unwrap();
+
+    let cargo_init = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["init"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_init.stdout)
+    );
+    let cargo_json: serde_json::Value = serde_json::from_slice(&cargo_init.stdout).unwrap();
+    assert_eq!(cargo_json["preset"], "cargo-workspace");
+
+    let cargo_versions = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["versions", "check"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_versions.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_versions.stdout)
+    );
+    let cargo_plan = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["release", "plan"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_plan.stdout)
+    );
+
+    let web_dir = TempDir::new().unwrap();
+    run_git(
+        web_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        web_dir.path().join("package.json"),
+        r#"{"name":"portal","version":"0.4.0"}"#,
+    )
+    .unwrap();
+
+    let web_init = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["init", "--mode", "authored"])
+        .current_dir(web_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        web_init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&web_init.stdout)
+    );
+    let web_json: serde_json::Value = serde_json::from_slice(&web_init.stdout).unwrap();
+    assert_eq!(web_json["preset"], "web-app");
+    assert_eq!(web_json["mode"], "authored");
+    let workflow =
+        fs::read_to_string(web_dir.path().join(".github/workflows/kazix-release.yml")).unwrap();
+    assert!(
+        workflow.contains("command: \"github release\""),
+        "{workflow}"
+    );
+
+    let web_versions = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["versions", "check"])
+        .current_dir(web_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        web_versions.status.success(),
+        "{}",
+        String::from_utf8_lossy(&web_versions.stdout)
+    );
+    let web_plan = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["release", "plan"])
+        .current_dir(web_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        web_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&web_plan.stdout)
+    );
+
+    let jsr_dir = TempDir::new().unwrap();
+    run_git(
+        jsr_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        jsr_dir.path().join("jsr.json"),
+        r#"{"name":"@scope/sdk","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    let jsr_init = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["init", "--skip-workflow"])
+        .current_dir(jsr_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        jsr_init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&jsr_init.stdout)
+    );
+    assert!(
+        !jsr_dir
+            .path()
+            .join(".github/workflows/kazix-release.yml")
+            .exists()
+    );
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_kazix"))
+            .args(["versions", "check"])
+            .current_dir(jsr_dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 }

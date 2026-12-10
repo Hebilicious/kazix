@@ -123,7 +123,7 @@ kazix release accept
 }
 ```
 
-Every `kazix` command emits machine-readable JSON on stdout and exits `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when a check fails. See [`crates/kazix-cli`](crates/kazix-cli/README.md) for all 14 capabilities and 6 aliases.
+Every `kazix` command emits machine-readable JSON on stdout and exits `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when a check fails. See [`crates/kazix-cli`](crates/kazix-cli/README.md) for all capabilities and aliases.
 
 ## How releases flow
 
@@ -277,6 +277,7 @@ Each tool optimizes for a different workflow: `release-please` is commit-driven 
 | [`crates/kazix-app`](crates/kazix-app) | Cloudflare Worker GitHub App (`POST /webhook`, `POST /token`, `GET /health`) | [crates/kazix-app/README.md](crates/kazix-app/README.md) |
 | [`pkl/`](pkl) | Typed `Kazix.pkl` schema package and presets (`npmPackage`, `jsrPackage`, `cargoPackage`, `cargoWorkspacePackage`, `webApp`, `toolingPackage`) | [pkl/README.md](pkl/README.md) |
 | [`action/`](action) | Composite GitHub Action (`Hebilicious/kazix@v1`), installer, and `proto` plugin manifest | [action/README.md](action/README.md) |
+| [`skills/kazix/`](skills/kazix) | Repo-distributable coding-agent skill covering deterministic notes and authored releases | [skills/kazix/SKILL.md](skills/kazix/SKILL.md) |
 
 ## Development
 
