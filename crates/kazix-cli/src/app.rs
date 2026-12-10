@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::ci_release_pr::{CiReleasePrOutput, run_ci_release_pr};
 use crate::github_release::{GithubReleaseOutput, publish_github_releases};
 use crate::init::{InitOptions, InitOutput, InitPreset, run_init};
+use crate::release_init::{ReleaseInitOptions, ReleaseInitOutput, run_release_init};
 use crate::workspace::{
     WorkspaceCheckOutput, WorkspaceSyncOptions, WorkspaceSyncOutput, run_workspace_check,
     run_workspace_sync,
@@ -320,6 +321,28 @@ pub struct ReleasePlanOutput {
     pub tags: Vec<String>,
     pub internal_notes: Vec<String>,
     pub consumed_notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ReleaseInitInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    pub translations: bool,
+    pub force: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ReleaseModeSchema>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prerelease: Option<String>,
+    pub graduate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+    #[serde(rename = "set-version", default, skip_serializing_if = "Vec::is_empty")]
+    pub set_version: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -666,6 +689,40 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         })
     });
 
+    let release_init = Capability::<PathBuf>::new(
+        "release.init",
+        "Write empty-body YAML front matter shells for authored releases and optional translation shells.",
+    )
+    .audience(["cli"])
+    .input::<ReleaseInitInput>()
+    .output::<ReleaseInitOutput>()
+    .failures::<KazixFailure>()
+    .run(|input, call| async move {
+        let repo = open_repo(call.context())?;
+        let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
+        let plan_options = build_release_plan_options(
+            &config,
+            input.mode.map(Into::into),
+            input.prerelease,
+            input.graduate,
+            input.snapshot,
+            &input.set_version,
+        )
+        .map_err(|e| refusal(vec![e]))?;
+        run_release_init(
+            &repo,
+            ReleaseInitOptions {
+                package: input.package,
+                release: input.release,
+                date: input.date,
+                translations: input.translations,
+                force: input.force,
+                plan_options,
+            },
+        )
+        .map_err(refusal)
+    });
+
     let release_accept = Capability::<PathBuf>::new(
         "release.accept",
         "Accept releases, bump versions, sync changelogs/modules, and consume pending notes.",
@@ -948,6 +1005,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         .capability(versions_check)
         .capability(versions_write)
         .capability(release_plan)
+        .capability(release_init)
         .capability(release_accept)
         .capability(release_source_show)
         .capability(app_modules_write)
