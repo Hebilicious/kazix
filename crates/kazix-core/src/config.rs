@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub const CONFIG_JSON_PATH: &str = "kazix.json";
 pub const CONFIG_PKL_PATH: &str = "kazix.pkl";
+pub const CONFIG_SNAPSHOT_PATH: &str = ".kazix/config.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -493,7 +494,7 @@ impl Config {
     }
 
     pub fn is_kazix_file(&self, path: &str) -> bool {
-        if path == CONFIG_JSON_PATH || path == CONFIG_PKL_PATH {
+        if path == CONFIG_JSON_PATH || path == CONFIG_PKL_PATH || path == CONFIG_SNAPSHOT_PATH {
             return true;
         }
         if path.starts_with(&directory_of(&self.notes)) {

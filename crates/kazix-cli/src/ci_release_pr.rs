@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use base64::Engine as _;
 use kazix_core::changelog::compute_deterministic_release;
 use kazix_core::file_commit::commit_files;
 use kazix_core::repository::Repository;
@@ -133,13 +134,7 @@ pub fn run_ci_release_pr(
         commit_with_identity(&repo.root, &computed.pr_title)?;
     }
 
-    repo.git(&[
-        "push",
-        "--force",
-        "origin",
-        &format!("HEAD:refs/heads/{release_branch}"),
-    ])
-    .map_err(|e| vec![e])?;
+    push_release_branch(&repo, &release_branch)?;
 
     let pr_url = upsert_pull_request(
         &repo.root,
@@ -300,4 +295,161 @@ fn write_github_output(path: Option<&str>, result: &CiReleasePrOutput) -> Result
     std::fs::write(path, updated)
         .map_err(|e| vec![format!("failed to write GITHUB_OUTPUT {path}: {e}")])?;
     Ok(())
+}
+
+fn push_release_branch(repo: &Repository, release_branch: &str) -> Result<(), Vec<String>> {
+    let token = std::env::var("GH_TOKEN")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            std::env::var("GITHUB_TOKEN")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+    let remote_url = repo
+        .git(&["remote", "get-url", "origin"])
+        .unwrap_or_default();
+    let (args, secrets) =
+        github_https_push_args(remote_url.trim(), token.as_deref(), release_branch);
+    let output = Command::new("git")
+        .args(&args)
+        .current_dir(&repo.root)
+        .output()
+        .map_err(|e| {
+            vec![redact_secrets(
+                &format!("failed to invoke git push: {e}"),
+                &secrets,
+            )]
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let redacted = redact_secrets(stderr.trim(), &secrets);
+        return Err(vec![format!("git push failed: {redacted}")]);
+    }
+    Ok(())
+}
+
+fn github_https_push_args(
+    remote_url: &str,
+    token: Option<&str>,
+    release_branch: &str,
+) -> (Vec<String>, Vec<String>) {
+    let refspec = format!("HEAD:refs/heads/{release_branch}");
+    if let Some(raw_token) = token.map(str::trim).filter(|t| !t.is_empty())
+        && remote_url.starts_with("https://github.com/")
+    {
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{raw_token}"));
+        let args = vec![
+            "-c".to_owned(),
+            "http.https://github.com/.extraheader=".to_owned(),
+            "-c".to_owned(),
+            format!("http.https://github.com/.extraheader=AUTHORIZATION: basic {encoded}"),
+            "push".to_owned(),
+            "--force".to_owned(),
+            "origin".to_owned(),
+            refspec,
+        ];
+        return (args, vec![raw_token.to_owned(), encoded]);
+    }
+    (
+        vec![
+            "push".to_owned(),
+            "--force".to_owned(),
+            "origin".to_owned(),
+            refspec,
+        ],
+        Vec::new(),
+    )
+}
+
+fn redact_secrets(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_owned();
+    for secret in secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret, "[REDACTED]");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_https_push_args_overrides_extraheader_when_token_present() {
+        let (args, secrets) = github_https_push_args(
+            "https://github.com/Hebilicious/gommage.git",
+            Some("ghs_secret_token"),
+            "kazix-release/main",
+        );
+        assert_eq!(args[0], "-c");
+        assert_eq!(args[1], "http.https://github.com/.extraheader=");
+        assert_eq!(args[2], "-c");
+        assert!(args[3].starts_with("http.https://github.com/.extraheader=AUTHORIZATION: basic "));
+        assert_eq!(
+            &args[4..],
+            [
+                "push",
+                "--force",
+                "origin",
+                "HEAD:refs/heads/kazix-release/main"
+            ]
+        );
+        assert_eq!(secrets.len(), 2);
+        assert!(secrets.contains(&"ghs_secret_token".to_owned()));
+    }
+
+    #[test]
+    fn github_https_push_args_skips_header_for_local_or_ssh_remotes() {
+        let (local_args, local_secrets) = github_https_push_args(
+            "/tmp/bare-repo.git",
+            Some("ghs_secret_token"),
+            "kazix-release/main",
+        );
+        assert_eq!(
+            local_args,
+            [
+                "push",
+                "--force",
+                "origin",
+                "HEAD:refs/heads/kazix-release/main"
+            ]
+        );
+        assert!(local_secrets.is_empty());
+
+        let (ssh_args, ssh_secrets) = github_https_push_args(
+            "git@github.com:Hebilicious/gommage.git",
+            Some("ghs_secret_token"),
+            "kazix-release/main",
+        );
+        assert_eq!(
+            ssh_args,
+            [
+                "push",
+                "--force",
+                "origin",
+                "HEAD:refs/heads/kazix-release/main"
+            ]
+        );
+        assert!(ssh_secrets.is_empty());
+    }
+
+    #[test]
+    fn redact_secrets_scrubs_raw_token_and_encoded_header() {
+        let (_args, secrets) = github_https_push_args(
+            "https://github.com/Hebilicious/gommage.git",
+            Some("ghs_secret_token"),
+            "kazix-release/main",
+        );
+        let msg = format!(
+            "remote failed with AUTHORIZATION: basic {} and token {}",
+            secrets[1], secrets[0]
+        );
+        let cleaned = redact_secrets(&msg, &secrets);
+        assert!(!cleaned.contains("ghs_secret_token"));
+        assert!(!cleaned.contains(&secrets[1]));
+        assert!(cleaned.contains("[REDACTED]"));
+    }
 }
