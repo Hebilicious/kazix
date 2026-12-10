@@ -1527,6 +1527,7 @@ dependencies = [
  "hex",
  "indexmap",
  "kazix-core",
+ "saphyr",
  "schemars",
  "serde",
  "serde_json",
