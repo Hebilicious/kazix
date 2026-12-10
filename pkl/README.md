@@ -1,6 +1,6 @@
 # Kazix Pkl schema
 
-Typed [Pkl](https://pkl-lang.org) configuration package (`Kazix.pkl`) evaluated into the canonical Kazix JSON schema via `pkl eval -f json`.
+Typed [Pkl](https://pkl-lang.org) configuration package (`Kazix.pkl`) embedded directly in `kazix-core` and evaluated natively in pure Rust and `wasm32-unknown-unknown` via `pklr` (no external `pkl` binary required).
 
 ## Presets
 
@@ -12,6 +12,24 @@ Typed [Pkl](https://pkl-lang.org) configuration package (`Kazix.pkl`) evaluated 
 | `cargoWorkspacePackage` | `(dir: String, crateName: String, lockfile: String) -> Package` | `src/**` + `Cargo.toml`, updates both `Cargo.toml` and workspace `Cargo.lock`, `CHANGELOG.md` |
 | `webApp` | `(dir: String) -> Package` | `<dir>/**`, release bump on `package.json` without `CHANGELOG.md` |
 | `toolingPackage` | `(globs: Listing<String>) -> Package` | Unversioned package that folds `internal` notes into the next release |
+
+To add extra version files to any versioned preset without duplicating its default file, populate `version.extraFiles` (or assign `version { files = new { ... } }` to replace the list explicitly):
+
+```pkl
+packages {
+  ["sdk"] = (module.npmPackage("packages/sdk")) {
+    version {
+      extraFiles {
+        new JsonVersionFile { path = "packages/sdk/jsr.json"; key = "version" }
+        new PatternVersionFile {
+          path = "packages/sdk/src/version.ts"
+          pattern = #"export const version = "(?<version>[^"]+)""#
+        }
+      }
+    }
+  }
+}
+```
 
 ## Monorepo example
 
@@ -39,12 +57,6 @@ app {
     ".github/workflows/release.yml"
   }
 }
-```
-
-If you also use the hosted [`kazix-app`](../crates/kazix-app/README.md) Worker with a `kazix.pkl` repository, commit the evaluated snapshot alongside `kazix.pkl`:
-
-```sh
-pkl eval -f json kazix.pkl > .kazix/config.json
 ```
 
 More examples live in [`examples/`](examples).

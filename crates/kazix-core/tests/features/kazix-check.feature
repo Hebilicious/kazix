@@ -1,6 +1,6 @@
 @node-test
 Feature: Every branch carries notes that account for what it changes
-  kazix.json names a repository's packages. A branch is integrated only with a
+  kazix.pkl names a repository's packages. A branch is integrated only with a
   note naming every package it changes and how far it moves each one, so a
   release can be written from the notes alone. A package versioned on the
   branch is raised to exactly what its notes ask; a package versioned at
@@ -41,7 +41,7 @@ Feature: Every branch carries notes that account for what it changes
     Then the branch is accepted
 
   @scenario:kazix-refuses-an-unknown-package @i0
-  Scenario: A note naming a package kazix.json does not configure is refused
+  Scenario: A note naming a package kazix.pkl does not configure is refused
     Given the branch changes "src/route-speed.ts"
     And the branch adds the "fix" note "faster-routes" moving "app patch, inventory patch"
     When the branch is checked

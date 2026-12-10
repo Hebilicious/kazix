@@ -36,30 +36,48 @@ fn setup_repo() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     git(root, &["init", "--quiet", "--initial-branch", "main"]);
-    let config = r#"{
-      "base": "main",
-      "notes": ".kazix/notes",
-      "releases": ".kazix/releases",
-      "packages": {
-        "solver": {
-          "paths": ["solver/**"],
-          "version": {
-            "bump": "branch",
-            "files": [{ "format": "toml", "path": "solver/Cargo.toml", "table": "package", "key": "version" }]
-          }
-        },
-        "tooling": { "paths": ["tools/**"] },
-        "app": {
-          "paths": ["**"],
-          "version": {
-            "bump": "release",
-            "files": [{ "format": "json", "path": "package.json", "key": "version" }]
-          }
+    let config = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+base = "main"
+notes = ".kazix/notes"
+releases = ".kazix/releases"
+
+packages {
+  ["solver"] {
+    paths { "solver/**" }
+    version {
+      bump = "branch"
+      files {
+        new TomlVersionFile {
+          path = "solver/Cargo.toml"
+          table = "package"
+          key = "version"
         }
-      },
-      "release": { "package": "app", "tag": "v{version}" }
-    }"#;
-    std::fs::write(root.join("kazix.json"), config).unwrap();
+      }
+    }
+  }
+  ["tooling"] = module.toolingPackage(new Listing { "tools/**" })
+  ["app"] {
+    paths { "**" }
+    version {
+      bump = "release"
+      files {
+        new JsonVersionFile {
+          path = "package.json"
+          key = "version"
+        }
+      }
+    }
+  }
+}
+
+release {
+  `package` = "app"
+  tag = "v{version}"
+}
+"#;
+    std::fs::write(root.join("kazix.pkl"), config).unwrap();
     std::fs::create_dir_all(root.join("solver/src")).unwrap();
     std::fs::write(
         root.join("solver/Cargo.toml"),

@@ -414,15 +414,17 @@ async fn webhook_non_kazix_repo_returns_instant_200_noop() {
         .unwrap();
     assert_eq!(res.status, "ignored");
     assert!(res.pr_url.is_none());
-    let state = mock.state.lock().unwrap();
-    assert_eq!(state.created_pr_count, 0);
-    assert_eq!(
-        state.minted_token_requests,
-        vec![(
-            "plain-repo".to_owned(),
-            serde_json::json!({ "contents": "read" })
-        )]
-    );
+    {
+        let state = mock.state.lock().unwrap();
+        assert_eq!(state.created_pr_count, 0);
+        assert_eq!(
+            state.minted_token_requests,
+            vec![(
+                "plain-repo".to_owned(),
+                serde_json::json!({ "contents": "read" })
+            )]
+        );
+    }
 
     let err_up = AppError::Upstream("GitHub API /secret returned 500: raw trace".to_owned());
     assert_eq!(err_up.public_message(), "upstream GitHub API error");
@@ -430,6 +432,32 @@ async fn webhook_non_kazix_repo_returns_instant_200_noop() {
     let err_int = AppError::Internal("secret key parse details".to_owned());
     assert_eq!(err_int.public_message(), "internal server error");
     assert!(!err_int.public_message().contains("secret key"));
+
+    mock.state
+        .lock()
+        .unwrap()
+        .files
+        .insert("kazix.json".to_owned(), "{}".to_owned());
+    let json_err = handle_push_webhook(&rt, "push", &sig, &payload)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&json_err, AppError::BadRequest(msg) if msg.contains("kazix.json") && msg.contains("migrate to kazix.pkl")),
+        "{json_err}"
+    );
+    mock.state.lock().unwrap().files.clear();
+    mock.state
+        .lock()
+        .unwrap()
+        .files
+        .insert(".kazix/config.json".to_owned(), "{}".to_owned());
+    let snap_err = handle_push_webhook(&rt, "push", &sig, &payload)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&snap_err, AppError::BadRequest(msg) if msg.contains(".kazix/config.json") && msg.contains("no longer supported")),
+        "{snap_err}"
+    );
 }
 
 #[tokio::test]
@@ -448,25 +476,20 @@ async fn webhook_creates_and_updates_release_pr_with_internal_folding() {
         },
     );
     state.files.insert(
-        "kazix.json".to_owned(),
-        serde_json::json!({
-            "packages": {
-                "core": {
-                    "paths": ["packages/core/**"],
-                    "changelog": "packages/core/CHANGELOG.md",
-                    "version": {
-                        "bump": "release",
-                        "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
-                    }
-                },
-                "tooling": {
-                    "paths": ["scripts/**"],
-                    "version": null
-                }
-            },
-            "release": { "mode": "deterministic" }
-        })
-        .to_string(),
+        "kazix.pkl".to_owned(),
+        r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["tooling"] = module.toolingPackage(new Listing { "scripts/**" })
+}
+
+release {
+  mode = "deterministic"
+}
+"#
+        .to_owned(),
     );
     state.files.insert(
         "packages/core/package.json".to_owned(),
@@ -556,25 +579,45 @@ async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
         ..Default::default()
     };
     state.files.insert(
-        "kazix.json".to_owned(),
-        serde_json::json!({
-            "packages": {
-                "core": {
-                    "paths": ["src/**"],
-                    "version": {
-                        "bump": "release",
-                        "files": [{ "format": "json", "path": "package.json", "key": "version" }]
-                    }
-                }
-            },
-            "app": {
-                "enabled": true,
-                "oidcToken": true,
-                "allowedRefs": ["refs/heads/main", "refs/tags/v*"],
-                "allowedWorkflows": [".github/workflows/release.yml"]
-            }
-        })
-        .to_string(),
+        "kazix.pkl".to_owned(),
+        r#"
+amends "./config/base.pkl"
+
+packages {
+  ["core"] {
+    paths { "src/**" }
+    version {
+      bump = "release"
+      files {
+        new JsonVersionFile {
+          path = "package.json"
+          key = "version"
+        }
+      }
+    }
+  }
+}
+"#
+        .to_owned(),
+    );
+    state.files.insert(
+        "config/base.pkl".to_owned(),
+        r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+app {
+  enabled = true
+  oidcToken = true
+  allowedRefs {
+    "refs/heads/main"
+    "refs/tags/v*"
+  }
+  allowedWorkflows {
+    ".github/workflows/release.yml"
+  }
+}
+"#
+        .to_owned(),
     );
 
     let mock = MockGitHub {
@@ -676,29 +719,47 @@ async fn oidc_token_exchange_verifies_jwt_and_enforces_kazix_policy() {
     assert!(matches!(err, AppError::Forbidden(_)), "{err}");
 
     mock.state.lock().unwrap().files.insert(
-        "kazix.pkl".to_owned(),
-        "amends \"package://github.com/Hebilicious/kazix/pkl/0.1.0/Kazix.pkl\"\n".to_owned(),
+        "kazix.json".to_owned(),
+        r#"{"packages":{"core":{"paths":["src/**"]}}}"#.to_owned(),
     );
     let err = handle_oidc_token_exchange(&rt, &format!("Bearer {valid_jwt}"), b"")
         .await
         .unwrap_err();
-    assert!(matches!(err, AppError::Forbidden(_)), "{err}");
-
-    mock.state.lock().unwrap().files.insert(
-        ".kazix/config.json".to_owned(),
-        serde_json::json!({
-            "packages": {
-                "core": {
-                    "paths": ["src/**"],
-                    "version": {
-                        "bump": "release",
-                        "files": [{ "format": "json", "path": "package.json", "key": "version" }]
-                    }
-                }
-            }
-        })
-        .to_string(),
+    assert!(
+        matches!(&err, AppError::BadRequest(msg) if msg.contains("kazix.json") && msg.contains("migrate to kazix.pkl")),
+        "{err}"
     );
+
+    mock.state.lock().unwrap().files.clear();
+    mock.state.lock().unwrap().files.insert(
+        "kazix.pkl".to_owned(),
+        r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage(".")
+}
+"#
+        .to_owned(),
+    );
+    mock.state
+        .lock()
+        .unwrap()
+        .files
+        .insert(".kazix/config.json".to_owned(), "{}".to_owned());
+    let err = handle_oidc_token_exchange(&rt, &format!("Bearer {valid_jwt}"), b"")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::BadRequest(msg) if msg.contains(".kazix/config.json") && msg.contains("no longer supported")),
+        "{err}"
+    );
+
+    mock.state
+        .lock()
+        .unwrap()
+        .files
+        .remove(".kazix/config.json");
     let ok_default_main = handle_oidc_token_exchange(&rt, &format!("Bearer {valid_jwt}"), b"")
         .await
         .unwrap();
