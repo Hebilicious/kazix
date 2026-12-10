@@ -12,7 +12,7 @@ use crate::changelog::{
     is_unversioned_only_note, plan_release, render_authored_changelog_section,
     render_deterministic_section_with_options, resolve_display_names, upsert_changelog,
 };
-use crate::config::{BumpTiming, ReleaseMode, directory_of};
+use crate::config::{BumpTiming, ReleaseMode, ReleaseSource, directory_of};
 use crate::file_commit::{FileChange, commit_files};
 use crate::notes::{Note, note_path_of};
 use crate::refusals::Refusable;
@@ -58,15 +58,36 @@ pub fn accept_release(
         Ok(cfg) => cfg,
         Err(err) => return Refusable::Refused(vec![err]),
     };
-    let readings = repo.tree_notes(&config);
-    if !readings.problems.is_empty() {
-        return Refusable::NotesUnreadable(readings.problems);
-    }
+    let (resolved, metadata) = if config.release.source == ReleaseSource::Notes {
+        let readings = repo.tree_notes(&config);
+        if !readings.problems.is_empty() {
+            return Refusable::NotesUnreadable(readings.problems);
+        }
+        let metadata = repo.changelog_metadata(&config, &readings.items);
+        (
+            crate::conventional::ResolvedReleaseNotes {
+                notes: readings.items,
+                note_metadata: IndexMap::new(),
+            },
+            metadata,
+        )
+    } else {
+        if config.release.source == ReleaseSource::NotesOrCommits {
+            let readings = repo.tree_notes(&config);
+            if !readings.problems.is_empty() {
+                return Refusable::NotesUnreadable(readings.problems);
+            }
+        }
+        match repo.resolve_release_notes(&config, "HEAD") {
+            Ok(pair) => pair,
+            Err(errs) => return Refusable::Refused(errs),
+        }
+    };
 
     let plan = match plan_release(
         &config,
         |p| repo.file_in_tree(p),
-        &readings.items,
+        &resolved.notes,
         mode_override,
     ) {
         Ok(p) => p,
@@ -92,11 +113,10 @@ pub fn accept_release(
                 &owned_today
             }
         };
-        let metadata = repo.changelog_metadata(&config, &readings.items);
         let computed = match compute_deterministic_release_with_metadata(
             &config,
             |p| repo.file_in_tree(p),
-            &readings.items,
+            &resolved.notes,
             release_date,
             &metadata,
         ) {
@@ -127,8 +147,8 @@ pub fn accept_release(
         });
     }
 
-    let note_map: IndexMap<&str, &Note> = readings
-        .items
+    let note_map: IndexMap<&str, &Note> = resolved
+        .notes
         .iter()
         .map(|n| (n.name.as_str(), n))
         .collect();
@@ -180,10 +200,10 @@ pub fn accept_release(
         let beside = repo.files_beside(&dir);
         let is_carrier = carrier == Some(pkg_plan.package.as_str());
         let expected_notes: Vec<Note> = if config.is_single_release() {
-            readings.items.clone()
+            resolved.notes.clone()
         } else {
-            readings
-                .items
+            resolved
+                .notes
                 .iter()
                 .filter(|n| {
                     n.changes.contains_key(&pkg_plan.package)
@@ -218,7 +238,6 @@ pub fn accept_release(
         AppModuleReading::Read(files) => Some(files),
     };
 
-    let metadata = repo.changelog_metadata(&config, &readings.items);
     let display_names = resolve_display_names(&config, &mut |p| repo.file_in_tree(p));
     let changelog_template = config
         .release

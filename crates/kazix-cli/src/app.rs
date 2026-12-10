@@ -553,14 +553,13 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     .run(|input, call| async move {
         let repo = open_repo(call.context())?;
         let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
-        let readings = repo.tree_notes(&config);
-        if !readings.problems.is_empty() {
-            return Err(refusal(readings.problems));
-        }
+        let (resolved, _) = repo
+            .resolve_release_notes(&config, "HEAD")
+            .map_err(refusal)?;
         let plan = plan_release(
             &config,
             |p| repo.file_in_tree(p),
-            &readings.items,
+            &resolved.notes,
             input.mode.map(Into::into),
         )
         .map_err(refusal)?;

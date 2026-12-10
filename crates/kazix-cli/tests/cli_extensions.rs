@@ -1382,3 +1382,168 @@ release {
             .success()
     );
 }
+
+#[test]
+fn cli_release_plan_and_ci_release_pr_support_commits_and_notes_or_commits_modes() {
+    let commits_config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#;
+    let env = TestEnv::new(commits_config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"@demo/core","version":"1.0.0"}"#,
+    );
+    env.write(
+        "packages/cli/package.json",
+        r#"{"name":"@demo/cli","version":"0.5.0"}"#,
+    );
+    env.commit_all("chore: initial setup");
+    let bootstrap_sha = env.git(&["rev-parse", "HEAD"]);
+    env.git(&["tag", "core@1.0.0"]);
+
+    env.write(
+        "kazix.pkl",
+        &format!(
+            r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {{
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}}
+
+release {{
+  mode = "deterministic"
+  source = "commits"
+  bootstrapSha = "{bootstrap_sha}"
+}}
+"#
+        ),
+    );
+    env.commit_all("chore: pin bootstrap sha");
+
+    env.write("packages/core/index.ts", "export const v = 2;\n");
+    env.commit_all("feat(core): add streaming codec (#12)");
+    env.write("packages/cli/index.ts", "export const ok = true;\n");
+    env.commit_all("fix(cli): handle empty stdin");
+    env.push_main();
+
+    let plan_out = env.kazix(&["release", "plan"]);
+    assert!(
+        plan_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan_out.stdout)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&plan_out.stdout).unwrap();
+    assert_eq!(plan["hasRelease"], true);
+    let pkgs = plan["packages"].as_array().unwrap();
+    assert_eq!(pkgs.len(), 2);
+    assert_eq!(pkgs[0]["package"], "core");
+    assert_eq!(pkgs[0]["nextVersion"], "1.1.0");
+    assert_eq!(pkgs[1]["package"], "cli");
+    assert_eq!(pkgs[1]["nextVersion"], "0.5.1");
+    assert!(plan["consumedNotes"].as_array().unwrap().is_empty());
+
+    let pr_out = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-12"]);
+    assert!(
+        pr_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pr_out.stdout)
+    );
+    let pr_json: serde_json::Value = serde_json::from_slice(&pr_out.stdout).unwrap();
+    assert_eq!(pr_json["hasPending"], true);
+    assert_eq!(
+        pr_json["bumpedPackages"],
+        serde_json::json!(["core", "cli"])
+    );
+    let core_cl = env.read("packages/core/CHANGELOG.md");
+    assert!(core_cl.starts_with("# @demo/core\n\n"), "{core_cl}");
+    assert!(core_cl.contains("add streaming codec"), "{core_cl}");
+    let cli_cl = env.read("packages/cli/CHANGELOG.md");
+    assert!(cli_cl.contains("handle empty stdin"), "{cli_cl}");
+
+    env.git(&["switch", "main"]);
+    env.write(
+        "kazix.pkl",
+        &format!(
+            r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {{
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}}
+
+release {{
+  mode = "deterministic"
+  source = "notes-or-commits"
+  bootstrapSha = "{bootstrap_sha}"
+}}
+"#
+        ),
+    );
+    env.write(
+        ".kazix/notes/core-override.json",
+        r#"{"summary":"Explicit core major note.","kind":"feature","changes":{"core":"major"}}"#,
+    );
+    env.commit_all("chore: switch to notes-or-commits with explicit core note");
+    env.push_main();
+
+    let mixed_plan_out = env.kazix(&["release", "plan"]);
+    assert!(
+        mixed_plan_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mixed_plan_out.stdout)
+    );
+    let mixed_plan: serde_json::Value = serde_json::from_slice(&mixed_plan_out.stdout).unwrap();
+    assert_eq!(mixed_plan["packages"][0]["package"], "core");
+    assert_eq!(mixed_plan["packages"][0]["nextVersion"], "2.0.0");
+    assert_eq!(
+        mixed_plan["packages"][0]["notes"],
+        serde_json::json!(["core-override"])
+    );
+    assert_eq!(mixed_plan["packages"][1]["package"], "cli");
+    assert_eq!(mixed_plan["packages"][1]["nextVersion"], "0.5.1");
+    assert_eq!(
+        mixed_plan["consumedNotes"],
+        serde_json::json!(["core-override"])
+    );
+
+    let mixed_pr_out = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-12"]);
+    assert!(
+        mixed_pr_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mixed_pr_out.stdout)
+    );
+    assert!(
+        !env.repo
+            .path()
+            .join(".kazix/notes/core-override.json")
+            .exists()
+    );
+    let updated_core_cl = env.read("packages/core/CHANGELOG.md");
+    assert!(
+        updated_core_cl.contains("Explicit core major note."),
+        "{updated_core_cl}"
+    );
+    assert!(
+        !updated_core_cl.contains("add streaming codec"),
+        "{updated_core_cl}"
+    );
+}

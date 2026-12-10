@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cascade::{DependencyUpdate, resolve_bumps};
 use crate::config::{BumpLevel, BumpTiming, Config, ReleaseMode, VersionFile};
+use crate::conventional::is_virtual_note_name;
 use crate::file_commit::FileChange;
 use crate::notes::{Note, NoteKind, note_path_of};
 use crate::release::{Release, release_path_for};
@@ -451,12 +452,13 @@ where
     let consumed_notes: Vec<String> = pending_notes
         .iter()
         .filter(|note| {
-            config.is_single_release()
-                || is_unversioned_only_note(config, note)
-                || note
-                    .changes
-                    .keys()
-                    .any(|pkg| released_set.contains(pkg.as_str()))
+            !is_virtual_note_name(&note.name)
+                && (config.is_single_release()
+                    || is_unversioned_only_note(config, note)
+                    || note
+                        .changes
+                        .keys()
+                        .any(|pkg| released_set.contains(pkg.as_str())))
         })
         .map(|note| note.name.clone())
         .collect();
