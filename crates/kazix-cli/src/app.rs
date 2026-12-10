@@ -28,6 +28,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::ci_release_pr::{CiReleasePrOutput, run_ci_release_pr};
 use crate::github_release::{GithubReleaseOutput, publish_github_releases};
+use crate::init::{InitOptions, InitOutput, InitPreset, run_init};
+use crate::workspace::{
+    WorkspaceCheckOutput, WorkspaceSyncOptions, WorkspaceSyncOutput, run_workspace_check,
+    run_workspace_sync,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "_tag", rename_all = "camelCase")]
@@ -413,6 +418,33 @@ pub struct CiReleasePrInput {
     pub github_output: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RepoInitInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<InitPreset>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ReleaseModeSchema>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(rename = "skip-workflow")]
+    pub skip_workflow: bool,
+    #[serde(rename = "install-skill")]
+    pub install_skill: bool,
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct WorkspaceSyncInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(rename = "dry-run")]
+    pub dry_run: bool,
+}
+
 pub fn build_app() -> Arc<Application<PathBuf>> {
     let branch_check = Capability::<PathBuf>::new(
         "branch.check",
@@ -581,10 +613,9 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     .run(|input, call| async move {
         let repo = open_repo(call.context())?;
         let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
-        let readings = repo.tree_notes(&config);
-        if !readings.problems.is_empty() {
-            return Err(refusal(readings.problems));
-        }
+        let (resolved, _) = repo
+            .resolve_release_notes(&config, "HEAD")
+            .map_err(refusal)?;
         let options = build_release_plan_options(
             &config,
             input.mode.map(Into::into),
@@ -594,7 +625,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
             &input.set_version,
         )
         .map_err(|e| refusal(vec![e]))?;
-        let plan = plan_release_with(&config, |p| repo.file_in_tree(p), &readings.items, &options)
+        let plan = plan_release_with(&config, |p| repo.file_in_tree(p), &resolved.notes, &options)
             .map_err(refusal)?;
         Ok(ReleasePlanOutput {
             has_release: plan.has_release,
@@ -831,7 +862,66 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         Ok(out)
     });
 
+    let repo_init = Capability::<PathBuf>::new(
+        "repo.init",
+        "Scaffold kazix.pkl, a starter GitHub Actions workflow, and optional repo-local Kazix skill.",
+    )
+    .audience(["cli"])
+    .input::<RepoInitInput>()
+    .output::<InitOutput>()
+    .failures::<KazixFailure>()
+    .run(|input, call| async move {
+        let out = run_init(
+            call.context(),
+            InitOptions {
+                preset: input.preset.unwrap_or_default(),
+                mode: input.mode.map(Into::into).unwrap_or(ReleaseMode::Deterministic),
+                package: input.package,
+                base: input.base,
+                skip_workflow: input.skip_workflow,
+                install_skill: input.install_skill,
+                force: input.force,
+            },
+        )
+        .map_err(refusal)?;
+        Ok(out)
+    });
+
+    let workspace_sync = Capability::<PathBuf>::new(
+        "workspace.sync",
+        "Discover pnpm, npm, yarn, and Cargo workspace packages and dependsOn edges into kazix.pkl.",
+    )
+    .audience(["cli"])
+    .input::<WorkspaceSyncInput>()
+    .output::<WorkspaceSyncOutput>()
+    .failures::<KazixFailure>()
+    .run(|input, call| async move {
+        let out = run_workspace_sync(
+            call.context(),
+            WorkspaceSyncOptions {
+                base: input.base,
+                dry_run: input.dry_run,
+            },
+        )
+        .map_err(refusal)?;
+        Ok(out)
+    });
+
+    let workspace_check = Capability::<PathBuf>::new(
+        "workspace.check",
+        "Check whether workspace manifests match packages and dependsOn in kazix.pkl.",
+    )
+    .audience(["cli"])
+    .read_only()
+    .output::<WorkspaceCheckOutput>()
+    .failures::<KazixFailure>()
+    .run(|(), call| async move {
+        let out = run_workspace_check(call.context()).map_err(refusal)?;
+        Ok(out)
+    });
+
     let aliases = CliAliases::new()
+        .alias("init", &repo_init)
         .alias("check", &branch_check)
         .alias("pending", &notes_pending)
         .alias("drop", &notes_drop)
@@ -843,6 +933,9 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         .title("Kazix")
         .description("Release management, version choreography, and changelog automation.")
         .target("cli", ["cli"])
+        .capability(repo_init)
+        .capability(workspace_sync)
+        .capability(workspace_check)
         .capability(branch_check)
         .capability(note_add)
         .capability(notes_pending)
@@ -944,16 +1037,6 @@ fn parse_version_override_specs(
     for raw in specs {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.starts_with('{') {
-            let parsed: IndexMap<String, String> = serde_json::from_str(trimmed)
-                .map_err(|e| format!("invalid {flag_name} JSON `{trimmed}`: {e}"))?;
-            for (pkg, ver) in parsed {
-                parse_semver(&ver)
-                    .map_err(|err| format!("invalid {flag_name} version for `{pkg}`: {err}"))?;
-                map.insert(pkg, ver);
-            }
             continue;
         }
         for part in trimmed.split(',') {
