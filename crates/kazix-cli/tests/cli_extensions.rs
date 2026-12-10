@@ -575,3 +575,211 @@ fn cli_github_release_preserves_external_deterministic_assets_uploads_mp4_and_re
     assert!(all_calls.contains("clip.mp4"), "{all_calls}");
     assert!(all_calls.contains("clip.webm"), "{all_calls}");
 }
+
+#[test]
+fn cli_ci_release_pr_refuses_authored_plan() {
+    let authored_config = serde_json::json!({
+        "base": "origin/main",
+        "packages": {
+            "app": {
+                "paths": ["src/**"],
+                "changelog": "CHANGELOG.md",
+                "version": {
+                    "bump": "release",
+                    "files": [{ "format": "json", "path": "package.json", "key": "version" }]
+                }
+            }
+        },
+        "release": {
+            "package": "app"
+        }
+    });
+    let authored_env = TestEnv::new(authored_config);
+    authored_env.write("package.json", r#"{"name":"app","version":"0.1.0"}"#);
+    authored_env.write(
+        ".kazix/notes/add-ui.json",
+        r#"{"summary":"Add dashboard view.","kind":"feature","changes":{"app":"minor"}}"#,
+    );
+    authored_env.commit_all("init");
+    authored_env.push_main();
+
+    let authored_out =
+        authored_env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-08"]);
+    assert!(
+        !authored_out.status.success(),
+        "expected refusal for authored-only repo, got: {}",
+        String::from_utf8_lossy(&authored_out.stdout)
+    );
+    let authored_json: serde_json::Value = serde_json::from_slice(&authored_out.stdout).unwrap();
+    assert_eq!(authored_json["_tag"], "refused");
+    assert!(
+        authored_json["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p.as_str().unwrap_or_default().contains("authored")),
+        "{authored_json}"
+    );
+    assert!(!authored_env.repo.path().join("CHANGELOG.md").exists());
+}
+
+#[test]
+fn cli_ci_release_pr_stages_only_release_files_and_tracked_hook_updates() {
+    let config = serde_json::json!({
+        "base": "origin/main",
+        "packages": {
+            "core": {
+                "paths": ["packages/core/**"],
+                "changelog": "packages/core/CHANGELOG.md",
+                "version": {
+                    "bump": "release",
+                    "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
+                }
+            }
+        },
+        "release": {
+            "mode": "deterministic",
+            "postVersionCommand": "sh -c 'echo v=0.2.0 > tracked-lock.txt && echo temp > hook-untracked.tmp'"
+        }
+    });
+    let env = TestEnv::new(config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"core","version":"0.1.0"}"#,
+    );
+    env.write("tracked-lock.txt", "v=0.1.0\n");
+    env.write(
+        ".kazix/notes/add-feat.json",
+        r#"{"summary":"Add streaming decode.","kind":"feature","changes":{"core":"minor"}}"#,
+    );
+    env.commit_all("init");
+    env.push_main();
+
+    env.write("ci-artifact.log", "do-not-commit\n");
+
+    let run = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-08"]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+
+    let committed = env.git(&[
+        "show",
+        "--pretty=",
+        "--name-status",
+        "origin/kazix-release/main",
+    ]);
+    assert!(committed.contains("tracked-lock.txt"), "{committed}");
+    assert!(
+        !committed.contains("ci-artifact.log"),
+        "stray untracked CI artifact was committed: {committed}"
+    );
+    assert!(
+        !committed.contains("hook-untracked.tmp"),
+        "untracked hook output was committed: {committed}"
+    );
+    assert_eq!(env.read("ci-artifact.log"), "do-not-commit\n");
+}
+
+#[test]
+fn cli_ci_release_pr_restores_branch_and_detached_head_on_failure() {
+    let hook_fail_config = serde_json::json!({
+        "base": "origin/main",
+        "packages": {
+            "core": {
+                "paths": ["packages/core/**"],
+                "changelog": "packages/core/CHANGELOG.md",
+                "version": {
+                    "bump": "release",
+                    "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
+                }
+            }
+        },
+        "release": {
+            "mode": "deterministic",
+            "postVersionCommand": "sh -c 'echo dirty > tracked-lock.txt && exit 1'"
+        }
+    });
+    let env = TestEnv::new(hook_fail_config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"core","version":"0.1.0"}"#,
+    );
+    env.write("tracked-lock.txt", "v=0.1.0\n");
+    env.write(
+        ".kazix/notes/add-feat.json",
+        r#"{"summary":"Add retry queue.","kind":"feature","changes":{"core":"minor"}}"#,
+    );
+    env.commit_all("init");
+    env.push_main();
+
+    env.write("ci-artifact.log", "keep-me\n");
+    let orig_sha = env.git(&["rev-parse", "HEAD"]);
+
+    let hook_fail = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-08"]);
+    assert!(!hook_fail.status.success());
+    assert_eq!(env.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(env.git(&["rev-parse", "HEAD"]), orig_sha);
+    assert!(
+        env.git(&["branch", "--list", "kazix-release/main"])
+            .is_empty()
+    );
+    assert!(env.read("packages/core/package.json").contains("0.1.0"));
+    assert_eq!(env.read("tracked-lock.txt"), "v=0.1.0\n");
+    assert!(env.repo.path().join(".kazix/notes/add-feat.json").exists());
+    assert!(!env.repo.path().join("packages/core/CHANGELOG.md").exists());
+    assert_eq!(env.read("ci-artifact.log"), "keep-me\n");
+
+    let push_fail_config = serde_json::json!({
+        "base": "origin/main",
+        "packages": {
+            "core": {
+                "paths": ["packages/core/**"],
+                "changelog": "packages/core/CHANGELOG.md",
+                "version": {
+                    "bump": "release",
+                    "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
+                }
+            }
+        },
+        "release": {
+            "mode": "deterministic"
+        }
+    });
+    let detach_env = TestEnv::new(push_fail_config);
+    detach_env.write(
+        "packages/core/package.json",
+        r#"{"name":"core","version":"0.1.0"}"#,
+    );
+    detach_env.write(
+        ".kazix/notes/add-feat.json",
+        r#"{"summary":"Add metrics.","kind":"feature","changes":{"core":"minor"}}"#,
+    );
+    detach_env.commit_all("note");
+    let detached_sha = detach_env.git(&["rev-parse", "HEAD"]);
+    detach_env.git(&["checkout", "--detach", &detached_sha]);
+    detach_env.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "/nonexistent/kazix-remote.git",
+    ]);
+
+    let push_fail =
+        detach_env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-08"]);
+    assert!(!push_fail.status.success());
+    let sym = Command::new("git")
+        .args(["symbolic-ref", "--short", "HEAD"])
+        .current_dir(detach_env.repo.path())
+        .output()
+        .unwrap();
+    assert!(!sym.status.success(), "HEAD should remain detached");
+    assert_eq!(detach_env.git(&["rev-parse", "HEAD"]), detached_sha);
+    assert!(
+        detach_env
+            .git(&["branch", "--list", "kazix-release/main"])
+            .is_empty()
+    );
+    assert!(detach_env.git(&["status", "--porcelain"]).is_empty());
+}
