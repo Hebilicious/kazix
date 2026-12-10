@@ -630,48 +630,25 @@ fn join_rel(dir: &str, file: &str) -> String {
     }
 }
 
-fn sanitize_key(raw: &str, strip_scope: bool) -> String {
-    let source = if strip_scope {
-        raw.rsplit_once('/').map_or(raw, |(_, tail)| tail)
-    } else {
-        raw.trim_start_matches('@')
-    };
-    let mut out = String::with_capacity(source.len());
-    let mut prev_dash = false;
-    for ch in source.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    while out.ends_with('-') {
-        out.pop();
-    }
-    out
-}
-
 fn finalize_packages(raws: Vec<RawDiscovered>) -> Vec<DiscoveredPackage> {
     let mut base_counts: BTreeMap<String, usize> = BTreeMap::new();
     for raw in &raws {
-        let base = sanitize_key(&raw.raw_name, true);
+        let base = crate::init::sanitize_package_key(&raw.raw_name, true);
         *base_counts.entry(base).or_default() += 1;
     }
 
     let mut assigned_keys: Vec<String> = Vec::with_capacity(raws.len());
     let mut used = BTreeSet::new();
     for raw in &raws {
-        let short = sanitize_key(&raw.raw_name, true);
+        let short = crate::init::sanitize_package_key(&raw.raw_name, true);
         let candidate = if !short.is_empty() && base_counts.get(&short).copied().unwrap_or(0) == 1 {
             short
         } else {
-            let scoped = sanitize_key(&raw.raw_name, false);
+            let scoped = crate::init::sanitize_package_key(&raw.raw_name, false);
             if !scoped.is_empty() && !used.contains(&scoped) {
                 scoped
             } else {
-                sanitize_key(&raw.dir, false)
+                crate::init::sanitize_package_key(&raw.dir, false)
             }
         };
         let mut final_key = if candidate.is_empty() {
@@ -680,7 +657,7 @@ fn finalize_packages(raws: Vec<RawDiscovered>) -> Vec<DiscoveredPackage> {
             candidate
         };
         if used.contains(&final_key) {
-            let suffix = sanitize_key(&raw.dir, false);
+            let suffix = crate::init::sanitize_package_key(&raw.dir, false);
             final_key = format!("{final_key}-{suffix}");
         }
         used.insert(final_key.clone());
