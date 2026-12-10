@@ -4,12 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;
 use kazix_core::cascade::{CascadePlan, resolve_bumps};
-use kazix_core::changelog::{compute_deterministic_release, is_unversioned_only_note};
+use kazix_core::changelog::{
+    ChangelogMetadata, compute_deterministic_release_with_metadata, is_unversioned_only_note,
+};
 use kazix_core::check::{ChangeStatus, ChangedFile, level_for, touched_packages};
 use kazix_core::config::{
     AppConfig, BumpLevel, BumpTiming, CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH,
-    Config, directory_of, matches_glob, retired_json_config_error, retired_snapshot_config_error,
+    Config, ReleaseSource, directory_of, matches_glob, retired_json_config_error,
+    retired_snapshot_config_error,
 };
+use kazix_core::conventional::{CommitRecord, resolve_notes_from_commits};
 use kazix_core::file_commit::FileChange;
 use kazix_core::notes::{Note, is_valid_note_slug, note_name_of, parse_note};
 use kazix_core::pkl::{
@@ -293,34 +297,103 @@ async fn handle_push_payload(
         ));
     };
 
-    let tree_entries = rt
-        .github
-        .list_tree(&read_token, owner, repo, &base_commit.tree_sha)
-        .await?;
-    let notes_dir = directory_of(&cfg.notes);
-    let mut notes = Vec::new();
-    for entry in &tree_entries {
-        if !entry.path.starts_with(&notes_dir) {
-            continue;
-        }
-        let Some(name) = note_name_of(&cfg, &entry.path) else {
-            continue;
-        };
-        let Some(text) = rt
+    let mut explicit_notes = Vec::new();
+    if cfg.release.source != ReleaseSource::Commits {
+        let tree_entries = rt
             .github
-            .get_file(&read_token, owner, repo, &payload.after, &entry.path)
-            .await?
-        else {
-            continue;
-        };
-        let parsed = parse_note(&entry.path, name, &text, None)
-            .map_err(|e| AppError::BadRequest(format!("unreadable note {}: {e}", entry.path)))?;
-        notes.push(parsed);
+            .list_tree(&read_token, owner, repo, &base_commit.tree_sha)
+            .await?;
+        let notes_dir = directory_of(&cfg.notes);
+        for entry in &tree_entries {
+            if !entry.path.starts_with(&notes_dir) {
+                continue;
+            }
+            let Some(name) = note_name_of(&cfg, &entry.path) else {
+                continue;
+            };
+            let Some(text) = rt
+                .github
+                .get_file(&read_token, owner, repo, &payload.after, &entry.path)
+                .await?
+            else {
+                continue;
+            };
+            let parsed = parse_note(&entry.path, name, &text, None).map_err(|e| {
+                AppError::BadRequest(format!("unreadable note {}: {e}", entry.path))
+            })?;
+            explicit_notes.push(parsed);
+        }
     }
 
-    if notes.is_empty() {
-        return Ok(skipped_webhook("noop", "no pending kazix notes"));
-    }
+    let mut metadata = ChangelogMetadata {
+        repository_url: Some(format!("https://github.com/{owner}/{repo}")),
+        ..Default::default()
+    };
+
+    let notes = if cfg.release.source == ReleaseSource::Notes {
+        if explicit_notes.is_empty() {
+            return Ok(skipped_webhook("noop", "no pending kazix notes"));
+        }
+        explicit_notes
+    } else {
+        let tags = rt.github.list_tags(&read_token, owner, repo).await?;
+        let covered_packages: BTreeSet<&str> =
+            if cfg.release.source == ReleaseSource::NotesOrCommits {
+                explicit_notes
+                    .iter()
+                    .flat_map(|n| n.changes.keys().map(String::as_str))
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+        let skip_all_commits = cfg.release.source == ReleaseSource::NotesOrCommits
+            && cfg.is_single_release()
+            && explicit_notes
+                .iter()
+                .any(|n| !is_unversioned_only_note(&cfg, n));
+
+        let mut commit_cache: BTreeMap<Option<String>, Vec<CommitRecord>> = BTreeMap::new();
+        let mut commits_by_package: IndexMap<String, Vec<CommitRecord>> = IndexMap::new();
+
+        for (pkg_name, pkg_cfg) in &cfg.packages {
+            if pkg_cfg.version.is_none() {
+                continue;
+            }
+            let latest_tag = cfg.find_latest_package_tag(pkg_name, &tags);
+            if let Some(tag) = latest_tag {
+                metadata
+                    .previous_tags
+                    .insert(pkg_name.clone(), tag.to_owned());
+            }
+            if skip_all_commits || covered_packages.contains(pkg_name.as_str()) {
+                continue;
+            }
+            let cutoff = latest_tag
+                .map(str::to_owned)
+                .or_else(|| cfg.release.bootstrap_sha.clone());
+            let commits = if let Some(cached) = commit_cache.get(&cutoff) {
+                cached.clone()
+            } else {
+                let fetched = rt
+                    .github
+                    .list_commits_since(&read_token, owner, repo, cutoff.as_deref(), &payload.after)
+                    .await?;
+                commit_cache.insert(cutoff.clone(), fetched.clone());
+                fetched
+            };
+            commits_by_package.insert(pkg_name.clone(), commits);
+        }
+
+        let resolved = resolve_notes_from_commits(&cfg, &explicit_notes, &commits_by_package);
+        metadata.note_metadata = resolved.note_metadata;
+        if resolved.notes.is_empty() {
+            return Ok(skipped_webhook(
+                "noop",
+                "no pending kazix notes or conventional commits",
+            ));
+        }
+        resolved.notes
+    };
 
     let mut needed_paths: Vec<String> = Vec::new();
     for pkg in cfg.packages.values() {
@@ -348,11 +421,12 @@ async fn handle_push_payload(
     }
 
     let today = format_utc_date(rt.now_secs);
-    let computed = compute_deterministic_release(
+    let computed = compute_deterministic_release_with_metadata(
         &cfg,
         |p| file_cache.get(p).cloned().flatten(),
         &notes,
         &today,
+        &metadata,
     )
     .map_err(|errs| AppError::BadRequest(errs.join("; ")))?;
 

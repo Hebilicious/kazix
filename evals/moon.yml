@@ -1,0 +1,38 @@
+language: "unknown"
+layer: "automation"
+
+project:
+  title: "evals"
+  description: "End-to-end coding-agent evaluation harness verifying Kazix workflows in isolated fixture repositories."
+
+tasks:
+  check:
+    description: "Validate Nushell eval harness syntax and fail on diagnostics."
+    command: "nu"
+    args:
+      - "-c"
+      - "let diags = (nu --ide-check 50 run.nu | lines | each { from json } | where type == 'diagnostic'); if ($diags | is-not-empty) { print ($diags | to json --indent 2); exit 1 }"
+    inputs:
+      - "run.nu"
+    toolchains: ["system"]
+
+  test:
+    description: "Run all 4 Kazix agent eval scenarios in deterministic fixture mode."
+    command: "nu"
+    args: ["run.nu", "--runner", "fixture"]
+    inputs:
+      - "run.nu"
+      - "/skills/kazix/**/*"
+      - "/Cargo.toml"
+      - "/Cargo.lock"
+      - "/crates/kazix-core/src/**/*.rs"
+      - "/crates/kazix-cli/src/**/*.rs"
+    toolchains: ["system"]
+
+  live:
+    description: "Run Kazix agent eval scenarios against a live coding-agent CLI (muse, dsh, agy, or custom)."
+    command: "nu"
+    args: ["run.nu", "--runner", "muse"]
+    options:
+      cache: false
+    toolchains: ["system"]
