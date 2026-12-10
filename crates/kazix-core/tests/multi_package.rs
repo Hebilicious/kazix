@@ -205,6 +205,7 @@ fn multi_package_deterministic_compute_preserves_existing_changelog_entries() {
         kind: NoteKind::Feature,
         changes: [("sdk".to_owned(), BumpLevel::Minor)].into_iter().collect(),
         drops: vec![],
+        release_as: Default::default(),
     }];
 
     let computed = compute_deterministic_release(

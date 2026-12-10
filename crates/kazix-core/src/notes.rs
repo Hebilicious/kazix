@@ -7,6 +7,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{BumpLevel, Config, directory_of};
+use crate::versions::parse_semver;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -39,6 +40,12 @@ pub struct NoteDocument {
     pub changes: IndexMap<String, BumpLevel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drops: Vec<String>,
+    #[serde(
+        default,
+        rename = "releaseAs",
+        skip_serializing_if = "IndexMap::is_empty"
+    )]
+    pub release_as: IndexMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +58,12 @@ pub struct Note {
     pub changes: IndexMap<String, BumpLevel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drops: Vec<String>,
+    #[serde(
+        default,
+        rename = "releaseAs",
+        skip_serializing_if = "IndexMap::is_empty"
+    )]
+    pub release_as: IndexMap<String, String>,
 }
 
 fn note_slug_regex() -> &'static Regex {
@@ -88,6 +101,9 @@ pub fn parse_draft_note(path: &str, name: &str, text: &str) -> Result<Note, Stri
     if doc.details.as_deref().is_some_and(|d| d.trim().is_empty()) {
         return Err(format!("{path}: details must not be empty when provided"));
     }
+    for (pkg, ver) in &doc.release_as {
+        parse_semver(ver).map_err(|err| format!("{path}: releaseAs.{pkg}: {err}"))?;
+    }
     Ok(Note {
         name: name.to_owned(),
         summary: doc.summary,
@@ -95,6 +111,7 @@ pub fn parse_draft_note(path: &str, name: &str, text: &str) -> Result<Note, Stri
         kind: doc.kind,
         changes: doc.changes,
         drops: doc.drops,
+        release_as: doc.release_as,
     })
 }
 
@@ -105,7 +122,7 @@ pub fn parse_note(
     config: Option<&Config>,
 ) -> Result<Note, String> {
     let draft = parse_draft_note(path, name, text)?;
-    if draft.changes.is_empty() {
+    if draft.changes.is_empty() && draft.release_as.is_empty() {
         return Err(format!(
             "{path}: changes names no package: run kazix version"
         ));
@@ -114,6 +131,7 @@ pub fn parse_note(
         let unknown: Vec<&str> = draft
             .changes
             .keys()
+            .chain(draft.release_as.keys())
             .filter(|pkg| !cfg.packages.contains_key(pkg.as_str()))
             .map(String::as_str)
             .collect();

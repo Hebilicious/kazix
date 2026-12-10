@@ -63,6 +63,7 @@ release {
             kind: NoteKind::Feature,
             changes: [("core".to_owned(), BumpLevel::Minor)].into_iter().collect(),
             drops: vec![],
+            release_as: IndexMap::new(),
         },
         Note {
             name: "eof-fix".into(),
@@ -71,6 +72,7 @@ release {
             kind: NoteKind::Fix,
             changes: [("core".to_owned(), BumpLevel::Patch)].into_iter().collect(),
             drops: vec![],
+            release_as: IndexMap::new(),
         },
     ];
 
@@ -177,6 +179,7 @@ release {
             .into_iter()
             .collect(),
         drops: vec![],
+        release_as: IndexMap::new(),
     }];
 
     let computed = compute_deterministic_release_with_metadata(
@@ -287,6 +290,7 @@ release {
             .into_iter()
             .collect(),
         drops: vec![],
+        release_as: IndexMap::new(),
     }];
 
     let mut note_metadata = IndexMap::new();

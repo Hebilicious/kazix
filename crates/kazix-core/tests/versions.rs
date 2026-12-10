@@ -1,7 +1,14 @@
 use std::collections::HashMap;
 
-use kazix_core::config::{BumpLevel, VersionFile, parse_config};
-use kazix_core::versions::{bumped_version, check_versions, read_version, write_version};
+use kazix_core::blocks::compare_versions;
+use kazix_core::changelog::{ReleasePlanOptions, plan_release_with};
+use kazix_core::config::{BumpLevel, PreMajorConfig, VersionFile, parse_config};
+use kazix_core::notes::{Note, NoteKind};
+use kazix_core::pkl::eval_pkl_source;
+use kazix_core::versions::{
+    BumpOptions, VersionTarget, bumped_version, bumped_version_with, check_versions,
+    format_snapshot_version, graduate_version, parse_semver, read_version, write_version,
+};
 use proptest::prelude::*;
 
 #[test]
@@ -135,6 +142,243 @@ fn versions_bumps_semver_levels() {
         bumped_version("1.2.3", Some(BumpLevel::Major)).unwrap(),
         "2.0.0"
     );
+}
+
+#[test]
+fn versions_pre_major_rules_apply_only_when_configured_and_major_is_zero() {
+    let default_opts = BumpOptions::default();
+    assert_eq!(
+        bumped_version_with("0.2.3", Some(BumpLevel::Major), &default_opts).unwrap(),
+        "1.0.0"
+    );
+    assert_eq!(
+        bumped_version_with("0.2.3", Some(BumpLevel::Minor), &default_opts).unwrap(),
+        "0.3.0"
+    );
+
+    let major_as_minor = BumpOptions {
+        pre_major: PreMajorConfig {
+            major_as_minor: true,
+            minor_as_patch: false,
+        },
+        target: VersionTarget::Stable,
+    };
+    assert_eq!(
+        bumped_version_with("0.2.3", Some(BumpLevel::Major), &major_as_minor).unwrap(),
+        "0.3.0"
+    );
+    assert_eq!(
+        bumped_version_with("0.2.3", Some(BumpLevel::Minor), &major_as_minor).unwrap(),
+        "0.3.0"
+    );
+    assert_eq!(
+        bumped_version_with("1.2.3", Some(BumpLevel::Major), &major_as_minor).unwrap(),
+        "2.0.0"
+    );
+
+    let strict_pre_major = BumpOptions {
+        pre_major: PreMajorConfig {
+            major_as_minor: true,
+            minor_as_patch: true,
+        },
+        target: VersionTarget::Stable,
+    };
+    assert_eq!(
+        bumped_version_with("0.2.3", Some(BumpLevel::Major), &strict_pre_major).unwrap(),
+        "0.3.0"
+    );
+    assert_eq!(
+        bumped_version_with("0.2.3", Some(BumpLevel::Minor), &strict_pre_major).unwrap(),
+        "0.2.4"
+    );
+    assert_eq!(
+        bumped_version_with("0.2.3", Some(BumpLevel::Patch), &strict_pre_major).unwrap(),
+        "0.2.4"
+    );
+    assert_eq!(
+        bumped_version_with("1.2.3", Some(BumpLevel::Minor), &strict_pre_major).unwrap(),
+        "1.3.0"
+    );
+}
+
+#[test]
+fn versions_prerelease_channels_increment_promote_graduate_and_sort() {
+    assert!(parse_semver("1.3.0-alpha.0").is_ok());
+    assert!(parse_semver("1.3.0+build.1").is_err());
+
+    let alpha = BumpOptions {
+        pre_major: PreMajorConfig::default(),
+        target: VersionTarget::Prerelease("alpha".into()),
+    };
+    let beta = BumpOptions {
+        pre_major: PreMajorConfig::default(),
+        target: VersionTarget::Prerelease("beta".into()),
+    };
+    let stable = BumpOptions::default();
+
+    assert_eq!(
+        bumped_version_with("1.2.3", Some(BumpLevel::Minor), &alpha).unwrap(),
+        "1.3.0-alpha.0"
+    );
+    assert_eq!(
+        bumped_version_with("1.3.0-alpha.0", Some(BumpLevel::Patch), &alpha).unwrap(),
+        "1.3.0-alpha.1"
+    );
+    assert_eq!(
+        bumped_version_with("1.3.0-alpha.1", Some(BumpLevel::Minor), &alpha).unwrap(),
+        "1.3.0-alpha.2"
+    );
+    assert_eq!(
+        bumped_version_with("1.3.0-alpha.2", Some(BumpLevel::Major), &alpha).unwrap(),
+        "2.0.0-alpha.0"
+    );
+    assert_eq!(
+        bumped_version_with("1.3.0-alpha.2", Some(BumpLevel::Patch), &beta).unwrap(),
+        "1.3.0-beta.0"
+    );
+    assert!(
+        bumped_version_with("1.3.0-beta.0", Some(BumpLevel::Patch), &alpha)
+            .unwrap_err()
+            .contains("lower channel")
+    );
+
+    assert_eq!(
+        bumped_version_with("1.3.0-beta.0", Some(BumpLevel::Patch), &stable).unwrap(),
+        "1.3.0"
+    );
+    assert_eq!(
+        bumped_version_with("1.3.0-beta.0", Some(BumpLevel::Minor), &stable).unwrap(),
+        "1.3.0"
+    );
+    assert_eq!(
+        bumped_version_with("1.3.0-beta.0", Some(BumpLevel::Major), &stable).unwrap(),
+        "2.0.0"
+    );
+    assert_eq!(
+        bumped_version_with("2.0.0-rc.1", Some(BumpLevel::Major), &stable).unwrap(),
+        "2.0.0"
+    );
+    assert_eq!(graduate_version("1.3.0-rc.2").unwrap(), "1.3.0");
+
+    assert!(compare_versions("1.3.0-alpha.0", "1.3.0-alpha.1").is_lt());
+    assert!(compare_versions("1.3.0-alpha.1", "1.3.0-beta.0").is_lt());
+    assert!(compare_versions("1.3.0-beta.0", "1.3.0").is_lt());
+}
+
+#[test]
+fn versions_snapshot_and_explicit_overrides_work_across_config_notes_and_plan() {
+    let snap = format_snapshot_version(
+        "1.2.3",
+        Some(BumpLevel::Minor),
+        PreMajorConfig::default(),
+        "canary",
+        "20261210",
+    )
+    .unwrap();
+    assert_eq!(snap, "1.3.0-canary.20261210");
+
+    let snap_pre_major = bumped_version_with(
+        "0.4.2",
+        Some(BumpLevel::Major),
+        &BumpOptions {
+            pre_major: PreMajorConfig {
+                major_as_minor: true,
+                minor_as_patch: false,
+            },
+            target: VersionTarget::Snapshot {
+                tag: "canary".into(),
+                id: "abc1234".into(),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(snap_pre_major, "0.5.0-canary.abc1234");
+
+    let explicit = bumped_version_with(
+        "0.4.2",
+        Some(BumpLevel::Patch),
+        &BumpOptions {
+            pre_major: PreMajorConfig::default(),
+            target: VersionTarget::Explicit("1.0.0-rc.0".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(explicit, "1.0.0-rc.0");
+
+    let cfg = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = (module.npmPackage("packages/core")) {
+    prerelease = "beta"
+    releaseAs = "0.9.0"
+  }
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+release {
+  mode = "deterministic"
+  preMajor {
+    majorAsMinor = true
+    minorAsPatch = true
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let note = Note {
+        name: "bump-all".into(),
+        summary: "Breaking 0.x change.".into(),
+        details: None,
+        kind: NoteKind::Feature,
+        changes: [
+            ("core".to_owned(), BumpLevel::Patch),
+            ("cli".to_owned(), BumpLevel::Major),
+        ]
+        .into_iter()
+        .collect(),
+        drops: vec![],
+        release_as: Default::default(),
+    };
+    let read = |p: &str| match p {
+        "packages/core/package.json" => Some(r#"{"version":"0.2.0"}"#.to_owned()),
+        "packages/cli/package.json" => Some(r#"{"version":"0.3.1"}"#.to_owned()),
+        _ => None,
+    };
+
+    let plan = plan_release_with(
+        &cfg,
+        read,
+        std::slice::from_ref(&note),
+        &ReleasePlanOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(plan.packages[0].next_version, "0.9.0");
+    assert_eq!(plan.packages[1].next_version, "0.4.0");
+
+    let mut note_override = note.clone();
+    note_override
+        .release_as
+        .insert("cli".to_owned(), "1.0.0".to_owned());
+    let plan_note_override =
+        plan_release_with(&cfg, read, &[note_override], &ReleasePlanOptions::default()).unwrap();
+    assert_eq!(plan_note_override.packages[1].next_version, "1.0.0");
+
+    let cli_override = plan_release_with(
+        &cfg,
+        read,
+        &[note],
+        &ReleasePlanOptions {
+            version_overrides: [("core".to_owned(), "2.0.0-rc.0".to_owned())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(cli_override.packages[0].next_version, "2.0.0-rc.0");
 }
 
 proptest! {

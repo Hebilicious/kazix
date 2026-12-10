@@ -248,6 +248,7 @@ pub fn resolve_notes_from_commits(
                     kind: parsed.kind,
                     changes,
                     drops: Vec::new(),
+                    release_as: IndexMap::new(),
                 };
                 let meta = NoteMetadata {
                     commit: Some(commit.sha.clone()),

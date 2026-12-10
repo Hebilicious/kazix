@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-use crate::versions::parse_plain_semver;
+use crate::versions::parse_semver;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseSpan {
@@ -100,10 +100,9 @@ pub fn release_area_of(item: &[ReleaseSpan]) -> Option<&str> {
     }
 }
 
-/// Compares semantic versions; a version that does not parse as `major.minor.patch` sorts first.
 pub fn compare_versions(left: &str, right: &str) -> Ordering {
-    let parsed_left = parse_plain_semver(left).ok();
-    let parsed_right = parse_plain_semver(right).ok();
+    let parsed_left = parse_semver(left).ok();
+    let parsed_right = parse_semver(right).ok();
     match (parsed_left, parsed_right) {
         (Some(a), Some(b)) => a.cmp(&b),
         (None, Some(_)) => Ordering::Less,

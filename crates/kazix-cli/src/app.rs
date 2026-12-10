@@ -12,9 +12,9 @@ use kazix_core::app_module_files::{
     AppModuleReading, app_module_changes, differing_app_modules, read_app_modules,
 };
 use kazix_core::branch_version::write_versions;
-use kazix_core::changelog::plan_release;
+use kazix_core::changelog::{ReleasePlanOptions, plan_release_with};
 use kazix_core::check::BranchCheckOutcome;
-use kazix_core::config::{BumpLevel, ReleaseMode};
+use kazix_core::config::{BumpLevel, Config, ReleaseMode};
 use kazix_core::file_commit::commit_files;
 use kazix_core::note_add::{AddNoteInput, add_note};
 use kazix_core::note_drop::drop_note;
@@ -22,7 +22,7 @@ use kazix_core::notes::{Note, NoteKind};
 use kazix_core::refusals::Refusable;
 use kazix_core::release::{parse_release, release_path_for, source_fingerprint_of};
 use kazix_core::repository::Repository;
-use kazix_core::versions::check_versions;
+use kazix_core::versions::{check_versions, parse_semver};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -134,6 +134,12 @@ pub struct NoteSchema {
     pub changes: BTreeMap<String, BumpLevelSchema>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drops: Vec<String>,
+    #[serde(
+        default,
+        rename = "releaseAs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub release_as: BTreeMap<String, String>,
 }
 
 impl From<Note> for NoteSchema {
@@ -149,6 +155,7 @@ impl From<Note> for NoteSchema {
                 .map(|(k, v)| (k, v.into()))
                 .collect(),
             drops: note.drops,
+            release_as: note.release_as.into_iter().collect(),
         }
     }
 }
@@ -184,6 +191,8 @@ pub struct NoteAddInput {
     pub base: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
+    #[serde(default, rename = "release-as", skip_serializing_if = "Vec::is_empty")]
+    pub release_as: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -246,6 +255,13 @@ pub struct VersionsWriteOutput {
 pub struct ReleasePlanInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<ReleaseModeSchema>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prerelease: Option<String>,
+    pub graduate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+    #[serde(rename = "set-version", default, skip_serializing_if = "Vec::is_empty")]
+    pub set_version: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -280,6 +296,13 @@ pub struct ReleaseAcceptInput {
     pub mode: Option<ReleaseModeSchema>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prerelease: Option<String>,
+    pub graduate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+    #[serde(rename = "set-version", default, skip_serializing_if = "Vec::is_empty")]
+    pub set_version: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -434,7 +457,10 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     .failures::<KazixFailure>()
     .run(|input, call| async move {
         let repo = open_repo(call.context())?;
+        let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
         let changes = parse_changes_specs(&input.changes).map_err(|e| refusal(vec![e]))?;
+        let release_as = parse_version_override_specs(&config, &input.release_as, "--release-as")
+            .map_err(|e| refusal(vec![e]))?;
         let added = from_refusable(add_note(
             &repo,
             AddNoteInput {
@@ -444,6 +470,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
                 details: input.details,
                 base: input.base,
                 changes,
+                release_as,
             },
         ))?;
         Ok(NoteAddOutput {
@@ -556,13 +583,17 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         let (resolved, _) = repo
             .resolve_release_notes(&config, "HEAD")
             .map_err(refusal)?;
-        let plan = plan_release(
+        let options = build_release_plan_options(
             &config,
-            |p| repo.file_in_tree(p),
-            &resolved.notes,
             input.mode.map(Into::into),
+            input.prerelease,
+            input.graduate,
+            input.snapshot,
+            &input.set_version,
         )
-        .map_err(refusal)?;
+        .map_err(|e| refusal(vec![e]))?;
+        let plan = plan_release_with(&config, |p| repo.file_in_tree(p), &resolved.notes, &options)
+            .map_err(refusal)?;
         Ok(ReleasePlanOutput {
             has_release: plan.has_release,
             packages: plan
@@ -596,9 +627,19 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     .failures::<KazixFailure>()
     .run(|input, call| async move {
         let repo = open_repo(call.context())?;
-        let accepted = from_refusable(kazix_core::release_acceptance::accept_release(
-            &repo,
+        let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
+        let options = build_release_plan_options(
+            &config,
             input.mode.map(Into::into),
+            input.prerelease,
+            input.graduate,
+            input.snapshot,
+            &input.set_version,
+        )
+        .map_err(|e| refusal(vec![e]))?;
+        let accepted = from_refusable(kazix_core::release_acceptance::accept_release_with(
+            &repo,
+            &options,
             input.date.as_deref(),
         ))?;
         Ok(ReleaseAcceptOutput {
@@ -922,4 +963,104 @@ fn parse_changes_specs(specs: &[String]) -> Result<IndexMap<String, BumpLevel>, 
         }
     }
     Ok(map)
+}
+
+fn default_override_package(config: &Config) -> Option<&str> {
+    if let Some(pkg) = config.release.package.as_deref() {
+        return Some(pkg);
+    }
+    let mut versioned = config
+        .packages
+        .iter()
+        .filter(|(_, pkg)| pkg.version.is_some())
+        .map(|(name, _)| name.as_str());
+    let first = versioned.next()?;
+    if versioned.next().is_none() {
+        Some(first)
+    } else {
+        None
+    }
+}
+
+fn parse_version_override_specs(
+    config: &Config,
+    specs: &[String],
+    flag_name: &str,
+) -> Result<IndexMap<String, String>, String> {
+    let mut map = IndexMap::new();
+    for raw in specs {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        for part in trimmed.split(',') {
+            let entry = part.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let (pkg, ver) = match entry.split_once('=').or_else(|| entry.split_once(':')) {
+                Some((p, v)) => (p.trim().to_owned(), v.trim().to_owned()),
+                None => {
+                    let Some(default_pkg) = default_override_package(config) else {
+                        return Err(format!(
+                            "invalid {flag_name} entry `{entry}`: expected `<package>=<version>` in a multi-package repository"
+                        ));
+                    };
+                    (default_pkg.to_owned(), entry.to_owned())
+                }
+            };
+            parse_semver(&ver)
+                .map_err(|err| format!("invalid {flag_name} version for `{pkg}`: {err}"))?;
+            map.insert(pkg, ver);
+        }
+    }
+    Ok(map)
+}
+
+fn utc_compact_timestamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let dt = time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(secs);
+    format!(
+        "{:04}{:02}{:02}{:02}{:02}{:02}",
+        dt.year(),
+        u8::from(dt.month()),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    )
+}
+
+fn build_release_plan_options(
+    config: &Config,
+    mode_override: Option<ReleaseMode>,
+    prerelease: Option<String>,
+    graduate: bool,
+    snapshot: Option<String>,
+    set_version: &[String],
+) -> Result<ReleasePlanOptions, String> {
+    if graduate && prerelease.is_some() {
+        return Err("--graduate and --prerelease cannot be combined".to_owned());
+    }
+    if graduate && snapshot.is_some() {
+        return Err("--graduate and --snapshot cannot be combined".to_owned());
+    }
+    if prerelease.is_some() && snapshot.is_some() {
+        return Err("--prerelease and --snapshot cannot be combined".to_owned());
+    }
+    let parsed_snapshot = snapshot.map(|raw| match raw.split_once(':') {
+        Some((tag, id)) => (tag.trim().to_owned(), id.trim().to_owned()),
+        None => (raw.trim().to_owned(), utc_compact_timestamp()),
+    });
+    let version_overrides = parse_version_override_specs(config, set_version, "--set-version")?;
+    Ok(ReleasePlanOptions {
+        mode_override,
+        prerelease,
+        graduate,
+        snapshot: parsed_snapshot,
+        version_overrides,
+    })
 }

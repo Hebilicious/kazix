@@ -128,6 +128,7 @@ release {
             .into_iter()
             .collect(),
         drops: vec![],
+        release_as: IndexMap::new(),
     }];
 
     let resolved =

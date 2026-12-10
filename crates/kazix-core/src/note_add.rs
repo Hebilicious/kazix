@@ -11,6 +11,7 @@ use crate::notes::{
 };
 use crate::refusals::Refusable;
 use crate::repository::{Repository, collect_note_set};
+use crate::versions::parse_semver;
 
 #[derive(Debug, Clone)]
 pub struct AddNoteInput {
@@ -20,6 +21,7 @@ pub struct AddNoteInput {
     pub details: Option<String>,
     pub base: Option<String>,
     pub changes: IndexMap<String, BumpLevel>,
+    pub release_as: IndexMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,6 +65,7 @@ pub fn add_note(repo: &Repository, input: AddNoteInput) -> Refusable<AddedNote> 
     let unknown: Vec<&str> = input
         .changes
         .keys()
+        .chain(input.release_as.keys())
         .filter(|pkg| !config.packages.contains_key(pkg.as_str()))
         .map(String::as_str)
         .collect();
@@ -71,6 +74,11 @@ pub fn add_note(repo: &Repository, input: AddNoteInput) -> Refusable<AddedNote> 
             "{path}: changes names {}, which config does not configure",
             unknown.join(", ")
         )]);
+    }
+    for (pkg, ver) in &input.release_as {
+        if let Err(err) = parse_semver(ver) {
+            return Refusable::Refused(vec![format!("{path}: releaseAs.{pkg}: {err}")]);
+        }
     }
 
     let base_ref = input.base.as_deref().unwrap_or(&config.base);
@@ -113,6 +121,9 @@ pub fn add_note(repo: &Repository, input: AddNoteInput) -> Refusable<AddedNote> 
             filled.push(pkg.clone());
         }
     }
+    for pkg in input.release_as.keys() {
+        final_changes.entry(pkg.clone()).or_insert(BumpLevel::Patch);
+    }
     filled.sort();
 
     if final_changes.is_empty() {
@@ -127,6 +138,7 @@ pub fn add_note(repo: &Repository, input: AddNoteInput) -> Refusable<AddedNote> 
         kind: input.kind,
         changes: final_changes.clone(),
         drops: Vec::new(),
+        release_as: input.release_as.clone(),
     };
     let note_text = match serialize_note_doc(&note_doc) {
         Ok(text) => text,
@@ -140,6 +152,7 @@ pub fn add_note(repo: &Repository, input: AddNoteInput) -> Refusable<AddedNote> 
         kind: input.kind,
         changes: final_changes,
         drops: Vec::new(),
+        release_as: input.release_as,
     };
 
     let mut branch_notes: Vec<Note> = readings

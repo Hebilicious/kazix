@@ -35,6 +35,7 @@ fn internal_notes_alone_do_not_trigger_a_release() {
             .into_iter()
             .collect(),
         drops: vec![],
+        release_as: Default::default(),
     }];
 
     let plan = plan_release(
@@ -80,6 +81,7 @@ fn internal_notes_fold_into_internal_section_and_consume_on_versioned_release() 
                 .into_iter()
                 .collect(),
             drops: vec![],
+            release_as: Default::default(),
         },
         Note {
             name: "fix-bug".into(),
@@ -90,6 +92,7 @@ fn internal_notes_fold_into_internal_section_and_consume_on_versioned_release() 
                 .into_iter()
                 .collect(),
             drops: vec![],
+            release_as: Default::default(),
         },
     ];
 
