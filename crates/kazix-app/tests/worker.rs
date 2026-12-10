@@ -746,122 +746,81 @@ impl HttpTransport for MockHttpTransport {
     }
 }
 
+fn tree_resp(truncated: bool, items: &[(&str, &str, &str)]) -> HttpResponse {
+    let tree: Vec<_> = items
+        .iter()
+        .map(|(path, kind, sha)| {
+            let mode = if *kind == "tree" { "040000" } else { "100644" };
+            serde_json::json!({ "path": path, "mode": mode, "type": kind, "sha": sha })
+        })
+        .collect();
+    HttpResponse {
+        status: 200,
+        body: serde_json::json!({ "truncated": truncated, "tree": tree }).to_string(),
+    }
+}
+
 #[tokio::test]
 async fn list_tree_falls_back_to_notes_directory_traversal_when_truncated() {
-    let mut responses = BTreeMap::new();
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/big-repo/git/trees/root-tree-1?recursive=1"
-            .to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!({
-                "truncated": true,
-                "tree": [
-                    { "path": "README.md", "mode": "100644", "type": "blob", "sha": "readme-sha" }
-                ]
-            })
-            .to_string(),
-        },
-    );
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/big-repo/git/trees/root-tree-1".to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!({
-                "truncated": false,
-                "tree": [
-                    { "path": "README.md", "mode": "100644", "type": "blob", "sha": "readme-sha" },
-                    { "path": ".kazix", "mode": "040000", "type": "tree", "sha": "kazix-tree-1" }
-                ]
-            })
-            .to_string(),
-        },
-    );
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/big-repo/git/trees/kazix-tree-1".to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!({
-                "truncated": false,
-                "tree": [
-                    { "path": "notes", "mode": "040000", "type": "tree", "sha": "notes-tree-1" }
-                ]
-            })
-            .to_string(),
-        },
-    );
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/big-repo/git/trees/notes-tree-1".to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!({
-                "truncated": false,
-                "tree": [
-                    { "path": "add-cache.json", "mode": "100644", "type": "blob", "sha": "note-sha-1" },
-                    { "path": "fix-race.json", "mode": "100644", "type": "blob", "sha": "note-sha-2" }
-                ]
-            })
-            .to_string(),
-        },
-    );
-
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/big-repo/git/trees/root-tree-2?recursive=1"
-            .to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!({
-                "truncated": true,
-                "tree": [
-                    { "path": ".kazix/notes", "mode": "040000", "type": "tree", "sha": "notes-tree-2" },
-                    { "path": ".kazix/notes/existing.json", "mode": "100644", "type": "blob", "sha": "note-sha-a" }
-                ]
-            })
-            .to_string(),
-        },
-    );
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/big-repo/git/trees/notes-tree-2".to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!({
-                "truncated": false,
-                "tree": [
-                    { "path": "existing.json", "mode": "100644", "type": "blob", "sha": "note-sha-a" },
-                    { "path": "missed.json", "mode": "100644", "type": "blob", "sha": "note-sha-b" }
-                ]
-            })
-            .to_string(),
-        },
-    );
-
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/big-repo/git/trees/root-tree-3?recursive=1"
-            .to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!({
-                "truncated": true,
-                "tree": [
-                    { "path": "README.md", "mode": "100644", "type": "blob", "sha": "readme-sha" }
-                ]
-            })
-            .to_string(),
-        },
-    );
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/big-repo/git/trees/root-tree-3".to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!({
-                "truncated": false,
-                "tree": [
-                    { "path": "README.md", "mode": "100644", "type": "blob", "sha": "readme-sha" }
-                ]
-            })
-            .to_string(),
-        },
-    );
+    let base = "https://api.github.com/repos/Hebilicious/big-repo/git/trees";
+    let responses = BTreeMap::from([
+        (
+            format!("{base}/root-tree-1?recursive=1"),
+            tree_resp(true, &[("README.md", "blob", "readme-sha")]),
+        ),
+        (
+            format!("{base}/root-tree-1"),
+            tree_resp(
+                false,
+                &[
+                    ("README.md", "blob", "readme-sha"),
+                    (".kazix", "tree", "kazix-tree-1"),
+                ],
+            ),
+        ),
+        (
+            format!("{base}/kazix-tree-1"),
+            tree_resp(false, &[("notes", "tree", "notes-tree-1")]),
+        ),
+        (
+            format!("{base}/notes-tree-1"),
+            tree_resp(
+                false,
+                &[
+                    ("add-cache.json", "blob", "note-sha-1"),
+                    ("fix-race.json", "blob", "note-sha-2"),
+                ],
+            ),
+        ),
+        (
+            format!("{base}/root-tree-2?recursive=1"),
+            tree_resp(
+                true,
+                &[
+                    (".kazix/notes", "tree", "notes-tree-2"),
+                    (".kazix/notes/existing.json", "blob", "note-sha-a"),
+                ],
+            ),
+        ),
+        (
+            format!("{base}/notes-tree-2"),
+            tree_resp(
+                false,
+                &[
+                    ("existing.json", "blob", "note-sha-a"),
+                    ("missed.json", "blob", "note-sha-b"),
+                ],
+            ),
+        ),
+        (
+            format!("{base}/root-tree-3?recursive=1"),
+            tree_resp(true, &[("README.md", "blob", "readme-sha")]),
+        ),
+        (
+            format!("{base}/root-tree-3"),
+            tree_resp(false, &[("README.md", "blob", "readme-sha")]),
+        ),
+    ]);
 
     let state = Arc::new(Mutex::new(MockHttpState {
         responses,
