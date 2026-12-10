@@ -79,6 +79,8 @@ pub struct IssueComment {
     pub body: String,
     #[serde(default)]
     pub html_url: Option<String>,
+    #[serde(default)]
+    pub is_bot: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1019,6 +1021,7 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         let encoded_base = urlencoding::encode(base);
         let encoded_head = urlencoding::encode(head);
         let path = format!("/repos/{owner}/{repo}/compare/{encoded_base}...{encoded_head}");
+        let missing_msg = format!("GitHub compare {base}...{head} not found");
         Box::pin(async move {
             #[derive(Deserialize)]
             struct CompareResp {
@@ -1034,7 +1037,9 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                     None,
                 )
                 .await?;
-            Ok(parsed.map(|r| r.files).unwrap_or_default())
+            parsed
+                .map(|r| r.files)
+                .ok_or(AppError::Upstream(missing_msg))
         })
     }
 
@@ -1046,8 +1051,14 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         issue_number: u64,
     ) -> BoxFuture<'_, Vec<IssueComment>> {
         let tok = token.to_owned();
-        let path = format!("/repos/{owner}/{repo}/issues/{issue_number}/comments?per_page=100");
+        let owner = owner.to_owned();
+        let repo = repo.to_owned();
         Box::pin(async move {
+            #[derive(Deserialize)]
+            struct CommentUser {
+                #[serde(default, rename = "type")]
+                kind: Option<String>,
+            }
             #[derive(Deserialize)]
             struct RawComment {
                 id: u64,
@@ -1055,25 +1066,36 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                 body: Option<String>,
                 #[serde(default)]
                 html_url: Option<String>,
+                #[serde(default)]
+                user: Option<CommentUser>,
             }
-            let (_, parsed): (u16, Option<Vec<RawComment>>) = self
-                .github_request::<(), Vec<RawComment>>(
-                    HttpMethod::Get,
-                    &path,
-                    Some(&tok),
-                    "application/vnd.github+json",
-                    None,
-                )
-                .await?;
-            Ok(parsed
-                .unwrap_or_default()
-                .into_iter()
-                .map(|c| IssueComment {
+            let mut comments = Vec::new();
+            for page in 1..=10u32 {
+                let path = format!(
+                    "/repos/{owner}/{repo}/issues/{issue_number}/comments?per_page=100&page={page}"
+                );
+                let (_, parsed): (u16, Option<Vec<RawComment>>) = self
+                    .github_request::<(), Vec<RawComment>>(
+                        HttpMethod::Get,
+                        &path,
+                        Some(&tok),
+                        "application/vnd.github+json",
+                        None,
+                    )
+                    .await?;
+                let batch = parsed.unwrap_or_default();
+                let count = batch.len();
+                comments.extend(batch.into_iter().map(|c| IssueComment {
                     id: c.id,
                     body: c.body.unwrap_or_default(),
                     html_url: c.html_url,
-                })
-                .collect())
+                    is_bot: c.user.and_then(|u| u.kind).as_deref() == Some("Bot"),
+                }));
+                if count < 100 {
+                    break;
+                }
+            }
+            Ok(comments)
         })
     }
 

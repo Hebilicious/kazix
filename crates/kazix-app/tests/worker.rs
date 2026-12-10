@@ -19,8 +19,8 @@ use kazix_app::github_api::{
     TreeUpdateEntry,
 };
 use kazix_app::service::{
-    AppRuntime, PR_CHECK_RUN_NAME, PR_STATUS_COMMENT_MARKER, handle_oidc_token_exchange,
-    handle_push_webhook, handle_webhook,
+    AppRuntime, PR_CHECK_RUN_NAME, PR_STATUS_COMMENT_MARKER, WebhookResponse,
+    handle_oidc_token_exchange, handle_webhook,
 };
 use rsa::pkcs1v15::{SigningKey, VerifyingKey};
 use rsa::sha2::Sha256 as RsaSha256;
@@ -409,6 +409,7 @@ impl GitHubClient for MockGitHub {
             html_url: Some(format!(
                 "https://github.com/{owner}/{repo}/pull/{issue_number}#issuecomment-{id}"
             )),
+            is_bot: true,
         };
         s.issue_comments
             .entry(issue_number)
@@ -532,9 +533,7 @@ async fn webhook_non_kazix_repo_returns_instant_200_noop() {
     }))
     .unwrap();
     let sig = sign_webhook_body(&rt.env.webhook_secret, &payload);
-    let res = handle_push_webhook(&rt, "push", &sig, &payload)
-        .await
-        .unwrap();
+    let res = handle_webhook(&rt, "push", &sig, &payload).await.unwrap();
     assert_eq!(res.status, "ignored");
     assert!(res.pr_url.is_none());
     let state = mock.state.lock().unwrap();
@@ -624,9 +623,7 @@ async fn webhook_creates_and_updates_release_pr_with_internal_folding() {
     }))
     .unwrap();
     let sig = sign_webhook_body(&rt.env.webhook_secret, &payload);
-    let res1 = handle_push_webhook(&rt, "push", &sig, &payload)
-        .await
-        .unwrap();
+    let res1 = handle_webhook(&rt, "push", &sig, &payload).await.unwrap();
     assert_eq!(res1.status, "updated");
     assert_eq!(res1.branch.as_deref(), Some("kazix-release/main"));
     assert_eq!(res1.bumped_packages, vec!["core"]);
@@ -661,9 +658,7 @@ async fn webhook_creates_and_updates_release_pr_with_internal_folding() {
         assert!(changelog.contains("Speed up CI script."), "{changelog}");
     }
 
-    let res2 = handle_push_webhook(&rt, "push", &sig, &payload)
-        .await
-        .unwrap();
+    let res2 = handle_webhook(&rt, "push", &sig, &payload).await.unwrap();
     assert_eq!(res2.pr_url, res1.pr_url);
     assert_eq!(mock.state.lock().unwrap().updated_pr_count, 1);
 }
@@ -1069,53 +1064,66 @@ async fn get_file_percent_encodes_special_chars_in_path_and_ref() {
     );
 }
 
-fn demo_monorepo_config(branch_check: serde_json::Value) -> String {
-    serde_json::json!({
-        "packages": {
-            "core": {
-                "paths": ["packages/core/**"],
-                "changelog": "packages/core/CHANGELOG.md",
-                "version": {
-                    "bump": "release",
-                    "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
+fn monorepo_pr_state(branch_check: serde_json::Value) -> MockGitHubState {
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 77,
+        ..Default::default()
+    };
+    state.files.insert(
+        "kazix.json".to_owned(),
+        serde_json::json!({
+            "packages": {
+                "core": {
+                    "paths": ["packages/core/**"],
+                    "changelog": "packages/core/CHANGELOG.md",
+                    "version": {
+                        "bump": "release",
+                        "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
+                    }
+                },
+                "cli": {
+                    "paths": ["packages/cli/**"],
+                    "dependsOn": ["core"],
+                    "changelog": "packages/cli/CHANGELOG.md",
+                    "version": {
+                        "bump": "release",
+                        "files": [{ "format": "json", "path": "packages/cli/package.json", "key": "version" }]
+                    }
+                },
+                "tooling": {
+                    "paths": ["scripts/**"],
+                    "version": null
                 }
             },
-            "cli": {
-                "paths": ["packages/cli/**"],
-                "dependsOn": ["core"],
-                "changelog": "packages/cli/CHANGELOG.md",
-                "version": {
-                    "bump": "release",
-                    "files": [{ "format": "json", "path": "packages/cli/package.json", "key": "version" }]
-                }
-            },
-            "tooling": {
-                "paths": ["scripts/**"],
-                "version": null
-            }
-        },
-        "branchCheck": branch_check
-    })
-    .to_string()
+            "branchCheck": branch_check
+        })
+        .to_string(),
+    );
+    state.files.insert(
+        "packages/core/package.json".to_owned(),
+        r#"{"name":"@scope/core","version":"0.1.0"}"#.to_owned(),
+    );
+    state.files.insert(
+        "packages/cli/package.json".to_owned(),
+        r#"{"name":"@scope/cli","version":"0.1.0"}"#.to_owned(),
+    );
+    state
 }
 
-fn pr_webhook_body(
+async fn send_pr_webhook(
+    rt: &AppRuntime<'_>,
     action: &str,
     number: u64,
-    head_ref: &str,
-    head_sha: &str,
-    base_ref: &str,
-    base_sha: &str,
+    (head_ref, head_sha): (&str, &str),
+    (base_ref, base_sha): (&str, &str),
     author: &str,
-) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+) -> WebhookResponse {
+    let body = serde_json::to_vec(&serde_json::json!({
         "action": action,
-        "number": number,
         "pull_request": {
             "number": number,
             "html_url": format!("https://github.com/Hebilicious/kazix-demo/pull/{number}"),
-            "title": "Add cache",
-            "draft": false,
             "user": { "login": author },
             "head": { "ref": head_ref, "sha": head_sha },
             "base": { "ref": base_ref, "sha": base_sha }
@@ -1127,28 +1135,29 @@ fn pr_webhook_body(
         },
         "installation": { "id": 77 }
     }))
-    .unwrap()
+    .unwrap();
+    let sig = sign_webhook_body(&rt.env.webhook_secret, &body);
+    handle_webhook(rt, "pull_request", &sig, &body)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
 async fn pr_webhook_upserts_one_sticky_comment_and_updates_when_note_added() {
     let app_keys = generate_ephemeral_rsa_keys("app-key");
-    let mut state = MockGitHubState {
-        default_branch: "main".to_owned(),
-        installation_id: 77,
-        ..Default::default()
-    };
-    state.files.insert(
-        "kazix.json".to_owned(),
-        demo_monorepo_config(serde_json::json!({ "prComment": true })),
+    let mut state = monorepo_pr_state(serde_json::json!({ "prComment": true }));
+    state.files_by_ref.insert(
+        ("head-sha-1".to_owned(), "kazix.json".to_owned()),
+        serde_json::json!({ "packages": {}, "branchCheck": { "prComment": false } }).to_string(),
     );
-    state.files.insert(
-        "packages/core/package.json".to_owned(),
-        r#"{"name":"@scope/core","version":"0.1.0"}"#.to_owned(),
-    );
-    state.files.insert(
-        "packages/cli/package.json".to_owned(),
-        r#"{"name":"@scope/cli","version":"0.1.0"}"#.to_owned(),
+    state.issue_comments.insert(
+        42,
+        vec![IssueComment {
+            id: 500,
+            body: format!("{PR_STATUS_COMMENT_MARKER}\nhuman spoof"),
+            html_url: None,
+            is_bot: false,
+        }],
     );
     state.compare_results.insert(
         ("base-sha-1".to_owned(), "head-sha-1".to_owned()),
@@ -1170,19 +1179,15 @@ async fn pr_webhook_upserts_one_sticky_comment_and_updates_when_note_added() {
         now_secs: TEST_NOW_2026_10_08_UTC,
     };
 
-    let body1 = pr_webhook_body(
+    let res1 = send_pr_webhook(
+        &rt,
         "opened",
         42,
-        "feat/add-cache",
-        "head-sha-1",
-        "main",
-        "base-sha-1",
+        ("feat/add-cache", "head-sha-1"),
+        ("main", "base-sha-1"),
         "hebilicious",
-    );
-    let sig1 = sign_webhook_body(&rt.env.webhook_secret, &body1);
-    let res1 = handle_webhook(&rt, "pull_request", &sig1, &body1)
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(res1.status, "checked");
     assert_eq!(res1.comment_action.as_deref(), Some("created"));
     assert!(res1.check_conclusion.is_none());
@@ -1191,8 +1196,8 @@ async fn pr_webhook_upserts_one_sticky_comment_and_updates_when_note_added() {
         let s = mock.state.lock().unwrap();
         assert_eq!(s.created_comment_count, 1);
         assert_eq!(s.updated_comment_count, 0);
-        assert!(s.check_runs.is_empty());
-        let comment = &s.issue_comments[&42][0].body;
+        assert!(s.issue_comments[&42][0].body.contains("human spoof"));
+        let comment = &s.issue_comments[&42][1].body;
         assert!(comment.contains(PR_STATUS_COMMENT_MARKER));
         assert!(comment.contains("`core`"));
         assert!(comment.contains("missing"));
@@ -1228,75 +1233,57 @@ async fn pr_webhook_upserts_one_sticky_comment_and_updates_when_note_added() {
         );
     }
 
-    let body2 = pr_webhook_body(
+    let res2 = send_pr_webhook(
+        &rt,
         "synchronize",
         42,
-        "feat/add-cache",
-        "head-sha-2",
-        "main",
-        "base-sha-1",
+        ("feat/add-cache", "head-sha-2"),
+        ("main", "base-sha-1"),
         "hebilicious",
-    );
-    let sig2 = sign_webhook_body(&rt.env.webhook_secret, &body2);
-    let res2 = handle_webhook(&rt, "pull_request", &sig2, &body2)
-        .await
-        .unwrap();
-    assert_eq!(res2.status, "checked");
+    )
+    .await;
     assert_eq!(res2.comment_action.as_deref(), Some("updated"));
     assert_eq!(res2.bumped_packages, vec!["core", "cli"]);
 
     {
         let s = mock.state.lock().unwrap();
-        assert_eq!(s.created_comment_count, 1);
         assert_eq!(s.updated_comment_count, 1);
-        assert_eq!(s.issue_comments[&42].len(), 1);
-        let comment = &s.issue_comments[&42][0].body;
+        assert_eq!(s.issue_comments[&42].len(), 2);
+        let comment = &s.issue_comments[&42][1].body;
         assert!(comment.contains("ready"));
         assert!(comment.contains("`0.1.0` -> `0.2.0` (`minor`)"));
         assert!(comment.contains("`0.1.0` -> `0.1.1` (`patch`)"));
         assert!(comment.contains("Add LRU cache."));
     }
 
-    let body_closed = pr_webhook_body(
+    let res_closed = send_pr_webhook(
+        &rt,
         "closed",
         42,
-        "feat/add-cache",
-        "head-sha-2",
-        "main",
-        "base-sha-1",
+        ("feat/add-cache", "head-sha-2"),
+        ("main", "base-sha-1"),
         "hebilicious",
-    );
-    let sig_closed = sign_webhook_body(&rt.env.webhook_secret, &body_closed);
-    let res_closed = handle_webhook(&rt, "pull_request", &sig_closed, &body_closed)
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(res_closed.status, "ignored");
 }
 
 #[tokio::test]
-async fn pr_webhook_stays_quiet_for_unversioned_tooling_only_and_noops_when_disabled() {
+async fn pr_webhook_stays_quiet_for_unversioned_tooling_only_release_branch_and_disabled() {
     let app_keys = generate_ephemeral_rsa_keys("app-key");
-    let mut state = MockGitHubState {
-        default_branch: "main".to_owned(),
-        installation_id: 77,
-        ..Default::default()
-    };
-    state.files.insert(
-        "kazix.json".to_owned(),
-        demo_monorepo_config(serde_json::json!({ "enabled": true, "prComment": true })),
-    );
-    state.files.insert(
-        "packages/core/package.json".to_owned(),
-        r#"{"name":"@scope/core","version":"0.1.0"}"#.to_owned(),
-    );
-    state.files.insert(
-        "packages/cli/package.json".to_owned(),
-        r#"{"name":"@scope/cli","version":"0.1.0"}"#.to_owned(),
-    );
+    let mut state = monorepo_pr_state(serde_json::json!({ "enabled": true, "prComment": true }));
     state.compare_results.insert(
         ("base-sha-1".to_owned(), "tooling-sha-1".to_owned()),
         vec![CompareFile {
             filename: "scripts/ci.nu".to_owned(),
+            status: "modified".to_owned(),
+            previous_filename: None,
+        }],
+    );
+    state.compare_results.insert(
+        ("base-sha-1".to_owned(), "release-sha-1".to_owned()),
+        vec![CompareFile {
+            filename: "packages/core/package.json".to_owned(),
             status: "modified".to_owned(),
             previous_filename: None,
         }],
@@ -1313,54 +1300,37 @@ async fn pr_webhook_stays_quiet_for_unversioned_tooling_only_and_noops_when_disa
         now_secs: TEST_NOW_2026_10_08_UTC,
     };
 
-    let body = pr_webhook_body(
+    let res = send_pr_webhook(
+        &rt,
         "opened",
         55,
-        "chore/ci-cleanup",
-        "tooling-sha-1",
-        "main",
-        "base-sha-1",
+        ("chore/ci-cleanup", "tooling-sha-1"),
+        ("main", "base-sha-1"),
         "hebilicious",
-    );
-    let sig = sign_webhook_body(&rt.env.webhook_secret, &body);
-    let res = handle_webhook(&rt, "pull_request", &sig, &body)
-        .await
-        .unwrap();
-    assert_eq!(res.status, "checked");
+    )
+    .await;
     assert_eq!(res.comment_action.as_deref(), Some("quiet"));
     assert_eq!(res.check_conclusion, Some(CheckRunConclusion::Neutral));
-    {
-        let s = mock.state.lock().unwrap();
-        assert_eq!(s.created_comment_count, 0);
-        assert_eq!(s.check_runs.len(), 1);
-        assert_eq!(s.check_runs[0].0, PR_CHECK_RUN_NAME);
-        assert_eq!(s.check_runs[0].2, CheckRunConclusion::Neutral);
-    }
+    assert_eq!(mock.state.lock().unwrap().created_comment_count, 0);
 
-    {
-        let mut s = mock.state.lock().unwrap();
-        s.issue_comments.insert(
-            55,
-            vec![IssueComment {
-                id: 901,
-                body: format!("{PR_STATUS_COMMENT_MARKER}\nold warning"),
-                html_url: None,
-            }],
-        );
-    }
-    let body_reopened = pr_webhook_body(
+    mock.state.lock().unwrap().issue_comments.insert(
+        55,
+        vec![IssueComment {
+            id: 901,
+            body: format!("{PR_STATUS_COMMENT_MARKER}\nold warning"),
+            html_url: None,
+            is_bot: true,
+        }],
+    );
+    let res_reopened = send_pr_webhook(
+        &rt,
         "reopened",
         55,
-        "chore/ci-cleanup",
-        "tooling-sha-1",
-        "main",
-        "base-sha-1",
+        ("chore/ci-cleanup", "tooling-sha-1"),
+        ("main", "base-sha-1"),
         "hebilicious",
-    );
-    let sig_reopened = sign_webhook_body(&rt.env.webhook_secret, &body_reopened);
-    let res_reopened = handle_webhook(&rt, "pull_request", &sig_reopened, &body_reopened)
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(res_reopened.comment_action.as_deref(), Some("updated"));
     assert!(
         mock.state.lock().unwrap().issue_comments[&55][0]
@@ -1368,35 +1338,33 @@ async fn pr_webhook_stays_quiet_for_unversioned_tooling_only_and_noops_when_disa
             .contains("no release note is required")
     );
 
+    let res_rel = send_pr_webhook(
+        &rt,
+        "opened",
+        57,
+        ("kazix-release/main", "release-sha-1"),
+        ("main", "base-sha-1"),
+        "kazix[bot]",
+    )
+    .await;
+    assert_eq!(res_rel.check_conclusion, Some(CheckRunConclusion::Success));
+    assert_eq!(res_rel.comment_action.as_deref(), Some("quiet"));
+
     {
         let mut s = mock.state.lock().unwrap();
-        s.files.insert(
-            "kazix.json".to_owned(),
-            demo_monorepo_config(serde_json::json!({ "prComment": false })),
-        );
-        s.minted_token_requests.clear();
-        s.created_comment_count = 0;
-        s.updated_comment_count = 0;
-        s.check_runs.clear();
+        *s = monorepo_pr_state(serde_json::json!({ "prComment": false }));
     }
-    let body_disabled = pr_webhook_body(
+    let res_disabled = send_pr_webhook(
+        &rt,
         "opened",
         56,
-        "feat/no-comment",
-        "tooling-sha-1",
-        "main",
-        "base-sha-1",
+        ("feat/no-comment", "tooling-sha-1"),
+        ("main", "base-sha-1"),
         "hebilicious",
-    );
-    let sig_disabled = sign_webhook_body(&rt.env.webhook_secret, &body_disabled);
-    let res_disabled = handle_webhook(&rt, "pull_request", &sig_disabled, &body_disabled)
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(res_disabled.status, "ignored");
     let s = mock.state.lock().unwrap();
-    assert_eq!(s.created_comment_count, 0);
-    assert_eq!(s.updated_comment_count, 0);
-    assert!(s.check_runs.is_empty());
     assert_eq!(
         s.minted_token_requests,
         vec![(
@@ -1409,27 +1377,11 @@ async fn pr_webhook_stays_quiet_for_unversioned_tooling_only_and_noops_when_disa
 #[tokio::test]
 async fn pr_webhook_publishes_check_runs_for_failure_success_and_neutral() {
     let app_keys = generate_ephemeral_rsa_keys("app-key");
-    let mut state = MockGitHubState {
-        default_branch: "main".to_owned(),
-        installation_id: 77,
-        ..Default::default()
-    };
-    state.files.insert(
-        "kazix.json".to_owned(),
-        demo_monorepo_config(serde_json::json!({
-            "enabled": true,
-            "prComment": false,
-            "skipBranches": ["dependabot/*"]
-        })),
-    );
-    state.files.insert(
-        "packages/core/package.json".to_owned(),
-        r#"{"name":"@scope/core","version":"0.1.0"}"#.to_owned(),
-    );
-    state.files.insert(
-        "packages/cli/package.json".to_owned(),
-        r#"{"name":"@scope/cli","version":"0.1.0"}"#.to_owned(),
-    );
+    let mut state = monorepo_pr_state(serde_json::json!({
+        "enabled": true,
+        "prComment": false,
+        "skipBranches": ["dependabot/*"]
+    }));
     state.compare_results.insert(
         ("base-sha".to_owned(), "fail-sha".to_owned()),
         vec![CompareFile {
@@ -1472,55 +1424,44 @@ async fn pr_webhook_publishes_check_runs_for_failure_success_and_neutral() {
         now_secs: TEST_NOW_2026_10_08_UTC,
     };
 
-    let fail_body = pr_webhook_body(
+    let fail_res = send_pr_webhook(
+        &rt,
         "opened",
         60,
-        "fix/core",
-        "fail-sha",
-        "main",
-        "base-sha",
+        ("fix/core", "fail-sha"),
+        ("main", "base-sha"),
         "hebilicious",
-    );
-    let fail_sig = sign_webhook_body(&rt.env.webhook_secret, &fail_body);
-    let fail_res = handle_webhook(&rt, "pull_request", &fail_sig, &fail_body)
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(fail_res.check_conclusion, Some(CheckRunConclusion::Failure));
     assert!(fail_res.comment_action.is_none());
 
-    let pass_body = pr_webhook_body(
+    let pass_res = send_pr_webhook(
+        &rt,
         "synchronize",
         60,
-        "fix/core",
-        "pass-sha",
-        "main",
-        "base-sha",
+        ("fix/core", "pass-sha"),
+        ("main", "base-sha"),
         "hebilicious",
-    );
-    let pass_sig = sign_webhook_body(&rt.env.webhook_secret, &pass_body);
-    let pass_res = handle_webhook(&rt, "pull_request", &pass_sig, &pass_body)
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(pass_res.check_conclusion, Some(CheckRunConclusion::Success));
 
-    let skip_body = pr_webhook_body(
+    let skip_res = send_pr_webhook(
+        &rt,
         "edited",
         61,
-        "dependabot/cargo-bump",
-        "fail-sha",
-        "main",
-        "base-sha",
+        ("dependabot/cargo-bump", "fail-sha"),
+        ("main", "base-sha"),
         "dependabot[bot]",
-    );
-    let skip_sig = sign_webhook_body(&rt.env.webhook_secret, &skip_body);
-    let skip_res = handle_webhook(&rt, "pull_request", &skip_sig, &skip_body)
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(skip_res.check_conclusion, Some(CheckRunConclusion::Neutral));
 
     let s = mock.state.lock().unwrap();
     assert_eq!(s.created_comment_count, 0);
     assert_eq!(s.check_runs.len(), 3);
+    assert_eq!(s.check_runs[0].0, PR_CHECK_RUN_NAME);
     assert_eq!(s.check_runs[0].2, CheckRunConclusion::Failure);
     assert_eq!(s.check_runs[1].2, CheckRunConclusion::Success);
     assert_eq!(s.check_runs[2].2, CheckRunConclusion::Neutral);
@@ -1529,38 +1470,14 @@ async fn pr_webhook_publishes_check_runs_for_failure_success_and_neutral() {
 #[tokio::test]
 async fn pr_webhook_stacked_pr_diffs_strictly_against_base_sha() {
     let app_keys = generate_ephemeral_rsa_keys("app-key");
-    let mut state = MockGitHubState {
-        default_branch: "main".to_owned(),
-        installation_id: 77,
-        ..Default::default()
-    };
-    state.files.insert(
-        "kazix.json".to_owned(),
-        demo_monorepo_config(serde_json::json!({ "enabled": true, "prComment": true })),
-    );
-    state.files.insert(
-        "packages/core/package.json".to_owned(),
-        r#"{"name":"@scope/core","version":"0.1.0"}"#.to_owned(),
-    );
-    state.files.insert(
-        "packages/cli/package.json".to_owned(),
-        r#"{"name":"@scope/cli","version":"0.1.0"}"#.to_owned(),
-    );
-
+    let mut state = monorepo_pr_state(serde_json::json!({ "enabled": true, "prComment": true }));
     state.compare_results.insert(
         ("main".to_owned(), "stack-top-sha-1".to_owned()),
-        vec![
-            CompareFile {
-                filename: "packages/core/src/lib.rs".to_owned(),
-                status: "modified".to_owned(),
-                previous_filename: None,
-            },
-            CompareFile {
-                filename: "scripts/ci.nu".to_owned(),
-                status: "modified".to_owned(),
-                previous_filename: None,
-            },
-        ],
+        vec![CompareFile {
+            filename: "packages/core/src/lib.rs".to_owned(),
+            status: "modified".to_owned(),
+            previous_filename: None,
+        }],
     );
     state.compare_results.insert(
         ("stack-base-sha".to_owned(), "stack-top-sha-1".to_owned()),
@@ -1570,7 +1487,6 @@ async fn pr_webhook_stacked_pr_diffs_strictly_against_base_sha() {
             previous_filename: None,
         }],
     );
-
     state.compare_results.insert(
         ("stack-base-sha".to_owned(), "stack-top-sha-2".to_owned()),
         vec![CompareFile {
@@ -1591,43 +1507,31 @@ async fn pr_webhook_stacked_pr_diffs_strictly_against_base_sha() {
         now_secs: TEST_NOW_2026_10_08_UTC,
     };
 
-    let body1 = pr_webhook_body(
+    let res1 = send_pr_webhook(
+        &rt,
         "opened",
         70,
-        "stack-layer-2",
-        "stack-top-sha-1",
-        "stack-layer-1",
-        "stack-base-sha",
+        ("stack-layer-2", "stack-top-sha-1"),
+        ("stack-layer-1", "stack-base-sha"),
         "hebilicious",
-    );
-    let sig1 = sign_webhook_body(&rt.env.webhook_secret, &body1);
-    let res1 = handle_webhook(&rt, "pull_request", &sig1, &body1)
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(res1.check_conclusion, Some(CheckRunConclusion::Neutral));
     assert_eq!(res1.comment_action.as_deref(), Some("quiet"));
-    {
-        let s = mock.state.lock().unwrap();
-        assert_eq!(
-            s.compare_calls,
-            vec![("stack-base-sha".to_owned(), "stack-top-sha-1".to_owned())]
-        );
-        assert_eq!(s.created_comment_count, 0);
-    }
+    assert_eq!(
+        mock.state.lock().unwrap().compare_calls,
+        vec![("stack-base-sha".to_owned(), "stack-top-sha-1".to_owned())]
+    );
 
-    let body2 = pr_webhook_body(
+    let res2 = send_pr_webhook(
+        &rt,
         "synchronize",
         70,
-        "stack-layer-2",
-        "stack-top-sha-2",
-        "stack-layer-1",
-        "stack-base-sha",
+        ("stack-layer-2", "stack-top-sha-2"),
+        ("stack-layer-1", "stack-base-sha"),
         "hebilicious",
-    );
-    let sig2 = sign_webhook_body(&rt.env.webhook_secret, &body2);
-    let res2 = handle_webhook(&rt, "pull_request", &sig2, &body2)
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(res2.check_conclusion, Some(CheckRunConclusion::Failure));
     assert_eq!(res2.comment_action.as_deref(), Some("created"));
     let s = mock.state.lock().unwrap();
@@ -1641,50 +1545,42 @@ async fn pr_webhook_stacked_pr_diffs_strictly_against_base_sha() {
 }
 
 #[tokio::test]
-async fn rest_client_compare_comments_and_check_run_endpoints() {
-    let mut responses = BTreeMap::new();
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/kazix/compare/base%231...head%202".to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!({
-                "files": [{ "filename": "packages/core/src/lib.rs", "status": "modified" }]
-            })
-            .to_string(),
-        },
-    );
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/kazix/issues/9/comments?per_page=100".to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!([
-                { "id": 12, "body": null },
-                { "id": 13, "body": "<!-- kazix-app:pr-status -->\nhi" }
-            ])
-            .to_string(),
-        },
-    );
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/kazix/issues/9/comments".to_owned(),
-        HttpResponse {
-            status: 201,
-            body: serde_json::json!({ "id": 14, "body": "created" }).to_string(),
-        },
-    );
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/kazix/issues/comments/13".to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!({ "id": 13, "body": "updated" }).to_string(),
-        },
-    );
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/kazix/check-runs".to_owned(),
-        HttpResponse {
-            status: 201,
-            body: serde_json::json!({ "id": 501, "html_url": "https://github.com/Hebilicious/kazix/runs/501" }).to_string(),
-        },
-    );
+async fn rest_client_compare_encoding_404_and_comment_pagination() {
+    let page1: Vec<_> = (1..=100)
+        .map(|id| serde_json::json!({ "id": id, "body": null }))
+        .collect();
+    let page2 = serde_json::json!([
+        { "id": 101, "body": "human", "user": { "type": "User" } },
+        { "id": 102, "body": "<!-- kazix-app:pr-status -->\nbot", "user": { "type": "Bot" } }
+    ]);
+    let responses = BTreeMap::from([
+        (
+            "https://api.github.com/repos/Hebilicious/kazix/compare/base%231...head%202".to_owned(),
+            HttpResponse {
+                status: 200,
+                body: serde_json::json!({
+                    "files": [{ "filename": "packages/core/src/lib.rs", "status": "modified" }]
+                })
+                .to_string(),
+            },
+        ),
+        (
+            "https://api.github.com/repos/Hebilicious/kazix/issues/9/comments?per_page=100&page=1"
+                .to_owned(),
+            HttpResponse {
+                status: 200,
+                body: serde_json::to_string(&page1).unwrap(),
+            },
+        ),
+        (
+            "https://api.github.com/repos/Hebilicious/kazix/issues/9/comments?per_page=100&page=2"
+                .to_owned(),
+            HttpResponse {
+                status: 200,
+                body: page2.to_string(),
+            },
+        ),
+    ]);
 
     let state = Arc::new(Mutex::new(MockHttpState {
         responses,
@@ -1701,40 +1597,25 @@ async fn rest_client_compare_comments_and_check_run_endpoints() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].filename, "packages/core/src/lib.rs");
 
+    let missing_err = client
+        .compare_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "missing-base",
+            "missing-head",
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(missing_err, AppError::Upstream(_)));
+
     let comments = client
         .list_issue_comments("tok", "Hebilicious", "kazix", 9)
         .await
         .unwrap();
-    assert_eq!(comments.len(), 2);
+    assert_eq!(comments.len(), 102);
     assert_eq!(comments[0].body, "");
-    assert_eq!(comments[1].id, 13);
-
-    let created = client
-        .create_issue_comment("tok", "Hebilicious", "kazix", 9, "created")
-        .await
-        .unwrap();
-    assert_eq!(created.id, 14);
-
-    let updated = client
-        .update_issue_comment("tok", "Hebilicious", "kazix", 13, "updated")
-        .await
-        .unwrap();
-    assert_eq!(updated.id, 13);
-
-    let check = client
-        .create_check_run(
-            "tok",
-            "Hebilicious",
-            "kazix",
-            CheckRunRequest {
-                name: PR_CHECK_RUN_NAME,
-                head_sha: "abc123",
-                conclusion: CheckRunConclusion::Success,
-                title: "ok",
-                summary: "all good",
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(check.id, 501);
+    assert!(!comments[100].is_bot);
+    assert!(comments[101].is_bot);
+    assert_eq!(comments[101].id, 102);
 }

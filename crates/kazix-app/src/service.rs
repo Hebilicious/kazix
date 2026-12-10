@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use indexmap::IndexMap;
 use kazix_core::cascade::{CascadePlan, resolve_bumps};
 use kazix_core::changelog::{compute_deterministic_release, is_unversioned_only_note};
-use kazix_core::check::{ChangeStatus, ChangedFile, touched_packages};
+use kazix_core::check::{ChangeStatus, ChangedFile, level_for, touched_packages};
 use kazix_core::config::{
     AppConfig, BumpLevel, BumpTiming, Config, directory_of, matches_glob, parse_config,
 };
 use kazix_core::file_commit::FileChange;
 use kazix_core::notes::{Note, is_valid_note_slug, note_name_of, parse_note};
-use kazix_core::versions::{package_version_owned, stronger_level};
+use kazix_core::versions::package_version_owned;
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{mint_app_jwt, verify_oidc_jwt, verify_webhook_signature};
@@ -63,8 +63,6 @@ pub struct WebhookInstallation {
 #[derive(Debug, Clone, Deserialize)]
 pub struct PullRequestWebhookPayload {
     pub action: String,
-    #[serde(default)]
-    pub number: Option<u64>,
     pub pull_request: WebhookPullRequest,
     pub repository: WebhookRepo,
     #[serde(default)]
@@ -76,10 +74,6 @@ pub struct WebhookPullRequest {
     pub number: u64,
     #[serde(default)]
     pub html_url: Option<String>,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub draft: bool,
     #[serde(default)]
     pub user: Option<WebhookOwner>,
     pub head: WebhookPullRef,
@@ -209,24 +203,6 @@ pub async fn handle_webhook(
             &format!("event {event} is not handled"),
         )),
     }
-}
-
-pub async fn handle_push_webhook(
-    rt: &AppRuntime<'_>,
-    event: &str,
-    signature_header: &str,
-    raw_body: &[u8],
-) -> Result<WebhookResponse, AppError> {
-    verify_webhook_signature(&rt.env.webhook_secret, signature_header, raw_body)?;
-
-    if event != "push" {
-        return Ok(skipped_webhook(
-            "ignored",
-            &format!("event {event} is not handled"),
-        ));
-    }
-
-    handle_push_payload(rt, raw_body).await
 }
 
 async fn handle_push_payload(
@@ -550,7 +526,7 @@ async fn handle_pull_request_payload(
         )
         .await?;
 
-    let cfg = match load_repo_config(rt.github, &read_token, owner, repo, &pr.head.sha).await? {
+    let cfg = match load_repo_config(rt.github, &read_token, owner, repo, &pr.base.sha).await? {
         RepoConfigState::Absent => {
             return Ok(skipped_webhook("ignored", "repository has no kazix config"));
         }
@@ -603,7 +579,7 @@ async fn handle_pull_request_payload(
             .await?;
         let sticky = existing_comments
             .into_iter()
-            .find(|c| c.body.contains(PR_STATUS_COMMENT_MARKER));
+            .find(|c| c.is_bot && c.body.starts_with(PR_STATUS_COMMENT_MARKER));
         let comment_body = format!("{PR_STATUS_COMMENT_MARKER}\n{}", eval.summary_markdown);
         match sticky {
             Some(comment) => {
@@ -655,6 +631,33 @@ async fn handle_pull_request_payload(
     })
 }
 
+fn pr_skip_reason(cfg: &Config, pr: &WebhookPullRequest) -> Option<String> {
+    if cfg
+        .branch_check
+        .skip_branches
+        .iter()
+        .any(|glob| matches_glob(&pr.head.ref_name, glob))
+    {
+        return Some(format!(
+            "branch `{}` matches `branchCheck.skipBranches`",
+            pr.head.ref_name
+        ));
+    }
+    if let Some(user) = &pr.user
+        && cfg
+            .branch_check
+            .skip_authors
+            .iter()
+            .any(|pat| pat == &user.login || matches_glob(&user.login, pat))
+    {
+        return Some(format!(
+            "author `{}` matches `branchCheck.skipAuthors`",
+            user.login
+        ));
+    }
+    None
+}
+
 async fn evaluate_pull_request(
     github: &dyn GitHubClient,
     read_token: &str,
@@ -664,41 +667,11 @@ async fn evaluate_pull_request(
     let owner = &payload.repository.owner.login;
     let repo = &payload.repository.name;
     let pr = &payload.pull_request;
-    let is_stacked = pr.base.ref_name != payload.repository.default_branch;
 
-    if cfg
-        .branch_check
-        .skip_branches
-        .iter()
-        .any(|glob| matches_glob(&pr.head.ref_name, glob))
-    {
-        let reason = format!(
-            "branch `{}` matches `branchCheck.skipBranches`",
-            pr.head.ref_name
-        );
+    if let Some(reason) = pr_skip_reason(cfg, pr) {
         return Ok(PrEvaluation {
             conclusion: CheckRunConclusion::Neutral,
-            check_title: "Skipped by branchCheck.skipBranches".to_owned(),
-            summary_markdown: format!(
-                "### Kazix release notes: skipped\n\nThis pull request is skipped because {reason}."
-            ),
-            post_comment_if_absent: false,
-            bumped_packages: Vec::new(),
-            skip_reason: Some(reason),
-        });
-    }
-
-    if let Some(user) = &pr.user
-        && cfg
-            .branch_check
-            .skip_authors
-            .iter()
-            .any(|pat| pat == &user.login || matches_glob(&user.login, pat))
-    {
-        let reason = format!("author `{}` matches `branchCheck.skipAuthors`", user.login);
-        return Ok(PrEvaluation {
-            conclusion: CheckRunConclusion::Neutral,
-            check_title: "Skipped by branchCheck.skipAuthors".to_owned(),
+            check_title: "Skipped by branchCheck config".to_owned(),
             summary_markdown: format!(
                 "### Kazix release notes: skipped\n\nThis pull request is skipped because {reason}."
             ),
@@ -766,6 +739,7 @@ async fn evaluate_pull_request(
     }
 
     let releases_dir = directory_of(&cfg.releases);
+    let is_kazix_release_branch = pr.head.ref_name == format!("kazix-release/{}", pr.base.ref_name);
     let adds_release_file = changed
         .iter()
         .any(|f| f.status != ChangeStatus::Deleted && f.path.starts_with(&releases_dir));
@@ -774,7 +748,9 @@ async fn evaluate_pull_request(
             .values()
             .any(|p| p.changelog.as_deref() == Some(f.path.as_str()))
     });
-    let is_release_pr = adds_release_file || (!deleted_note_names.is_empty() && touches_changelog);
+    let is_release_pr = is_kazix_release_branch
+        || adds_release_file
+        || (!deleted_note_names.is_empty() && touches_changelog);
 
     let changed_for_touched: Vec<ChangedFile> = if is_release_pr {
         changed
@@ -862,93 +838,94 @@ async fn evaluate_pull_request(
     }
 
     let bumped_packages: Vec<String> = cascade.next_versions.keys().cloned().collect();
-    let stack_note = if is_stacked {
-        let short_sha = &pr.base.sha[..pr.base.sha.len().min(7)];
-        Some(format!(
-            "> Stacked PR: diffed against base `{}` (`{short_sha}`), not `{}`.",
-            pr.base.ref_name, payload.repository.default_branch
-        ))
-    } else {
-        None
-    };
+    let pkg_groups = (
+        touched_versioned.as_slice(),
+        touched_unversioned.as_slice(),
+        uncovered_versioned.as_slice(),
+    );
+    let version_ctx = (&base_versions, &cascade);
 
-    let ctx = PrRenderContext {
-        cfg,
-        pr,
-        is_stacked,
-        stack_note: stack_note.as_deref(),
-        touched_versioned: &touched_versioned,
-        touched_unversioned: &touched_unversioned,
-        uncovered_versioned: &uncovered_versioned,
-        added_notes: &added_notes,
-        base_versions: &base_versions,
-        cascade: &cascade,
-        problems: &problems,
-    };
-
-    if !problems.is_empty() {
-        return Ok(PrEvaluation {
-            conclusion: CheckRunConclusion::Failure,
-            check_title: "Release note validation failed".to_owned(),
-            summary_markdown: render_pr_summary(&ctx, PrSummaryState::Problems),
-            post_comment_if_absent: true,
-            bumped_packages,
-            skip_reason: None,
-        });
-    }
-
-    if is_release_pr && touched_versioned.is_empty() {
-        return Ok(PrEvaluation {
-            conclusion: CheckRunConclusion::Success,
-            check_title: "Release PR verified".to_owned(),
-            summary_markdown: render_pr_summary(&ctx, PrSummaryState::ReleasePr),
-            post_comment_if_absent: false,
-            bumped_packages,
-            skip_reason: None,
-        });
-    }
-
-    if !uncovered_versioned.is_empty() {
-        return Ok(PrEvaluation {
-            conclusion: CheckRunConclusion::Failure,
-            check_title: format!(
+    let (conclusion, check_title, heading, lead, post_comment_if_absent) = if !problems.is_empty() {
+        let bullets = problems
+            .iter()
+            .map(|p| format!("- {p}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        (
+            CheckRunConclusion::Failure,
+            "Release note validation failed".to_owned(),
+            "validation failed",
+            bullets,
+            true,
+        )
+    } else if is_release_pr && (is_kazix_release_branch || touched_versioned.is_empty()) {
+        (
+            CheckRunConclusion::Success,
+            "Release PR verified".to_owned(),
+            "release PR",
+            "Release PR consumes pending notes and updates versions.".to_owned(),
+            false,
+        )
+    } else if !uncovered_versioned.is_empty() {
+        let list = uncovered_versioned
+            .iter()
+            .map(|p| format!("`{p}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        (
+            CheckRunConclusion::Failure,
+            format!(
                 "Missing release note for: {}",
                 uncovered_versioned.join(", ")
             ),
-            summary_markdown: render_pr_summary(&ctx, PrSummaryState::Uncovered),
-            post_comment_if_absent: true,
-            bumped_packages,
-            skip_reason: None,
-        });
-    }
-
-    if !added_notes.is_empty() {
-        return Ok(PrEvaluation {
-            conclusion: CheckRunConclusion::Success,
-            check_title: "Release notes cover all touched versioned packages".to_owned(),
-            summary_markdown: render_pr_summary(&ctx, PrSummaryState::Covered),
-            post_comment_if_absent: true,
-            bumped_packages,
-            skip_reason: None,
-        });
-    }
-
-    if !touched_unversioned.is_empty() {
-        return Ok(PrEvaluation {
-            conclusion: CheckRunConclusion::Neutral,
-            check_title: "No release note required (unversioned packages only)".to_owned(),
-            summary_markdown: render_pr_summary(&ctx, PrSummaryState::UnversionedOnly),
-            post_comment_if_absent: false,
-            bumped_packages,
-            skip_reason: None,
-        });
-    }
+            "action required",
+            format!("Missing release note coverage for versioned packages: {list}."),
+            true,
+        )
+    } else if !added_notes.is_empty() {
+        (
+            CheckRunConclusion::Success,
+            "Release notes cover all touched versioned packages".to_owned(),
+            "ready",
+            "All touched versioned packages are covered by release notes in this PR.".to_owned(),
+            true,
+        )
+    } else if !touched_unversioned.is_empty() {
+        let list = touched_unversioned
+            .iter()
+            .map(|p| format!("`{p}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        (
+            CheckRunConclusion::Neutral,
+            "No release note required (unversioned packages only)".to_owned(),
+            "not required",
+            format!("Only unversioned packages changed ({list}); no release note is required."),
+            false,
+        )
+    } else {
+        (
+            CheckRunConclusion::Neutral,
+            "No versioned packages changed".to_owned(),
+            "not required",
+            "No versioned packages changed in this pull request.".to_owned(),
+            false,
+        )
+    };
 
     Ok(PrEvaluation {
-        conclusion: CheckRunConclusion::Neutral,
-        check_title: "No versioned packages changed".to_owned(),
-        summary_markdown: render_pr_summary(&ctx, PrSummaryState::NoPackageChanges),
-        post_comment_if_absent: false,
+        conclusion,
+        check_title,
+        summary_markdown: render_pr_summary(
+            cfg,
+            pr,
+            &payload.repository.default_branch,
+            (heading, &lead),
+            pkg_groups,
+            &added_notes,
+            version_ctx,
+        ),
+        post_comment_if_absent,
         bumped_packages,
         skip_reason: None,
     })
@@ -994,39 +971,24 @@ fn compute_pr_cascade(
     base_versions: &IndexMap<String, String>,
     problems: &mut Vec<String>,
 ) -> CascadePlan {
-    if added_notes.is_empty() {
-        return CascadePlan::default();
-    }
-
-    let versioned_notes: Vec<&Note> = added_notes
+    if !added_notes
         .iter()
-        .filter(|n| !is_unversioned_only_note(cfg, n))
-        .collect();
-    if versioned_notes.is_empty() {
+        .any(|n| !is_unversioned_only_note(cfg, n))
+    {
         return CascadePlan::default();
     }
 
     let mut direct: IndexMap<String, BumpLevel> = IndexMap::new();
     if let Some(primary) = &cfg.release.package {
-        let mut level = None;
-        for note in added_notes {
-            if let Some(&asked) = note.changes.get(primary) {
-                level = Some(stronger_level(level, asked));
-            }
-        }
-        direct.insert(primary.clone(), level.unwrap_or(BumpLevel::Patch));
+        direct.insert(
+            primary.clone(),
+            level_for(added_notes, primary).unwrap_or(BumpLevel::Patch),
+        );
     } else {
         for (name, pkg) in &cfg.packages {
-            if pkg.version.is_none() {
-                continue;
-            }
-            let mut level = None;
-            for note in &versioned_notes {
-                if let Some(&asked) = note.changes.get(name) {
-                    level = Some(stronger_level(level, asked));
-                }
-            }
-            if let Some(lvl) = level {
+            if pkg.version.is_some()
+                && let Some(lvl) = level_for(added_notes, name)
+            {
                 direct.insert(name.clone(), lvl);
             }
         }
@@ -1045,103 +1007,82 @@ fn compute_pr_cascade(
     }
 }
 
-#[derive(Clone, Copy)]
-enum PrSummaryState {
-    Problems,
-    ReleasePr,
-    Uncovered,
-    Covered,
-    UnversionedOnly,
-    NoPackageChanges,
-}
-
-struct PrRenderContext<'a> {
-    cfg: &'a Config,
-    pr: &'a WebhookPullRequest,
-    is_stacked: bool,
-    stack_note: Option<&'a str>,
-    touched_versioned: &'a [String],
-    touched_unversioned: &'a [String],
-    uncovered_versioned: &'a [String],
-    added_notes: &'a [Note],
-    base_versions: &'a IndexMap<String, String>,
-    cascade: &'a CascadePlan,
-    problems: &'a [String],
-}
-
-fn render_pr_summary(ctx: &PrRenderContext<'_>, state: PrSummaryState) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    match state {
-        PrSummaryState::Problems => {
-            parts.push("### Kazix release notes: validation failed".to_owned());
-            let bullets = ctx
-                .problems
-                .iter()
-                .map(|p| format!("- {p}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            parts.push(bullets);
-        }
-        PrSummaryState::ReleasePr => {
-            parts.push("### Kazix release notes: release PR".to_owned());
-            parts.push("Release PR consumes pending notes and updates versions.".to_owned());
-        }
-        PrSummaryState::Uncovered => {
-            parts.push("### Kazix release notes: action required".to_owned());
-            let list = ctx
-                .uncovered_versioned
-                .iter()
-                .map(|p| format!("`{p}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            parts.push(format!(
-                "Missing release note coverage for versioned packages: {list}."
-            ));
-        }
-        PrSummaryState::Covered => {
-            parts.push("### Kazix release notes: ready".to_owned());
-            parts.push(
-                "All touched versioned packages are covered by release notes in this PR."
-                    .to_owned(),
-            );
-        }
-        PrSummaryState::UnversionedOnly => {
-            parts.push("### Kazix release notes: not required".to_owned());
-            let list = ctx
-                .touched_unversioned
-                .iter()
-                .map(|p| format!("`{p}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            parts.push(format!(
-                "Only unversioned packages changed ({list}); no release note is required."
-            ));
-        }
-        PrSummaryState::NoPackageChanges => {
-            parts.push("### Kazix release notes: not required".to_owned());
-            parts.push("No versioned packages changed in this pull request.".to_owned());
-        }
+fn render_pr_summary(
+    cfg: &Config,
+    pr: &WebhookPullRequest,
+    default_branch: &str,
+    (heading, lead): (&str, &str),
+    (touched_versioned, touched_unversioned, uncovered_versioned): (
+        &[String],
+        &[String],
+        &[String],
+    ),
+    added_notes: &[Note],
+    (base_versions, cascade): (&IndexMap<String, String>, &CascadePlan),
+) -> String {
+    let mut parts = vec![
+        format!("### Kazix release notes: {heading}"),
+        lead.to_owned(),
+    ];
+    let is_stacked = pr.base.ref_name != default_branch;
+    if is_stacked {
+        let short_sha: String = pr.base.sha.chars().take(7).collect();
+        parts.push(format!(
+            "> Stacked PR: diffed against base `{}` (`{short_sha}`), not `{default_branch}`.",
+            pr.base.ref_name
+        ));
     }
 
-    if let Some(note) = ctx.stack_note {
-        parts.push(note.to_owned());
-    }
-
-    let table_rows = build_package_table_rows(ctx);
-    if !table_rows.is_empty() {
+    let covered: BTreeSet<&str> = added_notes
+        .iter()
+        .flat_map(|n| n.changes.keys().map(String::as_str))
+        .collect();
+    let pkg_names: BTreeSet<&str> = touched_versioned
+        .iter()
+        .chain(touched_unversioned.iter())
+        .chain(cascade.next_versions.keys())
+        .chain(added_notes.iter().flat_map(|n| n.changes.keys()))
+        .map(String::as_str)
+        .collect();
+    if !pkg_names.is_empty() {
         let mut table = String::from(
             "| Package | Versioned | Coverage | Expected bump |\n| --- | --- | --- | --- |",
         );
-        for row in table_rows {
-            table.push('\n');
-            table.push_str(&row);
+        for name in pkg_names {
+            let versioned = cfg.packages.get(name).is_some_and(|p| p.version.is_some());
+            let touched = touched_versioned.iter().any(|p| p == name)
+                || touched_unversioned.iter().any(|p| p == name);
+            let coverage = match (versioned, covered.contains(name)) {
+                (false, true) => "noted (internal)",
+                (false, false) => "optional",
+                (true, true) => "covered",
+                (true, false) if cascade.updated_dependencies.contains_key(name) => "cascade",
+                (true, false) if touched => "missing",
+                (true, false) => "untouched",
+            };
+            let bump = match (versioned, covered.contains(name)) {
+                (false, true) => "folds into `### Internal`".to_owned(),
+                (false, false) => "none".to_owned(),
+                (true, _) => match (
+                    base_versions.get(name),
+                    cascade.next_versions.get(name),
+                    cascade.levels.get(name),
+                ) {
+                    (Some(b), Some(n), Some(l)) => format!("`{b}` -> `{n}` (`{}`)", l.as_str()),
+                    _ => "—".to_owned(),
+                },
+            };
+            table.push_str(&format!(
+                "\n| `{name}` | {} | {coverage} | {bump} |",
+                if versioned { "yes" } else { "no" }
+            ));
         }
         parts.push(table);
     }
 
-    if !ctx.added_notes.is_empty() {
+    if !added_notes.is_empty() {
         let mut section = String::from("#### Notes in this PR");
-        for note in ctx.added_notes {
+        for note in added_notes {
             section.push_str(&format!(
                 "\n- `{}` (`{}`): {}",
                 note.name,
@@ -1152,16 +1093,15 @@ fn render_pr_summary(ctx: &PrRenderContext<'_>, state: PrSummaryState) -> String
         parts.push(section);
     }
 
-    if !ctx.uncovered_versioned.is_empty() {
-        let slug = suggested_note_slug(&ctx.pr.head.ref_name, &ctx.pr.title);
-        let changes_arg = ctx
-            .uncovered_versioned
+    if !uncovered_versioned.is_empty() {
+        let slug = suggested_note_slug(&pr.head.ref_name);
+        let changes_arg = uncovered_versioned
             .iter()
             .map(|p| format!("{p}:patch"))
             .collect::<Vec<_>>()
             .join(",");
-        let base_flag = if ctx.is_stacked {
-            format!(" --base {}", ctx.pr.base.ref_name)
+        let base_flag = if is_stacked {
+            format!(" --base {}", pr.base.ref_name)
         } else {
             String::new()
         };
@@ -1173,106 +1113,25 @@ fn render_pr_summary(ctx: &PrRenderContext<'_>, state: PrSummaryState) -> String
     parts.join("\n\n")
 }
 
-fn build_package_table_rows(ctx: &PrRenderContext<'_>) -> Vec<String> {
-    let mut pkg_names: BTreeSet<&str> = BTreeSet::new();
-    for p in ctx.touched_versioned {
-        pkg_names.insert(p.as_str());
-    }
-    for p in ctx.touched_unversioned {
-        pkg_names.insert(p.as_str());
-    }
-    for p in ctx.cascade.next_versions.keys() {
-        pkg_names.insert(p.as_str());
-    }
-    for note in ctx.added_notes {
-        for p in note.changes.keys() {
-            pkg_names.insert(p.as_str());
-        }
-    }
-
-    let covered: BTreeSet<&str> = ctx
-        .added_notes
-        .iter()
-        .flat_map(|n| n.changes.keys().map(String::as_str))
-        .collect();
-
-    let mut rows = Vec::with_capacity(pkg_names.len());
-    for name in pkg_names {
-        let versioned = ctx
-            .cfg
-            .packages
-            .get(name)
-            .is_some_and(|p| p.version.is_some());
-        let is_touched = ctx.touched_versioned.iter().any(|p| p == name)
-            || ctx.touched_unversioned.iter().any(|p| p == name);
-        let coverage = if !versioned {
-            if covered.contains(name) {
-                "noted (internal)".to_owned()
+fn suggested_note_slug(head_ref: &str) -> String {
+    let raw = head_ref.rsplit('/').next().unwrap_or("");
+    let slug: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
             } else {
-                "optional".to_owned()
+                '-'
             }
-        } else if covered.contains(name) {
-            "covered".to_owned()
-        } else if let Some(deps) = ctx.cascade.updated_dependencies.get(name) {
-            let via = deps
-                .iter()
-                .map(|d| format!("`{}@{}`", d.package, d.version))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("cascade ({via})")
-        } else if is_touched {
-            "missing".to_owned()
-        } else {
-            "untouched".to_owned()
-        };
-
-        let expected_bump = if !versioned {
-            if covered.contains(name) {
-                "folds into `### Internal`".to_owned()
-            } else {
-                "none".to_owned()
-            }
-        } else if let (Some(base), Some(next), Some(level)) = (
-            ctx.base_versions.get(name),
-            ctx.cascade.next_versions.get(name),
-            ctx.cascade.levels.get(name),
-        ) {
-            format!("`{base}` -> `{next}` (`{}`)", level.as_str())
-        } else {
-            "—".to_owned()
-        };
-
-        rows.push(format!(
-            "| `{name}` | {} | {coverage} | {expected_bump} |",
-            if versioned { "yes" } else { "no" }
-        ));
-    }
-    rows
-}
-
-fn suggested_note_slug(head_ref: &str, pr_title: &str) -> String {
-    let raw = head_ref
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(pr_title);
-    let mut slug = String::new();
-    let mut prev_dash = false;
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !slug.is_empty() {
-            slug.push('-');
-            prev_dash = true;
-        }
-        if slug.len() >= 40 {
-            break;
-        }
-    }
-    let trimmed = slug.trim_matches('-').to_owned();
-    if is_valid_note_slug(&trimmed) {
-        trimmed
+        })
+        .take(40)
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if is_valid_note_slug(&slug) {
+        slug
     } else {
         "describe-change".to_owned()
     }
