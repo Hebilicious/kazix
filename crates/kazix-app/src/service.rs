@@ -309,66 +309,39 @@ async fn handle_push_payload(
         .await?;
 
     let is_default_branch = pushed_branch == payload.repository.default_branch;
-    let cfg = if is_default_branch {
-        let parsed =
-            match load_repo_config(rt.github, &read_token, owner, repo, &payload.after).await? {
-                RepoConfigState::Absent => {
-                    return Ok(skipped_webhook("ignored", "repository has no kazix config"));
-                }
-                RepoConfigState::Parsed(c) => c,
-            };
-        if !parsed.app.enabled || !parsed.app.webhook_release_pr {
-            return Ok(skipped_webhook(
-                "ignored",
-                "app webhook automation is disabled",
-            ));
-        }
-        if !parsed
-            .app
-            .is_release_branch(pushed_branch, &payload.repository.default_branch)
-        {
-            return Ok(skipped_webhook(
-                "ignored",
-                &format!(
-                    "push to {} does not match app.releaseBranches",
-                    payload.git_ref
-                ),
-            ));
-        }
-        parsed
+    let policy_ref = if is_default_branch {
+        payload.after.as_str()
     } else {
-        let policy_cfg = match load_repo_config(
-            rt.github,
-            &read_token,
-            owner,
-            repo,
-            &payload.repository.default_branch,
-        )
-        .await?
-        {
-            RepoConfigState::Absent => {
-                return Ok(skipped_webhook("ignored", "repository has no kazix config"));
-            }
-            RepoConfigState::Parsed(c) => c,
-        };
-        if !policy_cfg.app.enabled || !policy_cfg.app.webhook_release_pr {
-            return Ok(skipped_webhook(
-                "ignored",
-                "app webhook automation is disabled",
-            ));
+        payload.repository.default_branch.as_str()
+    };
+    let policy_cfg = match load_repo_config(rt.github, &read_token, owner, repo, policy_ref).await?
+    {
+        RepoConfigState::Absent => {
+            return Ok(skipped_webhook("ignored", "repository has no kazix config"));
         }
-        if !policy_cfg
-            .app
-            .is_release_branch(pushed_branch, &payload.repository.default_branch)
-        {
-            return Ok(skipped_webhook(
-                "ignored",
-                &format!(
-                    "push to {} is not a configured release branch (default: {})",
-                    payload.git_ref, payload.repository.default_branch
-                ),
-            ));
-        }
+        RepoConfigState::Parsed(c) => c,
+    };
+    if !policy_cfg.app.enabled || !policy_cfg.app.webhook_release_pr {
+        return Ok(skipped_webhook(
+            "ignored",
+            "app webhook automation is disabled",
+        ));
+    }
+    if !policy_cfg
+        .app
+        .is_release_branch(pushed_branch, &payload.repository.default_branch)
+    {
+        return Ok(skipped_webhook(
+            "ignored",
+            &format!(
+                "push to {} is not a configured release branch (default: {})",
+                payload.git_ref, payload.repository.default_branch
+            ),
+        ));
+    }
+    let cfg = if is_default_branch {
+        policy_cfg
+    } else {
         let branch_cfg =
             match load_repo_config(rt.github, &read_token, owner, repo, &payload.after).await? {
                 RepoConfigState::Absent => {

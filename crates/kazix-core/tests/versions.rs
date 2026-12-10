@@ -598,6 +598,17 @@ fn versions_preserves_yaml_comments_indentation_quotes_and_siblings() {
         after_flow.contains("  other: { version: '0.0.2' }\n"),
         "{after_flow}"
     );
+
+    let multi_doc = "version: 1.0.0\n---\nversion: 2.0.0\n";
+    let err = read_version(
+        &VersionFile::Yaml {
+            path: "Chart.yaml".into(),
+            key: "version".into(),
+        },
+        multi_doc,
+    )
+    .unwrap_err();
+    assert!(err.contains("multi-document YAML"), "{err}");
 }
 
 #[test]

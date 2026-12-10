@@ -14,14 +14,14 @@ Authored releases turn pending `.kazix/notes/*.json` entries into a human-readab
    Inspect the git diff and merged pull requests since the last release for each pending note. Rank the user-visible outcomes so the highest-impact change leads the post. Never rely solely on note summaries.
 3. **Prepare media (when visual changes exist).**
    Save screenshots (`.png`, `.jpg`, `.jpeg`, `.webp`) and clips (`.webm` plus a matching `.mp4` fallback with the same stem) directly inside the release directory beside `release.md`. Every non-markdown file in that directory must be referenced in `release.md`, and every referenced media file must exist beside `release.md`.
-4. **Draft `release.md`.**
-   Write for users deciding what to try first, following the format and voice rules below.
+4. **Initialize and draft `release.md`.**
+   Optionally run `kazix release init` to write the mechanical YAML front matter (`version`, `date`, `title: ""`, `notes: [...]`) with an empty body into `release.md` (pass `--force` to overwrite). Then write `title` and the narrative body for users deciding what to try first, following the format and voice rules below.
 5. **Translate (when `release.languages` is configured).**
-   For each language whose `since <= nextVersion`, compute the source fingerprint:
+   Once English `release.md` is written, run `kazix release init --translations` to write empty-body `release.<tag>.md` shells for every due language (`version >= since`) populated with the current `source:` fingerprint (pass `--force` to refresh existing shells without touching `release.md`), or compute the fingerprint manually:
    ```sh
    kazix release-source show --release <version>
    ```
-   (Pass `--package <pkg>` in multi-package repositories.) Write `release.<tag>.md` beside `release.md` with front matter:
+   (Pass `--package <pkg>` in multi-package repositories.) Fill in `title` and the translated body in `release.<tag>.md`:
    ```yaml
    ---
    version: 0.4.0

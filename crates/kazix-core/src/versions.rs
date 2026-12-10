@@ -476,6 +476,11 @@ fn yaml_scalar_span(
     text: &str,
 ) -> Result<Option<(usize, usize, String)>, String> {
     let docs = MarkedYaml::load_from_str(text).map_err(|_| format!("{path} is not valid YAML"))?;
+    if docs.len() > 1 {
+        return Err(format!(
+            "{path}: multi-document YAML is not supported for version files"
+        ));
+    }
     let Some(doc) = docs.first() else {
         return Ok(None);
     };

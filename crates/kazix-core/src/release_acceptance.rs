@@ -9,22 +9,21 @@ use crate::app_module_files::{AppModuleReading, app_module_changes, read_app_mod
 use crate::cascade::DependencyUpdate;
 use crate::changelog::{
     DeterministicSectionInput, ReleasePlanOptions, compute_deterministic_release_full,
-    internal_notes_carrier, is_unversioned_only_note, plan_release_with,
-    render_authored_changelog_section, render_deterministic_section_with_options,
-    resolve_display_names, upsert_changelog,
+    internal_notes_carrier, plan_release_with, render_authored_changelog_section,
+    render_deterministic_section_with_options, resolve_display_names, upsert_changelog,
 };
 use crate::config::{BumpTiming, ReleaseMode, ReleaseSource, directory_of};
 use crate::file_commit::{FileChange, commit_files};
 use crate::notes::{Note, note_path_of};
 use crate::refusals::Refusable;
 use crate::release::{
-    parse_release, release_dir_of, release_path_for, release_problems_with_options,
-    translation_problems,
+    expected_authored_notes, parse_release, release_dir_of, release_path_for,
+    release_problems_with_options, translation_problems,
 };
 use crate::repository::Repository;
 use crate::versions::manifest_dependency_updates;
 
-fn today_utc() -> String {
+pub fn today_utc() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -222,19 +221,11 @@ pub fn accept_release_with(
         let dir = release_dir_of(&config, pkg_scope, &pkg_plan.next_version);
         let beside = repo.files_beside(&dir);
         let is_carrier = carrier == Some(pkg_plan.package.as_str());
-        let expected_notes: Vec<Note> = if config.is_single_release() {
-            resolved.notes.clone()
-        } else {
-            resolved
-                .notes
-                .iter()
-                .filter(|n| {
-                    n.changes.contains_key(&pkg_plan.package)
-                        || (is_carrier && is_unversioned_only_note(&config, n))
-                })
+        let expected_notes: Vec<Note> =
+            expected_authored_notes(&config, &resolved.notes, &pkg_plan.package, is_carrier)
+                .into_iter()
                 .cloned()
-                .collect()
-        };
+                .collect();
 
         refusals.extend(release_problems_with_options(
             &path,
