@@ -20,6 +20,8 @@ typealias CascadeBump = "patch" | "minor" | "none"
 
 typealias VersionGroupMode = "fixed" | "linked"
 
+typealias ReleaseSource = "notes" | "commits" | "notes-or-commits"
+
 typealias VersionFile = JsonVersionFile | TomlVersionFile | CargoLockVersionFile | PatternVersionFile
 
 typealias LanguageTag = String(matches(Regex(#"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$"#)))
@@ -87,6 +89,7 @@ class PreMajorConfig {
 }
 
 class Package {
+  displayName: String(isNotEmpty)?
   paths: Listing<String>(!isEmpty)
   version: VersionConfig?
   dependsOn: Listing<String> = new {}
@@ -111,10 +114,17 @@ class ReleaseLanguage {
   since: SemVer
 }
 
+class ReleaseTemplates {
+  changelog: String(isNotEmpty)?
+  prBody: String(isNotEmpty)?
+}
+
 class ReleaseConfig {
   `package`: String?
   tag: String?
   mode: ReleaseMode?
+  source: ReleaseSource = "notes"
+  bootstrapSha: String(matches(Regex(#"^[0-9a-fA-F]{7,40}$"#)))?
   modules: String?
   areas: Listing<String>?
   languages: Listing<ReleaseLanguage> = new {}
@@ -124,6 +134,7 @@ class ReleaseConfig {
   releaseAs: SemVer?
   cascadeBump: CascadeBump = "patch"
   draft: Boolean = false
+  templates: ReleaseTemplates?
 }
 
 class BranchCheckConfig {

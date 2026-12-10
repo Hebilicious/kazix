@@ -5,6 +5,7 @@ projects:
   kazix-app: "crates/kazix-app"
   pkl: "pkl"
   action: "action"
+  evals: "evals"
 
 defaultProject: "root"
 telemetry: false

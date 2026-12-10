@@ -7,6 +7,7 @@ use std::process::Command;
 use indexmap::IndexMap;
 use kazix_core::app_module::build_holds_release;
 use kazix_core::blocks::compare_versions;
+use kazix_core::changelog::extract_changelog_section;
 use kazix_core::config::{Config, ReleaseMode, directory_of};
 use kazix_core::release::{
     RELEASE_FILE_NAME, Release, github_body_of, parse_release, release_dir_of, release_path_for,
@@ -433,37 +434,6 @@ fn added_commit_for(repo: &Repository, commit: &str, path: &str) -> String {
             .map(|s| s.trim().to_owned())
     })
     .unwrap_or_else(|| commit.to_owned())
-}
-
-fn extract_changelog_section(changelog: &str, version: &str) -> Option<String> {
-    let prefix = format!("## [{version}]");
-    let alt_prefix = format!("## {version}");
-    let mut lines = changelog.lines();
-    let mut in_section = false;
-    let mut body = Vec::new();
-
-    for line in &mut lines {
-        if line.starts_with("## ") {
-            if in_section {
-                break;
-            }
-            if line.starts_with(&prefix)
-                || line == alt_prefix
-                || line.starts_with(&format!("{alt_prefix} "))
-            {
-                in_section = true;
-            }
-            continue;
-        }
-        if in_section {
-            body.push(line);
-        }
-    }
-
-    if !in_section {
-        return None;
-    }
-    Some(body.join("\n").trim().to_owned())
 }
 
 fn resolve_github_repo(repo: &Repository) -> Result<String, Vec<String>> {

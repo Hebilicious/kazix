@@ -612,14 +612,7 @@ pub fn rewrite_version_range(spec: &str, new_version: &str) -> Option<String> {
         ("", trimmed)
     };
 
-    let is_plain_or_short_semver = parse_semver(rest).is_ok()
-        || rest.split_once('.').is_some_and(|(maj, min)| {
-            !maj.is_empty()
-                && !min.is_empty()
-                && maj.bytes().all(|b| b.is_ascii_digit())
-                && min.bytes().all(|b| b.is_ascii_digit())
-        });
-    if !is_plain_or_short_semver {
+    if parse_semver(rest).is_err() {
         return None;
     }
 

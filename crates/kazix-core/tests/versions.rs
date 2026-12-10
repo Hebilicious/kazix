@@ -11,7 +11,7 @@ use kazix_core::versions::{
     BumpOptions, VersionTarget, bumped_version, bumped_version_with, check_versions,
     format_snapshot_version, graduate_version, parse_semver, read_version,
     rewrite_cargo_toml_dependencies, rewrite_jsr_json_dependencies,
-    rewrite_package_json_dependencies, write_version,
+    rewrite_package_json_dependencies, rewrite_version_range, write_version,
 };
 use proptest::prelude::*;
 
@@ -541,6 +541,8 @@ release {
     };
     assert!(text.contains("\"version\": \"2.0.1\""), "{text}");
     assert!(text.contains("\"@scope/core\": \"^1.1.0\""), "{text}");
+    assert_eq!(rewrite_version_range("1.2", "1.2.3"), None);
+    assert_eq!(rewrite_version_range("^1.2", "1.2.3"), None);
 }
 
 proptest! {

@@ -22,6 +22,7 @@ use kazix_app::service::{
     AppRuntime, PR_CHECK_RUN_NAME, PR_STATUS_COMMENT_MARKER, WebhookResponse,
     handle_oidc_token_exchange, handle_webhook,
 };
+use kazix_core::conventional::CommitRecord;
 use rsa::pkcs1v15::{SigningKey, VerifyingKey};
 use rsa::sha2::Sha256 as RsaSha256;
 use rsa::signature::{SignatureEncoding, Signer, Verifier};
@@ -144,6 +145,8 @@ struct MockGitHubState {
     check_runs: Vec<(String, String, CheckRunConclusion, String, String)>,
     created_tags: Vec<(String, String)>,
     releases: BTreeMap<String, (GitHubReleaseInfo, String, String, bool)>,
+    tags: Vec<String>,
+    commits_by_cutoff: BTreeMap<Option<String>, Vec<CommitRecord>>,
 }
 
 #[derive(Clone)]
@@ -471,7 +474,7 @@ impl GitHubClient for MockGitHub {
         _repo: &str,
         tag: &str,
         sha: &str,
-    ) -> BoxFuture<'_, ()> {
+    ) -> BoxFuture<'_, bool> {
         let mut s = self.state.lock().unwrap();
         s.created_tags.push((tag.to_owned(), sha.to_owned()));
         s.branches.insert(
@@ -481,7 +484,7 @@ impl GitHubClient for MockGitHub {
                 tree_sha: "tag-tree".to_owned(),
             },
         );
-        Box::pin(async move { Ok(()) })
+        Box::pin(async move { Ok(true) })
     }
 
     fn get_release_by_tag(
@@ -507,7 +510,7 @@ impl GitHubClient for MockGitHub {
         owner: &str,
         repo: &str,
         release: CreateReleaseRequest<'_>,
-    ) -> BoxFuture<'_, GitHubReleaseInfo> {
+    ) -> BoxFuture<'_, Option<GitHubReleaseInfo>> {
         let mut s = self.state.lock().unwrap();
         let id = s.releases.len() as u64 + 1;
         let info = GitHubReleaseInfo {
@@ -528,7 +531,32 @@ impl GitHubClient for MockGitHub {
                 release.prerelease,
             ),
         );
-        Box::pin(async move { Ok(info) })
+        Box::pin(async move { Ok(Some(info)) })
+    }
+
+    fn list_tags(&self, _token: &str, _owner: &str, _repo: &str) -> BoxFuture<'_, Vec<String>> {
+        let tags = self.state.lock().unwrap().tags.clone();
+        Box::pin(async move { Ok(tags) })
+    }
+
+    fn list_commits_since(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        base_ref: Option<&str>,
+        _head_ref: &str,
+    ) -> BoxFuture<'_, Vec<CommitRecord>> {
+        let key = base_ref.map(str::to_owned);
+        let commits = self
+            .state
+            .lock()
+            .unwrap()
+            .commits_by_cutoff
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        Box::pin(async move { Ok(commits) })
     }
 }
 
@@ -1889,6 +1917,259 @@ release {
     let res_again = handle_webhook(&rt, "pull_request", &sig_merged, &merged_payload)
         .await
         .unwrap();
-    assert_eq!(res_again.status, "released");
+    assert_eq!(res_again.status, "noop");
+    assert_eq!(res_again.released, Some(false));
+    assert!(res_again.tags.is_empty());
+    assert!(res_again.packages.is_empty());
     assert_eq!(mock.state.lock().unwrap().created_tags.len(), 3);
+}
+
+#[tokio::test]
+async fn rest_client_create_tag_and_release_treat_422_already_exists_as_idempotent() {
+    let mut already_responses = BTreeMap::new();
+    already_responses.insert(
+        "https://api.github.com/repos/Hebilicious/kazix/git/refs".to_owned(),
+        HttpResponse {
+            status: 422,
+            body: r#"{"message":"Reference already exists"}"#.to_owned(),
+        },
+    );
+    already_responses.insert(
+        "https://api.github.com/repos/Hebilicious/kazix/releases".to_owned(),
+        HttpResponse {
+            status: 422,
+            body: r#"{"message":"Validation Failed","errors":[{"code":"already_exists"}]}"#
+                .to_owned(),
+        },
+    );
+    let client = GitHubRestClient::with_transport(MockHttpTransport {
+        state: Arc::new(Mutex::new(MockHttpState {
+            responses: already_responses,
+            recorded: Vec::new(),
+        })),
+    });
+
+    assert!(
+        !client
+            .create_tag_ref("tok", "Hebilicious", "kazix", "v1.0.0", "deadbeef")
+            .await
+            .unwrap()
+    );
+    assert!(
+        client
+            .create_release(
+                "tok",
+                "Hebilicious",
+                "kazix",
+                CreateReleaseRequest {
+                    tag_name: "v1.0.0",
+                    target_commitish: "deadbeef",
+                    name: "v1.0.0",
+                    body: "notes",
+                    draft: false,
+                    prerelease: false,
+                },
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let mut invalid_responses = BTreeMap::new();
+    invalid_responses.insert(
+        "https://api.github.com/repos/Hebilicious/kazix/git/refs".to_owned(),
+        HttpResponse {
+            status: 422,
+            body: r#"{"message":"Reference is invalid"}"#.to_owned(),
+        },
+    );
+    invalid_responses.insert(
+        "https://api.github.com/repos/Hebilicious/kazix/releases".to_owned(),
+        HttpResponse {
+            status: 422,
+            body: r#"{"message":"Validation Failed","errors":[{"code":"invalid"}]}"#.to_owned(),
+        },
+    );
+    let strict_client = GitHubRestClient::with_transport(MockHttpTransport {
+        state: Arc::new(Mutex::new(MockHttpState {
+            responses: invalid_responses,
+            recorded: Vec::new(),
+        })),
+    });
+    assert!(matches!(
+        strict_client
+            .create_tag_ref("tok", "Hebilicious", "kazix", "v1.0.0", "deadbeef")
+            .await
+            .unwrap_err(),
+        AppError::Upstream(msg) if msg.contains("422")
+    ));
+    assert!(matches!(
+        strict_client
+            .create_release(
+                "tok",
+                "Hebilicious",
+                "kazix",
+                CreateReleaseRequest {
+                    tag_name: "v1.0.0",
+                    target_commitish: "deadbeef",
+                    name: "v1.0.0",
+                    body: "notes",
+                    draft: false,
+                    prerelease: false,
+                },
+            )
+            .await
+            .unwrap_err(),
+        AppError::Upstream(msg) if msg.contains("422")
+    ));
+}
+
+#[tokio::test]
+async fn push_webhook_synthesizes_conventional_commit_release_pr_in_notes_or_commits_mode() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 88,
+        tags: vec!["core@0.1.0".to_owned()],
+        ..Default::default()
+    };
+    state.branches.insert(
+        "heads/main".to_owned(),
+        GitCommitInfo {
+            sha: "main-sha-2".to_owned(),
+            tree_sha: "tree-sha-2".to_owned(),
+        },
+    );
+    state.files.insert(
+        "kazix.pkl".to_owned(),
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = (module.npmPackage("packages/core")) {
+    displayName = "@hebilicious/core"
+  }
+}
+
+release {
+  mode = "deterministic"
+  source = "notes-or-commits"
+}
+"#
+        .to_owned(),
+    );
+    state.files.insert(
+        "packages/core/package.json".to_owned(),
+        r#"{"name":"@hebilicious/core","version":"0.1.0"}"#.to_owned(),
+    );
+    state.commits_by_cutoff.insert(
+        Some("core@0.1.0".to_owned()),
+        vec![CommitRecord {
+            sha: "abc1234deadbeef0000000000000000000000000".to_owned(),
+            message: "feat(core): stream parsed tokens (#51)\n\nAvoids buffering large documents."
+                .to_owned(),
+            files: vec!["packages/core/src/index.ts".to_owned()],
+        }],
+    );
+
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": "main-sha-2",
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 88 }
+    }))
+    .unwrap();
+    let sig = sign_webhook_body(&rt.env.webhook_secret, &payload);
+    let res = handle_webhook(&rt, "push", &sig, &payload).await.unwrap();
+    assert_eq!(res.status, "updated");
+    assert_eq!(res.bumped_packages, vec!["core"]);
+
+    let s = mock.state.lock().unwrap();
+    assert!(
+        s.last_tree_updates.iter().all(|e| e.sha.is_some()),
+        "virtual commit notes must not emit tree deletions: {:?}",
+        s.last_tree_updates
+    );
+    let cl_sha = s
+        .last_tree_updates
+        .iter()
+        .find(|e| e.path == "packages/core/CHANGELOG.md")
+        .and_then(|e| e.sha.as_ref())
+        .unwrap();
+    let cl = &s.blobs[cl_sha];
+    assert!(cl.starts_with("# @hebilicious/core\n\n"), "{cl}");
+    assert!(
+        cl.contains("## [0.2.0](https://github.com/Hebilicious/kazix-demo/compare/core@0.1.0...core@0.2.0) (2026-10-08)"),
+        "{cl}"
+    );
+    assert!(
+        cl.contains("- stream parsed tokens ([#51](https://github.com/Hebilicious/kazix-demo/pull/51), [`abc1234`](https://github.com/Hebilicious/kazix-demo/commit/abc1234deadbeef0000000000000000000000000))\n\n  Avoids buffering large documents."),
+        "{cl}"
+    );
+}
+
+#[tokio::test]
+async fn rest_client_list_commits_since_paginates_and_rejects_over_cap() {
+    let make_commit = |i: usize, conventional: bool| {
+        let msg = if conventional {
+            format!("feat: item {i}")
+        } else {
+            format!("chore: skip {i}")
+        };
+        serde_json::json!({ "sha": format!("sha-{i}"), "commit": { "message": msg } })
+    };
+    let mut responses = BTreeMap::new();
+    let page1: Vec<_> = (0..100).map(|i| make_commit(i, i < 50)).collect();
+    responses.insert(
+        "https://api.github.com/repos/Hebilicious/kazix/commits?sha=main&per_page=100&page=1"
+            .to_owned(),
+        HttpResponse {
+            status: 200,
+            body: serde_json::to_string(&page1).unwrap(),
+        },
+    );
+    responses.insert(
+        "https://api.github.com/repos/Hebilicious/kazix/commits?sha=main&per_page=100&page=2"
+            .to_owned(),
+        HttpResponse {
+            status: 200,
+            body: serde_json::to_string(&[make_commit(100, true)]).unwrap(),
+        },
+    );
+    for i in 0..50 {
+        responses.insert(
+            format!("https://api.github.com/repos/Hebilicious/kazix/commits/sha-{i}"),
+            HttpResponse {
+                status: 200,
+                body: serde_json::json!({ "files": [{ "filename": "packages/core/src/lib.rs" }] })
+                    .to_string(),
+            },
+        );
+    }
+
+    let client = GitHubRestClient::with_transport(MockHttpTransport {
+        state: Arc::new(Mutex::new(MockHttpState {
+            responses,
+            recorded: Vec::new(),
+        })),
+    });
+    let err = client
+        .list_commits_since("tok", "Hebilicious", "kazix", None, "main")
+        .await
+        .unwrap_err();
+    match err {
+        AppError::Upstream(msg) => assert!(msg.contains("50"), "{msg}"),
+        other => panic!("unexpected error: {other:?}"),
+    }
 }

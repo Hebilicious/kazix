@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 
+use kazix_core::conventional::{CommitRecord, parse_conventional_commit};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::JwkKey;
@@ -328,7 +329,7 @@ pub trait GitHubClient {
         repo: &str,
         tag: &str,
         sha: &str,
-    ) -> BoxFuture<'_, ()>;
+    ) -> BoxFuture<'_, bool>;
 
     fn get_release_by_tag(
         &self,
@@ -344,7 +345,18 @@ pub trait GitHubClient {
         owner: &str,
         repo: &str,
         release: CreateReleaseRequest<'_>,
-    ) -> BoxFuture<'_, GitHubReleaseInfo>;
+    ) -> BoxFuture<'_, Option<GitHubReleaseInfo>>;
+
+    fn list_tags(&self, token: &str, owner: &str, repo: &str) -> BoxFuture<'_, Vec<String>>;
+
+    fn list_commits_since(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        base_ref: Option<&str>,
+        head_ref: &str,
+    ) -> BoxFuture<'_, Vec<CommitRecord>>;
 }
 
 pub struct GitHubRestClient<T> {
@@ -442,6 +454,37 @@ impl<T: HttpTransport> GitHubRestClient<T> {
             AppError::Upstream(format!("failed decoding response JSON for {path}: {e}"))
         })?;
         Ok((200, Some(parsed)))
+    }
+
+    async fn post_idempotent<B: Serialize>(
+        &self,
+        path: &str,
+        bearer: &str,
+        payload: &B,
+    ) -> Result<Option<String>, AppError> {
+        let json_body = serde_json::to_string(payload)
+            .map_err(|e| AppError::Internal(format!("JSON encode error: {e}")))?;
+        let url = self.resolve_url(path);
+        let resp = self
+            .transport
+            .send(
+                HttpMethod::Post,
+                &url,
+                Some(bearer),
+                "application/vnd.github+json",
+                Some(json_body),
+            )
+            .await?;
+        if resp.status == 422 && resp.body.to_ascii_lowercase().contains("already") {
+            return Ok(None);
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(AppError::Upstream(format!(
+                "GitHub API {path} returned {}: {}",
+                resp.status, resp.body
+            )));
+        }
+        Ok(Some(resp.body))
     }
 
     async fn fetch_git_tree(
@@ -1234,25 +1277,14 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         repo: &str,
         tag: &str,
         sha: &str,
-    ) -> BoxFuture<'_, ()> {
+    ) -> BoxFuture<'_, bool> {
         let tok = token.to_owned();
         let path = format!("/repos/{owner}/{repo}/git/refs");
         let payload = serde_json::json!({
             "ref": format!("refs/tags/{tag}"),
             "sha": sha,
         });
-        Box::pin(async move {
-            let _: (u16, Option<serde_json::Value>) = self
-                .github_request(
-                    HttpMethod::Post,
-                    &path,
-                    Some(&tok),
-                    "application/vnd.github+json",
-                    Some(&payload),
-                )
-                .await?;
-            Ok(())
-        })
+        Box::pin(async move { Ok(self.post_idempotent(&path, &tok, &payload).await?.is_some()) })
     }
 
     fn get_release_by_tag(
@@ -1285,7 +1317,7 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         owner: &str,
         repo: &str,
         release: CreateReleaseRequest<'_>,
-    ) -> BoxFuture<'_, GitHubReleaseInfo> {
+    ) -> BoxFuture<'_, Option<GitHubReleaseInfo>> {
         let tok = token.to_owned();
         let path = format!("/repos/{owner}/{repo}/releases");
         let payload = serde_json::json!({
@@ -1297,16 +1329,177 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
             "prerelease": release.prerelease,
         });
         Box::pin(async move {
-            let (_, parsed): (u16, Option<GitHubReleaseInfo>) = self
-                .github_request(
-                    HttpMethod::Post,
+            let Some(raw) = self.post_idempotent(&path, &tok, &payload).await? else {
+                return Ok(None);
+            };
+            let parsed: GitHubReleaseInfo = serde_json::from_str(&raw).map_err(|e| {
+                AppError::Upstream(format!("failed decoding response JSON for {path}: {e}"))
+            })?;
+            Ok(Some(parsed))
+        })
+    }
+
+    fn list_tags(&self, token: &str, owner: &str, repo: &str) -> BoxFuture<'_, Vec<String>> {
+        let tok = token.to_owned();
+        let path = format!("/repos/{owner}/{repo}/git/matching-refs/tags");
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct RefItem {
+                #[serde(rename = "ref")]
+                git_ref: String,
+            }
+            let (_, parsed): (u16, Option<Vec<RefItem>>) = self
+                .github_request::<(), Vec<RefItem>>(
+                    HttpMethod::Get,
                     &path,
                     Some(&tok),
                     "application/vnd.github+json",
-                    Some(&payload),
+                    None,
                 )
                 .await?;
-            parsed.ok_or_else(|| AppError::Upstream("create release returned empty".to_owned()))
+            Ok(parsed
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|item| item.git_ref.strip_prefix("refs/tags/").map(str::to_owned))
+                .collect())
+        })
+    }
+
+    fn list_commits_since(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        base_ref: Option<&str>,
+        head_ref: &str,
+    ) -> BoxFuture<'_, Vec<CommitRecord>> {
+        let tok = token.to_owned();
+        let owner = owner.to_owned();
+        let repo = repo.to_owned();
+        let base_owned = base_ref.map(str::to_owned);
+        let head_owned = head_ref.to_owned();
+        Box::pin(async move {
+            const MAX_COMMIT_DETAIL_FETCHES: usize = 50;
+            const COMMIT_LIST_MAX_PAGES: usize = 5;
+            const COMMIT_LIST_PER_PAGE: usize = 100;
+
+            #[derive(Deserialize)]
+            struct CommitMessage {
+                message: String,
+            }
+            #[derive(Deserialize)]
+            struct CommitSummary {
+                sha: String,
+                commit: CommitMessage,
+            }
+            #[derive(Deserialize)]
+            struct CompareCommitsResp {
+                #[serde(default)]
+                commits: Vec<CommitSummary>,
+                #[serde(default)]
+                total_commits: Option<usize>,
+            }
+            #[derive(Deserialize)]
+            struct CommitFile {
+                filename: String,
+            }
+            #[derive(Deserialize)]
+            struct CommitDetailResp {
+                #[serde(default)]
+                files: Vec<CommitFile>,
+            }
+
+            let raw_commits: Vec<CommitSummary> = if let Some(base) = base_owned {
+                let encoded_base = urlencoding::encode(&base);
+                let encoded_head = urlencoding::encode(&head_owned);
+                let path = format!("/repos/{owner}/{repo}/compare/{encoded_base}...{encoded_head}");
+                let (_, parsed): (u16, Option<CompareCommitsResp>) = self
+                    .github_request::<(), CompareCommitsResp>(
+                        HttpMethod::Get,
+                        &path,
+                        Some(&tok),
+                        "application/vnd.github+json",
+                        None,
+                    )
+                    .await?;
+                let resp = parsed.ok_or_else(|| {
+                    AppError::Upstream(format!("GitHub compare {base}...{head_owned} not found"))
+                })?;
+                if resp
+                    .total_commits
+                    .is_some_and(|total| total > resp.commits.len())
+                {
+                    return Err(AppError::Upstream(format!(
+                        "GitHub compare {base}...{head_owned} truncated ({} of {} commits returned); add explicit release notes or narrow range with release.bootstrapSha",
+                        resp.commits.len(),
+                        resp.total_commits.unwrap_or(resp.commits.len()),
+                    )));
+                }
+                let mut items = resp.commits;
+                items.reverse();
+                items
+            } else {
+                let encoded_head = urlencoding::encode(&head_owned);
+                let mut all_commits = Vec::new();
+                for page in 1..=COMMIT_LIST_MAX_PAGES {
+                    let path = format!(
+                        "/repos/{owner}/{repo}/commits?sha={encoded_head}&per_page={COMMIT_LIST_PER_PAGE}&page={page}"
+                    );
+                    let (_, parsed): (u16, Option<Vec<CommitSummary>>) = self
+                        .github_request::<(), Vec<CommitSummary>>(
+                            HttpMethod::Get,
+                            &path,
+                            Some(&tok),
+                            "application/vnd.github+json",
+                            None,
+                        )
+                        .await?;
+                    let batch = parsed.unwrap_or_default();
+                    let batch_len = batch.len();
+                    all_commits.extend(batch);
+                    if batch_len < COMMIT_LIST_PER_PAGE {
+                        break;
+                    }
+                    if page == COMMIT_LIST_MAX_PAGES {
+                        return Err(AppError::Upstream(format!(
+                            "commit history at `{head_owned}` exceeds {} commits without a tag or release.bootstrapSha cutoff",
+                            COMMIT_LIST_MAX_PAGES * COMMIT_LIST_PER_PAGE,
+                        )));
+                    }
+                }
+                all_commits
+            };
+
+            let mut records = Vec::new();
+            for item in raw_commits {
+                if parse_conventional_commit(&item.commit.message).is_none() {
+                    continue;
+                }
+                if records.len() >= MAX_COMMIT_DETAIL_FETCHES {
+                    return Err(AppError::Upstream(format!(
+                        "conventional commits exceed {MAX_COMMIT_DETAIL_FETCHES} unreleased commits; create a release or set release.bootstrapSha"
+                    )));
+                }
+                let detail_path = format!("/repos/{owner}/{repo}/commits/{}", item.sha);
+                let (_, detail): (u16, Option<CommitDetailResp>) = self
+                    .github_request::<(), CommitDetailResp>(
+                        HttpMethod::Get,
+                        &detail_path,
+                        Some(&tok),
+                        "application/vnd.github+json",
+                        None,
+                    )
+                    .await?;
+                let files = detail
+                    .map(|d| d.files.into_iter().map(|f| f.filename).collect())
+                    .unwrap_or_default();
+                records.push(CommitRecord {
+                    sha: item.sha,
+                    message: item.commit.message,
+                    files,
+                });
+            }
+            Ok(records)
         })
     }
 }
