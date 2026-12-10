@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 use base64::Engine as _;
-use kazix_core::changelog::{compute_deterministic_release, plan_release};
+use kazix_core::changelog::{compute_deterministic_release_with_metadata, plan_release};
 use kazix_core::config::ReleaseMode;
 use kazix_core::file_commit::{FileChange, commit_files};
 use kazix_core::repository::Repository;
@@ -155,10 +155,7 @@ pub fn run_ci_release_pr(
     let repo = Repository::open(root).map_err(|e| vec![e])?;
     let config = repo.tree_config().map_err(|e| vec![e])?;
 
-    let readings = repo.tree_notes(&config);
-    if !readings.problems.is_empty() {
-        return Err(readings.problems);
-    }
+    let (resolved, metadata) = repo.resolve_release_notes(&config, "HEAD")?;
 
     let raw_base = base.unwrap_or(&config.base);
     let base_branch = raw_base
@@ -167,7 +164,7 @@ pub fn run_ci_release_pr(
         .to_owned();
     let release_date = date.map(str::to_owned).unwrap_or_else(today_utc);
 
-    let plan = plan_release(&config, |p| repo.file_in_tree(p), &readings.items, None)?;
+    let plan = plan_release(&config, |p| repo.file_in_tree(p), &resolved.notes, None)?;
 
     let output_target = github_output.map(str::to_owned).or_else(|| {
         std::env::var("GITHUB_OUTPUT")
@@ -202,11 +199,12 @@ pub fn run_ci_release_pr(
         )]);
     }
 
-    let computed = compute_deterministic_release(
+    let computed = compute_deterministic_release_with_metadata(
         &config,
         |p| repo.file_in_tree(p),
-        &readings.items,
+        &resolved.notes,
         &release_date,
+        &metadata,
     )?;
 
     let bumped_packages: Vec<String> = computed
