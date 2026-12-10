@@ -38,9 +38,16 @@ def main [
   mkdir $run_root
 
   mut results = []
-  for id in $selected {
-    let verdict = (run-scenario $repo_root $run_root $kazix_path $kazix_dir $runner $effective_cmd $id)
-    $results = ($results | append $verdict)
+  try {
+    for id in $selected {
+      let verdict = (run-scenario $repo_root $run_root $kazix_path $kazix_dir $runner $effective_cmd $id)
+      $results = ($results | append $verdict)
+    }
+  } catch { |err|
+    if not $keep_tmp {
+      rm -rf $run_root
+    }
+    error make { msg: $err.msg }
   }
 
   if not $keep_tmp {
@@ -440,9 +447,14 @@ def assert-scenario [id: string, repo_dir: string, kazix_path: string] {
       if not $bumped { $failures = ($failures | append $"expected app version 0.2.0, got ($ver_res.stdout | str trim)") }
 
       let cl_path = ($repo_dir | path join "CHANGELOG.md")
-      let cl_synced = (($cl_path | path exists) and ((open --raw $cl_path) | str contains "0.2.0"))
+      let cl_raw = if ($cl_path | path exists) { open --raw $cl_path } else { "" }
+      let cl_synced = ($cl_raw | str contains "0.2.0")
       $checks = ($checks | append { name: "CHANGELOG.md synced", passed: $cl_synced })
       if not $cl_synced { $failures = ($failures | append "CHANGELOG.md missing 0.2.0 section") }
+
+      let has_area_prefix = (($cl_raw | str contains "**Search**") or ($cl_raw | str contains "**Export**"))
+      $checks = ($checks | append { name: "authored release uses configured area prefix", passed: $has_area_prefix })
+      if not $has_area_prefix { $failures = ($failures | append "CHANGELOG.md missing configured **Search**/**Export** area prefix") }
 
       let no_pending_release = (($plan_json | get -o hasRelease | default true) == false)
       $checks = ($checks | append { name: "release plan clear after accept", passed: $no_pending_release })
