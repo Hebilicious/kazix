@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <radialGradient id="bg" cx="48%" cy="46%" r="58%">
+      <stop offset="0%" stop-color="#1d2732"/>
+      <stop offset="62%" stop-color="#121922"/>
+      <stop offset="100%" stop-color="#0b0f14"/>
+    </radialGradient>
+    <radialGradient id="coreHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#e9d5ff" stop-opacity="0.95"/>
+      <stop offset="35%" stop-color="#a855f7" stop-opacity="0.65"/>
+      <stop offset="75%" stop-color="#7e22ce" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#a855f7" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bladeFace" x1="0%" y1="0%" x2="100%" y2="30%">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="45%" stop-color="#293545"/>
+      <stop offset="100%" stop-color="#161e28"/>
+    </linearGradient>
+    <linearGradient id="bladeEdge" x1="0%" y1="0%" x2="100%" y2="25%">
+      <stop offset="0%" stop-color="#f1f5f9"/>
+      <stop offset="55%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
+    </linearGradient>
+    <linearGradient id="ceramicTop" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#f7f5f0"/>
+      <stop offset="60%" stop-color="#e5e2da"/>
+      <stop offset="100%" stop-color="#c6c2b8"/>
+    </linearGradient>
+    <linearGradient id="ceramicShade" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ccc8bf"/>
+      <stop offset="100%" stop-color="#8d8a82"/>
+    </linearGradient>
+    <linearGradient id="brass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ebd099"/>
+      <stop offset="50%" stop-color="#c29c5a"/>
+      <stop offset="100%" stop-color="#7a5f32"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Atelier basalt ground -->
+  <rect width="512" height="512" fill="url(#bg)"/>
+
+  <!-- Subtle satin-brass build-plate calibration reticle (circle-safe) -->
+  <g stroke="#c9a66b" stroke-opacity="0.22" stroke-width="1.6">
+    <circle cx="256" cy="256" r="226"/>
+    <circle cx="256" cy="256" r="196" stroke-dasharray="5 9" stroke-opacity="0.14"/>
+    <line x1="256" y1="22" x2="256" y2="42"/>
+    <line x1="256" y1="470" x2="256" y2="490"/>
+    <line x1="22" y1="256" x2="42" y2="256"/>
+    <line x1="470" y1="256" x2="490" y2="256"/>
+  </g>
+
+  <!-- Entire Kazix character centered safely inside the 82% circular-crop zone -->
+  <g transform="translate(20, 12) scale(0.92)">
+    <!-- Swept-back laminar wings (back-left) -->
+    <g stroke="#0b0f14" stroke-width="3.5" stroke-linejoin="round">
+      <path d="M198 184 L58 242 L78 252 L206 208 Z" fill="#2c3746"/>
+      <path d="M188 172 L40 212 L60 224 L198 192 Z" fill="#3a4759"/>
+      <path d="M48 214 L192 180" stroke="#94a3b8" stroke-width="1.8" fill="none"/>
+    </g>
+
+    <!-- Far crouched biomechanical leg grounding the stance -->
+    <g stroke="#0b0f14" stroke-width="3.5" stroke-linejoin="round">
+      <path d="M174 260 L124 316 L148 330 L206 286 Z" fill="#232c37"/>
+      <circle cx="136" cy="322" r="10" fill="url(#brass)"/>
+      <path d="M124 318 L108 378 L130 378 L148 328 Z" fill="url(#ceramicShade)"/>
+      <path d="M98 378 L138 378 L144 390 L92 390 Z" fill="#1b232d"/>
+    </g>
+
+    <!-- Far right arm + matching secondary sweeping triple scythes -->
+    <g stroke="#0b0f14" stroke-width="3.5" stroke-linejoin="round">
+      <path d="M294 234 L360 264 L348 284 L282 258 Z" fill="url(#ceramicShade)"/>
+      <circle cx="356" cy="274" r="11" fill="url(#brass)"/>
+      <path d="M360 268 C402 272 438 288 468 314 C428 298 394 290 354 286 Z" fill="#283444"/>
+      <path d="M354 280 C394 288 426 308 452 338 C416 318 384 304 346 296 Z" fill="#1e2835"/>
+      <path d="M360 269 C402 273 436 289 464 312" stroke="#94a3b8" stroke-width="1.8" fill="none"/>
+      <path d="M354 281 C392 289 424 308 448 334" stroke="#64748b" stroke-width="1.5" fill="none"/>
+    </g>
+
+    <!-- Hunched dark-titanium biomechanical spine, cables & ceramic torso -->
+    <g stroke="#0b0f14" stroke-width="4" stroke-linejoin="round">
+      <path d="M172 192 C196 164 244 152 290 166 L306 232 C292 288 246 312 196 296 L160 246 Z" fill="#171f28"/>
+      <path d="M248 162 C272 154 298 162 316 178 L296 212 C276 200 256 194 236 192 Z" fill="#212b37"/>
+      <path d="M254 170 L298 188 M246 182 L290 200" stroke="#64748b" stroke-width="2.6"/>
+      <path d="M168 190 L236 156 L292 178 L306 228 L268 282 L202 276 L162 232 Z" fill="url(#ceramicShade)"/>
+      <path d="M168 190 L236 156 L278 172 L232 216 L172 216 Z" fill="url(#ceramicTop)"/>
+    </g>
+
+    <!-- Glowing violet-gold chest black-hole singularity -->
+    <g>
+      <circle cx="264" cy="238" r="46" fill="url(#coreHalo)"/>
+      <circle cx="264" cy="238" r="24" fill="#10151c" stroke="url(#brass)" stroke-width="3.5"/>
+      <circle cx="264" cy="238" r="16" fill="#08050d" stroke="#c084fc" stroke-width="3.5"/>
+      <ellipse cx="264" cy="238" rx="28" ry="7.5" transform="rotate(-14 264 238)" stroke="#f5ebff" stroke-width="2.4" fill="none"/>
+      <circle cx="264" cy="238" r="9.5" fill="#060409"/>
+    </g>
+
+    <!-- Sleek predatory forward-sloping faceted porcelain helm + twin razor crests -->
+    <g stroke="#0b0f14" stroke-width="4" stroke-linejoin="round">
+      <path d="M314 152 L268 72 L290 90 L334 152 Z" fill="url(#ceramicShade)"/>
+      <path d="M294 160 L216 60 L246 82 L316 156 Z" fill="url(#ceramicTop)"/>
+      <path d="M228 75 L292 152" stroke="#a855f7" stroke-width="4.5" stroke-linecap="round"/>
+      <!-- Sleek tapered predatory arrowhead helm -->
+      <path d="M286 154 L344 154 L394 190 L396 224 L362 256 L328 240 L296 224 L274 186 Z" fill="url(#ceramicTop)"/>
+      <path d="M286 154 L318 178 L296 224 L274 186 Z" fill="url(#ceramicShade)"/>
+      <path d="M306 216 L348 218 L376 234 L362 256 L328 240 Z" fill="#9c988f"/>
+      <!-- Recessed obsidian visor + piercing violet optic slit -->
+      <path d="M324 182 L388 200 L382 218 L326 202 Z" fill="#0c1016" stroke="none"/>
+      <path d="M334 188 L380 201 L377 211 L337 199 Z" fill="#a855f7" stroke="none"/>
+      <path d="M342 192 L374 202" stroke="#f5ebff" stroke-width="3" stroke-linecap="round"/>
+      <!-- Brass temple rotary hinge -->
+      <circle cx="298" cy="186" r="11" fill="url(#brass)"/>
+      <circle cx="298" cy="186" r="4.5" fill="#121820" stroke="none"/>
+    </g>
+
+    <!-- Near armored ceramic shoulder, hydraulic bicep & heavy forearm gauntlet -->
+    <g stroke="#0b0f14" stroke-width="4" stroke-linejoin="round">
+      <path d="M138 206 L192 178 L216 212 L182 262 L132 248 Z" fill="url(#ceramicTop)"/>
+      <path d="M132 248 L182 262 L168 286 L126 270 Z" fill="url(#ceramicShade)"/>
+      <path d="M96 238 L138 268 L178 320 L152 344 L104 288 Z" fill="url(#ceramicTop)"/>
+      <path d="M96 238 L120 258 L104 288 L84 262 Z" fill="url(#ceramicShade)"/>
+      <circle cx="130" cy="276" r="13" fill="url(#brass)"/>
+      <circle cx="130" cy="276" r="5.5" fill="#121820" stroke="none"/>
+      <path d="M148 310 L204 330 L188 366 L136 340 Z" fill="#232d39"/>
+    </g>
+
+    <!-- COLOSSAL, ULTRA-WIDE, LONG SWEEPING 3-BLADE SCYTHE CLAWS (100% faithful to master) -->
+    <g stroke="#090d12" stroke-width="3.8" stroke-linejoin="round">
+      <path d="M186 324 C272 346 360 354 460 344 C380 380 280 378 178 348 Z" fill="url(#bladeFace)"/>
+      <path d="M192 328 C274 348 358 354 448 346" stroke="url(#bladeEdge)" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+
+      <path d="M174 344 C258 382 350 402 448 400 C362 430 260 414 164 366 Z" fill="url(#bladeFace)"/>
+      <path d="M180 348 C262 384 348 402 436 400" stroke="url(#bladeEdge)" stroke-width="3.4" fill="none" stroke-linecap="round"/>
+
+      <path d="M160 362 C236 412 322 442 414 448 C326 468 232 442 146 380 Z" fill="url(#bladeFace)"/>
+      <path d="M166 366 C240 414 320 441 402 446" stroke="url(#bladeEdge)" stroke-width="3" fill="none" stroke-linecap="round"/>
+
+      <path d="M156 312 L208 332 L190 370 L142 346 Z" fill="url(#ceramicTop)"/>
+      <circle cx="176" cy="340" r="10.5" fill="url(#brass)"/>
+      <circle cx="176" cy="340" r="4" fill="#121820" stroke="none"/>
+    </g>
+  </g>
+</svg>

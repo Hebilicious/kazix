@@ -5,6 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Kazix — Precision Release Atelier Hero</title>
     <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Syne:wght@700;800&display=swap"
+      rel="stylesheet"
+    />
     <style>
       * {
         box-sizing: border-box;
@@ -16,8 +22,8 @@
         width: 100%;
         height: 100%;
         background: #0e1318;
-        color: #e8e6e1;
-        font-family: "Inter", "Space Grotesk", system-ui, -apple-system, sans-serif;
+        color: #f4f2ed;
+        font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
         overflow: hidden;
       }
       .hero {
@@ -59,7 +65,7 @@
       .plate.is-live .plate-canvas {
         opacity: 1;
       }
-      /* Monumental Z-sandwiched cover title sitting behind Kazix's native RGBA crests & near-lens framing. */
+      /* Monumental Z-sandwiched display title sitting behind Kazix's native RGBA crests & near-lens framing. */
       .plane-title {
         position: absolute;
         inset: 0;
@@ -68,40 +74,60 @@
         flex-direction: column;
         align-items: center;
         justify-content: flex-start;
-        padding-top: clamp(2.5rem, 11dvh, 7.5rem);
+        padding-top: clamp(2rem, 8.5dvh, 5.5rem);
         pointer-events: none;
         will-change: transform;
       }
       .plane-title::before {
         content: "";
         position: absolute;
-        top: 0;
+        top: -24px;
         left: 50%;
         transform: translateX(-50%);
-        width: min(72vw, 960px);
-        height: clamp(160px, 38dvh, 340px);
-        background: radial-gradient(closest-side, rgba(14, 19, 24, 0.78) 0%, rgba(14, 19, 24, 0.42) 55%, rgba(14, 19, 24, 0) 100%);
+        width: min(86vw, 1080px);
+        height: clamp(210px, 44dvh, 390px);
+        background: radial-gradient(
+          closest-side,
+          rgba(10, 14, 18, 0.92) 0%,
+          rgba(10, 14, 18, 0.72) 52%,
+          rgba(10, 14, 18, 0) 100%
+        );
         z-index: -1;
       }
       .hero-wordmark {
-        font-size: clamp(3.5rem, min(12vw, 20dvh), 11.5rem);
+        font-family: "Syne", "Space Grotesk", system-ui, sans-serif;
+        font-size: clamp(3.6rem, min(11.5vw, 18.5dvh), 10.5rem);
         font-weight: 800;
-        letter-spacing: 0.22em;
-        text-indent: 0.22em;
-        line-height: 0.92;
-        color: #f4f2ed;
+        letter-spacing: 0.16em;
+        text-indent: 0.16em;
+        line-height: 0.9;
+        color: #f6f4ef;
+        text-shadow: 0 4px 28px rgba(8, 11, 15, 0.65);
         user-select: none;
       }
-      .hero-tagline {
-        margin-top: clamp(0.5rem, 1.4dvh, 1rem);
-        font-size: clamp(0.85rem, min(1.3vw, 2.2dvh), 1.1rem);
-        font-weight: 500;
-        letter-spacing: 0.08em;
-        color: #e8e6e1;
-        text-align: center;
-        max-width: min(86vw, 560px);
+      .hero-rule {
+        width: clamp(96px, 14vw, 180px);
+        height: 2px;
+        margin-top: clamp(0.6rem, 1.5dvh, 1.1rem);
+        background: linear-gradient(90deg, rgba(168, 85, 247, 0) 0%, #c084fc 35%, #d6b376 65%, rgba(214, 179, 118, 0) 100%);
+        opacity: 0.9;
       }
-      /* Native transparent RGBA mascot silhouette overlapping the lower edge of the Z-sandwiched wordmark. */
+      .hero-tagline {
+        margin-top: clamp(0.6rem, 1.5dvh, 1rem);
+        padding: 0.42rem 1rem;
+        border-radius: 4px;
+        background: rgba(11, 15, 20, 0.72);
+        border: 1px solid rgba(232, 230, 225, 0.14);
+        font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: clamp(0.78rem, min(1.15vw, 2dvh), 0.98rem);
+        font-weight: 500;
+        letter-spacing: 0.04em;
+        line-height: 1.45;
+        color: #f1efe9;
+        text-align: center;
+        max-width: min(88vw, 660px);
+      }
+      /* Native transparent RGBA mascot silhouette overlapping the lower edge of the Z-sandwiched header zone. */
       .plane-mid {
         z-index: 4;
         pointer-events: none;
@@ -119,7 +145,7 @@
           display: none;
         }
         .plane-title {
-          padding-top: clamp(2rem, 8dvh, 4.5rem);
+          padding-top: clamp(1.75rem, 6.5dvh, 3.75rem);
         }
       }
     </style>
@@ -154,6 +180,7 @@
         <canvas class="plate-canvas" aria-hidden="true"></canvas>
         <div class="plane-title" data-plane="title">
           <h1 class="hero-wordmark">KAZIX</h1>
+          <div class="hero-rule" aria-hidden="true"></div>
           <p class="hero-tagline">Precision release cutting, version cascades, and streamlined changelogs.</p>
         </div>
         <img class="plane-mid" data-plane="mid" src="./assets/z-mid.webp" alt="" aria-hidden="true" width="2400" height="1028" />
