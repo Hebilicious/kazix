@@ -34,7 +34,7 @@ packages {
 ## Monorepo example
 
 ```pkl
-amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.2.0#/Kazix.pkl"
 
 packages {
   ["core"] = module.cargoWorkspacePackage("crates/core", "my-core", "Cargo.lock")

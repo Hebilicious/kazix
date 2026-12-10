@@ -5,7 +5,7 @@ inputs:
   version:
     description: "Kazix release version to install (semver without leading v, or 'latest')."
     required: false
-    default: "0.1.1"
+    default: "0.2.0"
   command:
     description: "Kazix command to execute."
     required: false

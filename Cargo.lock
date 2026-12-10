@@ -1498,7 +1498,7 @@ dependencies = [
 
 [[package]]
 name = "kazix-app"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -1519,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "kazix-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "acid-cat-core",
  "base64 0.23.1",
@@ -1541,7 +1541,7 @@ dependencies = [
 
 [[package]]
 name = "kazix-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cucumber",
  "hex",
