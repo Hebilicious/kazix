@@ -64,6 +64,57 @@ pub struct CreatePrRequest<'a> {
     pub body: &'a str,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareFile {
+    pub filename: String,
+    pub status: String,
+    #[serde(default)]
+    pub previous_filename: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueComment {
+    pub id: u64,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub html_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckRunConclusion {
+    Success,
+    Neutral,
+    Failure,
+}
+
+impl CheckRunConclusion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Neutral => "neutral",
+            Self::Failure => "failure",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRunRequest<'a> {
+    pub name: &'a str,
+    pub head_sha: &'a str,
+    pub conclusion: CheckRunConclusion,
+    pub title: &'a str,
+    pub summary: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRunInfo {
+    pub id: u64,
+    #[serde(default)]
+    pub html_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
     Get,
@@ -204,6 +255,49 @@ pub trait GitHubClient {
         title: &str,
         body: &str,
     ) -> BoxFuture<'_, PullRequestInfo>;
+
+    fn compare_commits(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> BoxFuture<'_, Vec<CompareFile>>;
+
+    fn list_issue_comments(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        issue_number: u64,
+    ) -> BoxFuture<'_, Vec<IssueComment>>;
+
+    fn create_issue_comment(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        issue_number: u64,
+        body: &str,
+    ) -> BoxFuture<'_, IssueComment>;
+
+    fn update_issue_comment(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        comment_id: u64,
+        body: &str,
+    ) -> BoxFuture<'_, IssueComment>;
+
+    fn create_check_run(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        check: CheckRunRequest<'_>,
+    ) -> BoxFuture<'_, CheckRunInfo>;
 }
 
 pub struct GitHubRestClient<T> {
@@ -913,6 +1007,159 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                     url: p.html_url,
                 })
                 .ok_or_else(|| AppError::Upstream("update PR returned empty".to_owned()))
+        })
+    }
+
+    fn compare_commits(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> BoxFuture<'_, Vec<CompareFile>> {
+        let tok = token.to_owned();
+        let encoded_base = urlencoding::encode(base);
+        let encoded_head = urlencoding::encode(head);
+        let path = format!("/repos/{owner}/{repo}/compare/{encoded_base}...{encoded_head}");
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct CompareResp {
+                #[serde(default)]
+                files: Vec<CompareFile>,
+            }
+            let (_, parsed): (u16, Option<CompareResp>) = self
+                .github_request::<(), CompareResp>(
+                    HttpMethod::Get,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    None,
+                )
+                .await?;
+            Ok(parsed.map(|r| r.files).unwrap_or_default())
+        })
+    }
+
+    fn list_issue_comments(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        issue_number: u64,
+    ) -> BoxFuture<'_, Vec<IssueComment>> {
+        let tok = token.to_owned();
+        let path = format!("/repos/{owner}/{repo}/issues/{issue_number}/comments?per_page=100");
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct RawComment {
+                id: u64,
+                #[serde(default)]
+                body: Option<String>,
+                #[serde(default)]
+                html_url: Option<String>,
+            }
+            let (_, parsed): (u16, Option<Vec<RawComment>>) = self
+                .github_request::<(), Vec<RawComment>>(
+                    HttpMethod::Get,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    None,
+                )
+                .await?;
+            Ok(parsed
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| IssueComment {
+                    id: c.id,
+                    body: c.body.unwrap_or_default(),
+                    html_url: c.html_url,
+                })
+                .collect())
+        })
+    }
+
+    fn create_issue_comment(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        issue_number: u64,
+        body: &str,
+    ) -> BoxFuture<'_, IssueComment> {
+        let tok = token.to_owned();
+        let path = format!("/repos/{owner}/{repo}/issues/{issue_number}/comments");
+        let payload = serde_json::json!({ "body": body });
+        Box::pin(async move {
+            let (_, parsed): (u16, Option<IssueComment>) = self
+                .github_request(
+                    HttpMethod::Post,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    Some(&payload),
+                )
+                .await?;
+            parsed.ok_or_else(|| AppError::Upstream("create comment returned empty".to_owned()))
+        })
+    }
+
+    fn update_issue_comment(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        comment_id: u64,
+        body: &str,
+    ) -> BoxFuture<'_, IssueComment> {
+        let tok = token.to_owned();
+        let path = format!("/repos/{owner}/{repo}/issues/comments/{comment_id}");
+        let payload = serde_json::json!({ "body": body });
+        Box::pin(async move {
+            let (_, parsed): (u16, Option<IssueComment>) = self
+                .github_request(
+                    HttpMethod::Patch,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    Some(&payload),
+                )
+                .await?;
+            parsed.ok_or_else(|| AppError::Upstream("update comment returned empty".to_owned()))
+        })
+    }
+
+    fn create_check_run(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        check: CheckRunRequest<'_>,
+    ) -> BoxFuture<'_, CheckRunInfo> {
+        let tok = token.to_owned();
+        let path = format!("/repos/{owner}/{repo}/check-runs");
+        let payload = serde_json::json!({
+            "name": check.name,
+            "head_sha": check.head_sha,
+            "status": "completed",
+            "conclusion": check.conclusion.as_str(),
+            "output": {
+                "title": check.title,
+                "summary": check.summary,
+            }
+        });
+        Box::pin(async move {
+            let (_, parsed): (u16, Option<CheckRunInfo>) = self
+                .github_request(
+                    HttpMethod::Post,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    Some(&payload),
+                )
+                .await?;
+            parsed.ok_or_else(|| AppError::Upstream("create check run returned empty".to_owned()))
         })
     }
 }
