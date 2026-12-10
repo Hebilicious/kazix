@@ -797,3 +797,94 @@ release {
     );
     assert!(detach_env.git(&["status", "--porcelain"]).is_empty());
 }
+
+#[test]
+fn cli_supports_prerelease_graduate_snapshot_and_set_version_overrides() {
+    let config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+}
+
+release {
+  mode = "deterministic"
+  preMajor {
+    majorAsMinor = true
+  }
+}
+"#;
+    let env = TestEnv::new(config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"core","version":"0.2.0"}"#,
+    );
+    env.write(
+        ".kazix/notes/breaking-change.json",
+        r#"{"summary":"Refactor API.","kind":"feature","changes":{"core":"major"}}"#,
+    );
+    env.commit_all("init");
+    env.push_main();
+
+    let pre_plan = env.kazix(&["release", "plan", "--prerelease", "alpha"]);
+    assert!(
+        pre_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pre_plan.stdout)
+    );
+    let pre_json: serde_json::Value = serde_json::from_slice(&pre_plan.stdout).unwrap();
+    assert_eq!(pre_json["packages"][0]["nextVersion"], "0.3.0-alpha.0");
+
+    let snap_plan = env.kazix(&["release", "plan", "--snapshot", "canary:20261210"]);
+    assert!(
+        snap_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&snap_plan.stdout)
+    );
+    let snap_json: serde_json::Value = serde_json::from_slice(&snap_plan.stdout).unwrap();
+    assert_eq!(
+        snap_json["packages"][0]["nextVersion"],
+        "0.3.0-canary.20261210"
+    );
+
+    let set_plan = env.kazix(&["release", "plan", "--set-version", "core=1.0.0"]);
+    assert!(
+        set_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set_plan.stdout)
+    );
+    let set_json: serde_json::Value = serde_json::from_slice(&set_plan.stdout).unwrap();
+    assert_eq!(set_json["packages"][0]["nextVersion"], "1.0.0");
+
+    let accept_pre = env.kazix(&[
+        "release",
+        "accept",
+        "--date",
+        "2026-12-10",
+        "--prerelease",
+        "alpha",
+    ]);
+    assert!(
+        accept_pre.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accept_pre.stdout)
+    );
+    assert!(
+        env.read("packages/core/package.json")
+            .contains("0.3.0-alpha.0")
+    );
+
+    env.write(
+        ".kazix/notes/polish.json",
+        r#"{"summary":"Polish release.","kind":"fix","changes":{"core":"patch"}}"#,
+    );
+    let accept_grad = env.kazix(&["release", "accept", "--date", "2026-12-10", "--graduate"]);
+    assert!(
+        accept_grad.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accept_grad.stdout)
+    );
+    assert!(env.read("packages/core/package.json").contains("0.3.0"));
+}

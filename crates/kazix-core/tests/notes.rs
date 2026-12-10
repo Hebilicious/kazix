@@ -156,6 +156,7 @@ fn notes_add_fills_touched_packages_and_bumps_branch_versions() {
             details: None,
             base: None,
             changes: IndexMap::from([("solver".into(), BumpLevel::Minor)]),
+            release_as: IndexMap::new(),
         },
     ) else {
         panic!("expected add_note to succeed");

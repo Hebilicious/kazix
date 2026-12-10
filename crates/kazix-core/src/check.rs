@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use indexmap::IndexMap;
 
-use crate::cascade::resolve_bumps;
-use crate::changelog::{internal_notes_carrier, is_unversioned_only_note};
+use crate::cascade::{ResolveOptions, resolve_bumps_with};
+use crate::changelog::{collect_note_release_as, internal_notes_carrier, is_unversioned_only_note};
 use crate::config::{BumpLevel, BumpTiming, Config, ReleaseMode, directory_of, matches_glob};
 use crate::notes::{Note, note_name_of, note_path_of, parse_note};
 use crate::release::{
@@ -175,11 +175,32 @@ where
         }
     }
 
-    let branch_plan = match resolve_bumps(
+    let branch_overrides = match collect_note_release_as(added) {
+        Ok(overrides) => overrides
+            .into_iter()
+            .filter(|(pkg, _)| {
+                config
+                    .packages
+                    .get(pkg)
+                    .and_then(|p| p.version.as_ref())
+                    .is_some_and(|v| v.bump == BumpTiming::Branch)
+            })
+            .collect(),
+        Err(errs) => {
+            problems.extend(errs);
+            return IndexMap::new();
+        }
+    };
+
+    let branch_plan = match resolve_bumps_with(
         config,
         &direct_branch,
         Some(BumpTiming::Branch),
         &base_versions,
+        &ResolveOptions {
+            version_overrides: branch_overrides,
+            ..Default::default()
+        },
     ) {
         Ok(plan) => plan,
         Err(err) => {
@@ -189,7 +210,26 @@ where
     };
 
     let mut direct_release = IndexMap::new();
+    let mut release_overrides = IndexMap::new();
     if let Some(consumed_notes) = consumed {
+        match collect_note_release_as(consumed_notes) {
+            Ok(overrides) => {
+                release_overrides = overrides
+                    .into_iter()
+                    .filter(|(pkg, _)| {
+                        config
+                            .packages
+                            .get(pkg)
+                            .and_then(|p| p.version.as_ref())
+                            .is_some_and(|v| v.bump == BumpTiming::Release)
+                    })
+                    .collect();
+            }
+            Err(errs) => {
+                problems.extend(errs);
+                return IndexMap::new();
+            }
+        }
         for (name, definition) in &config.packages {
             if definition
                 .version
@@ -208,11 +248,15 @@ where
         }
     }
 
-    let release_plan = match resolve_bumps(
+    let release_plan = match resolve_bumps_with(
         config,
         &direct_release,
         Some(BumpTiming::Release),
         &base_versions,
+        &ResolveOptions {
+            version_overrides: release_overrides,
+            ..Default::default()
+        },
     ) {
         Ok(plan) => plan,
         Err(err) => {

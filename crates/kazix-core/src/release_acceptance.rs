@@ -8,8 +8,9 @@ use serde::Serialize;
 use crate::app_module_files::{AppModuleReading, app_module_changes, read_app_modules};
 use crate::cascade::DependencyUpdate;
 use crate::changelog::{
-    compute_deterministic_release, internal_notes_carrier, is_unversioned_only_note, plan_release,
-    render_authored_changelog_section, render_deterministic_section, upsert_changelog,
+    ReleasePlanOptions, compute_deterministic_release_with, internal_notes_carrier,
+    is_unversioned_only_note, plan_release_with, render_authored_changelog_section,
+    render_deterministic_section, upsert_changelog,
 };
 use crate::config::{BumpTiming, ReleaseMode, directory_of};
 use crate::file_commit::{FileChange, commit_files};
@@ -53,6 +54,21 @@ pub fn accept_release(
     mode_override: Option<ReleaseMode>,
     date: Option<&str>,
 ) -> Refusable<AcceptedRelease> {
+    accept_release_with(
+        repo,
+        &ReleasePlanOptions {
+            mode_override,
+            ..Default::default()
+        },
+        date,
+    )
+}
+
+pub fn accept_release_with(
+    repo: &Repository,
+    options: &ReleasePlanOptions,
+    date: Option<&str>,
+) -> Refusable<AcceptedRelease> {
     let config = match repo.tree_config() {
         Ok(cfg) => cfg,
         Err(err) => return Refusable::Refused(vec![err]),
@@ -62,12 +78,8 @@ pub fn accept_release(
         return Refusable::NotesUnreadable(readings.problems);
     }
 
-    let plan = match plan_release(
-        &config,
-        |p| repo.file_in_tree(p),
-        &readings.items,
-        mode_override,
-    ) {
+    let plan = match plan_release_with(&config, |p| repo.file_in_tree(p), &readings.items, options)
+    {
         Ok(p) => p,
         Err(errs) => return Refusable::Refused(errs),
     };
@@ -91,11 +103,12 @@ pub fn accept_release(
                 &owned_today
             }
         };
-        let computed = match compute_deterministic_release(
+        let computed = match compute_deterministic_release_with(
             &config,
             |p| repo.file_in_tree(p),
             &readings.items,
             release_date,
+            options,
         ) {
             Ok(c) => c,
             Err(errs) => return Refusable::Refused(errs),

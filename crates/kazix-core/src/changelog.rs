@@ -5,12 +5,45 @@ use std::collections::BTreeSet;
 use indexmap::IndexMap;
 use serde::Serialize;
 
-use crate::cascade::{DependencyUpdate, resolve_bumps};
+use crate::cascade::{DependencyUpdate, ResolveOptions, resolve_bumps_with};
 use crate::config::{BumpLevel, BumpTiming, Config, ReleaseMode};
 use crate::file_commit::FileChange;
 use crate::notes::{Note, NoteKind, note_path_of};
 use crate::release::{Release, release_path_for};
 use crate::versions::{package_version_owned, write_version};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReleasePlanOptions {
+    pub mode_override: Option<ReleaseMode>,
+    pub prerelease: Option<String>,
+    pub graduate: bool,
+    pub snapshot: Option<(String, String)>,
+    pub version_overrides: IndexMap<String, String>,
+}
+
+pub fn collect_note_release_as(notes: &[Note]) -> Result<IndexMap<String, String>, Vec<String>> {
+    let mut overrides: IndexMap<String, String> = IndexMap::new();
+    let mut problems = Vec::new();
+    for note in notes {
+        for (pkg, ver) in &note.release_as {
+            if let Some(existing) = overrides.get(pkg) {
+                if existing != ver {
+                    problems.push(format!(
+                        "conflicting releaseAs overrides for {pkg}: {existing} vs {ver} (note {})",
+                        note.name
+                    ));
+                }
+            } else {
+                overrides.insert(pkg.clone(), ver.clone());
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(overrides)
+    } else {
+        Err(problems)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,8 +90,9 @@ pub fn internal_notes_carrier<'a>(
 }
 
 pub fn is_unversioned_only_note(config: &Config, note: &Note) -> bool {
-    !note.changes.is_empty()
-        && note.changes.keys().all(|pkg| {
+    let mut keys = note.changes.keys().chain(note.release_as.keys()).peekable();
+    keys.peek().is_some()
+        && keys.all(|pkg| {
             config
                 .packages
                 .get(pkg)
@@ -68,9 +102,29 @@ pub fn is_unversioned_only_note(config: &Config, note: &Note) -> bool {
 
 pub fn plan_release<F>(
     config: &Config,
-    mut read_file: F,
+    read_file: F,
     pending_notes: &[Note],
     mode_override: Option<ReleaseMode>,
+) -> Result<ReleasePlan, Vec<String>>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    plan_release_with(
+        config,
+        read_file,
+        pending_notes,
+        &ReleasePlanOptions {
+            mode_override,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn plan_release_with<F>(
+    config: &Config,
+    mut read_file: F,
+    pending_notes: &[Note],
+    options: &ReleasePlanOptions,
 ) -> Result<ReleasePlan, Vec<String>>
 where
     F: FnMut(&str) -> Option<String>,
@@ -103,8 +157,13 @@ where
         }
     }
 
+    let mut version_overrides = collect_note_release_as(pending_notes)?;
+    for (pkg, ver) in &options.version_overrides {
+        version_overrides.insert(pkg.clone(), ver.clone());
+    }
+
     let internal_names: Vec<String> = internal_notes.iter().map(|n| n.name.clone()).collect();
-    if versioned_notes.is_empty() {
+    if versioned_notes.is_empty() && options.version_overrides.is_empty() {
         return Ok(ReleasePlan {
             has_release: false,
             packages: Vec::new(),
@@ -135,6 +194,8 @@ where
             for note in &versioned_notes {
                 if let Some(&asked) = note.changes.get(name) {
                     level = Some(crate::versions::stronger_level(level, asked));
+                } else if note.release_as.contains_key(name) {
+                    level = Some(crate::versions::stronger_level(level, BumpLevel::Patch));
                 }
             }
             if let Some(lvl) = level {
@@ -143,7 +204,7 @@ where
         }
     }
 
-    if direct.is_empty() {
+    if direct.is_empty() && version_overrides.is_empty() {
         return Ok(ReleasePlan {
             has_release: false,
             packages: Vec::new(),
@@ -152,15 +213,29 @@ where
         });
     }
 
-    let cascade = resolve_bumps(config, &direct, Some(BumpTiming::Release), &base_versions)
-        .map_err(|err| vec![err])?;
+    let resolve_opts = ResolveOptions {
+        prerelease: options.prerelease.clone(),
+        graduate: options.graduate,
+        snapshot: options.snapshot.clone(),
+        version_overrides,
+    };
+    let cascade = resolve_bumps_with(
+        config,
+        &direct,
+        Some(BumpTiming::Release),
+        &base_versions,
+        &resolve_opts,
+    )
+    .map_err(|err| vec![err])?;
 
     let released_set: BTreeSet<&str> = cascade.next_versions.keys().map(String::as_str).collect();
     let mut packages = Vec::with_capacity(cascade.next_versions.len());
     for (pkg_name, next_ver) in &cascade.next_versions {
         let current_ver = base_versions[pkg_name].clone();
         let bump = cascade.levels[pkg_name];
-        let mode = mode_override.unwrap_or_else(|| config.effective_release_mode(Some(pkg_name)));
+        let mode = options
+            .mode_override
+            .unwrap_or_else(|| config.effective_release_mode(Some(pkg_name)));
         let tag = config.release_tag_for(pkg_name, next_ver);
         let release_path = release_path_for(config, Some(pkg_name), next_ver);
         let changelog_path = config.packages[pkg_name].changelog.clone();
@@ -171,7 +246,7 @@ where
         } else {
             versioned_notes
                 .iter()
-                .filter(|n| n.changes.contains_key(pkg_name))
+                .filter(|n| n.changes.contains_key(pkg_name) || n.release_as.contains_key(pkg_name))
                 .map(|n| n.name.clone())
                 .collect()
         };
@@ -208,6 +283,7 @@ where
                 || note
                     .changes
                     .keys()
+                    .chain(note.release_as.keys())
                     .any(|pkg| released_set.contains(pkg.as_str()))
         })
         .map(|note| note.name.clone())
@@ -363,19 +439,40 @@ pub fn upsert_changelog(
 
 pub fn compute_deterministic_release<F>(
     config: &Config,
-    mut read_file: F,
+    read_file: F,
     pending_notes: &[Note],
     date: &str,
 ) -> Result<ComputedRelease, Vec<String>>
 where
     F: FnMut(&str) -> Option<String>,
 {
-    let plan = plan_release(
+    compute_deterministic_release_with(
         config,
-        &mut read_file,
+        read_file,
         pending_notes,
-        Some(ReleaseMode::Deterministic),
-    )?;
+        date,
+        &ReleasePlanOptions::default(),
+    )
+}
+
+pub fn compute_deterministic_release_with<F>(
+    config: &Config,
+    mut read_file: F,
+    pending_notes: &[Note],
+    date: &str,
+    options: &ReleasePlanOptions,
+) -> Result<ComputedRelease, Vec<String>>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let plan_opts = ReleasePlanOptions {
+        mode_override: Some(ReleaseMode::Deterministic),
+        prerelease: options.prerelease.clone(),
+        graduate: options.graduate,
+        snapshot: options.snapshot.clone(),
+        version_overrides: options.version_overrides.clone(),
+    };
+    let plan = plan_release_with(config, &mut read_file, pending_notes, &plan_opts)?;
     if !plan.has_release {
         return Ok(ComputedRelease {
             plan,

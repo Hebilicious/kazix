@@ -4,9 +4,27 @@ use std::collections::BTreeSet;
 
 use indexmap::IndexMap;
 use regex::RegexBuilder;
-use semver::Version;
+use semver::{Prerelease, Version};
 
-use crate::config::{BumpLevel, Config, VersionFile};
+use crate::config::{BumpLevel, Config, PreMajorConfig, VersionFile};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum VersionTarget {
+    #[default]
+    Stable,
+    Prerelease(String),
+    Snapshot {
+        tag: String,
+        id: String,
+    },
+    Explicit(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BumpOptions {
+    pub pre_major: PreMajorConfig,
+    pub target: VersionTarget,
+}
 
 pub fn stronger_level(left: Option<BumpLevel>, right: BumpLevel) -> BumpLevel {
     match left {
@@ -16,24 +34,185 @@ pub fn stronger_level(left: Option<BumpLevel>, right: BumpLevel) -> BumpLevel {
     }
 }
 
-pub fn parse_plain_semver(version: &str) -> Result<Version, String> {
+pub fn validate_prerelease_channel(channel: &str) -> Result<(), String> {
+    if channel.is_empty()
+        || !channel
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic())
+        || !channel
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(format!(
+            "{channel:?} is not a valid prerelease channel (use letters, digits, and hyphens starting with a letter)"
+        ));
+    }
+    Prerelease::new(channel)
+        .map(|_| ())
+        .map_err(|_| format!("{channel:?} is not a valid semver prerelease identifier"))
+}
+
+pub fn parse_semver(version: &str) -> Result<Version, String> {
     let parsed = Version::parse(version)
-        .map_err(|_| format!("{version} is not a major.minor.patch version"))?;
-    if !parsed.pre.is_empty() || !parsed.build.is_empty() {
-        return Err(format!("{version} is not a major.minor.patch version"));
+        .map_err(|_| format!("{version} is not a valid semantic version"))?;
+    if !parsed.build.is_empty() {
+        return Err(format!("{version} must not include build metadata"));
     }
     Ok(parsed)
 }
 
-pub fn bumped_version(version: &str, level: Option<BumpLevel>) -> Result<String, String> {
-    let parsed = parse_plain_semver(version)?;
+pub fn parse_plain_semver(version: &str) -> Result<Version, String> {
+    parse_semver(version)
+}
+
+fn effective_bump_level(major: u64, level: BumpLevel, pre_major: PreMajorConfig) -> BumpLevel {
+    if major != 0 {
+        return level;
+    }
+    match level {
+        BumpLevel::Major if pre_major.major_as_minor => BumpLevel::Minor,
+        BumpLevel::Minor if pre_major.minor_as_patch => BumpLevel::Patch,
+        other => other,
+    }
+}
+
+fn apply_bump_core(major: u64, minor: u64, patch: u64, effective: BumpLevel) -> (u64, u64, u64) {
+    match effective {
+        BumpLevel::Major => (major + 1, 0, 0),
+        BumpLevel::Minor => (major, minor + 1, 0),
+        BumpLevel::Patch => (major, minor, patch + 1),
+    }
+}
+
+fn prerelease_core_satisfies(parsed: &Version, effective: BumpLevel) -> bool {
+    match effective {
+        BumpLevel::Patch => true,
+        BumpLevel::Minor => parsed.patch == 0,
+        BumpLevel::Major => parsed.minor == 0 && parsed.patch == 0,
+    }
+}
+
+fn next_prerelease_tag(current_pre: &Prerelease, channel: &str) -> Result<String, String> {
+    let current = current_pre.as_str();
+    if current == channel {
+        return Ok(format!("{channel}.1"));
+    }
+    if let Some(rest) = current
+        .strip_prefix(channel)
+        .and_then(|s| s.strip_prefix('.'))
+        && let Ok(counter) = rest.parse::<u64>()
+    {
+        return Ok(format!("{channel}.{}", counter + 1));
+    }
+    let next_tag = format!("{channel}.0");
+    let next_pre = Prerelease::new(&next_tag)
+        .map_err(|_| format!("{channel:?} is not a valid semver prerelease identifier"))?;
+    if next_pre <= *current_pre {
+        return Err(format!(
+            "cannot move prerelease {current} to lower channel {channel}"
+        ));
+    }
+    Ok(next_tag)
+}
+
+pub fn graduate_version(version: &str) -> Result<String, String> {
+    let parsed = parse_semver(version)?;
+    Ok(format!(
+        "{}.{}.{}",
+        parsed.major, parsed.minor, parsed.patch
+    ))
+}
+
+pub fn format_snapshot_version(
+    version: &str,
+    level: Option<BumpLevel>,
+    pre_major: PreMajorConfig,
+    tag: &str,
+    id: &str,
+) -> Result<String, String> {
+    validate_prerelease_channel(tag)?;
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return Err(format!(
+            "{id:?} is not a valid snapshot identifier (use ASCII letters, digits, dots, or hyphens)"
+        ));
+    }
+    let parsed = parse_semver(version)?;
     let (major, minor, patch) = match level {
-        None => return Ok(version.to_owned()),
-        Some(BumpLevel::Major) => (parsed.major + 1, 0, 0),
-        Some(BumpLevel::Minor) => (parsed.major, parsed.minor + 1, 0),
-        Some(BumpLevel::Patch) => (parsed.major, parsed.minor, parsed.patch + 1),
+        None => (parsed.major, parsed.minor, parsed.patch),
+        Some(lvl) => {
+            let eff = effective_bump_level(parsed.major, lvl, pre_major);
+            if !parsed.pre.is_empty() && prerelease_core_satisfies(&parsed, eff) {
+                (parsed.major, parsed.minor, parsed.patch)
+            } else {
+                apply_bump_core(parsed.major, parsed.minor, parsed.patch, eff)
+            }
+        }
     };
-    Ok(format!("{major}.{minor}.{patch}"))
+    let candidate = format!("{major}.{minor}.{patch}-{tag}.{id}");
+    parse_semver(&candidate)?;
+    Ok(candidate)
+}
+
+pub fn bumped_version_with(
+    version: &str,
+    level: Option<BumpLevel>,
+    options: &BumpOptions,
+) -> Result<String, String> {
+    let parsed = parse_semver(version)?;
+    match &options.target {
+        VersionTarget::Explicit(explicit) => {
+            parse_semver(explicit)?;
+            Ok(explicit.clone())
+        }
+        VersionTarget::Snapshot { tag, id } => {
+            format_snapshot_version(version, level, options.pre_major, tag, id)
+        }
+        VersionTarget::Stable => {
+            let Some(lvl) = level else {
+                return Ok(version.to_owned());
+            };
+            let eff = effective_bump_level(parsed.major, lvl, options.pre_major);
+            let (major, minor, patch) =
+                if !parsed.pre.is_empty() && prerelease_core_satisfies(&parsed, eff) {
+                    (parsed.major, parsed.minor, parsed.patch)
+                } else {
+                    apply_bump_core(parsed.major, parsed.minor, parsed.patch, eff)
+                };
+            Ok(format!("{major}.{minor}.{patch}"))
+        }
+        VersionTarget::Prerelease(channel) => {
+            validate_prerelease_channel(channel)?;
+            let Some(lvl) = level else {
+                return Ok(version.to_owned());
+            };
+            let eff = effective_bump_level(parsed.major, lvl, options.pre_major);
+            if parsed.pre.is_empty() {
+                let (major, minor, patch) =
+                    apply_bump_core(parsed.major, parsed.minor, parsed.patch, eff);
+                return Ok(format!("{major}.{minor}.{patch}-{channel}.0"));
+            }
+            if prerelease_core_satisfies(&parsed, eff) {
+                let next_pre = next_prerelease_tag(&parsed.pre, channel)?;
+                Ok(format!(
+                    "{}.{}.{}-{next_pre}",
+                    parsed.major, parsed.minor, parsed.patch
+                ))
+            } else {
+                let (major, minor, patch) =
+                    apply_bump_core(parsed.major, parsed.minor, parsed.patch, eff);
+                Ok(format!("{major}.{minor}.{patch}-{channel}.0"))
+            }
+        }
+    }
+}
+
+pub fn bumped_version(version: &str, level: Option<BumpLevel>) -> Result<String, String> {
+    bumped_version_with(version, level, &BumpOptions::default())
 }
 
 struct LineMatch {

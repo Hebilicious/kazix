@@ -83,6 +83,21 @@ pub struct VersionConfig {
     pub files: Vec<VersionFile>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreMajorConfig {
+    #[serde(default)]
+    pub major_as_minor: bool,
+    #[serde(default)]
+    pub minor_as_patch: bool,
+}
+
+impl PreMajorConfig {
+    pub fn is_default(&self) -> bool {
+        !self.major_as_minor && !self.minor_as_patch
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackageConfig {
@@ -97,6 +112,12 @@ pub struct PackageConfig {
     pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_mode: Option<ReleaseMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_major: Option<PreMajorConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prerelease: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_as: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +144,12 @@ pub struct ReleaseConfig {
     pub languages: Vec<ReleaseLanguage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_version_command: Option<String>,
+    #[serde(default, skip_serializing_if = "PreMajorConfig::is_default")]
+    pub pre_major: PreMajorConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prerelease: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_as: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -210,7 +237,9 @@ fn language_tag_regex() -> &'static Regex {
 
 fn semver_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\d+\.\d+\.\d+$").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$").unwrap()
+    })
 }
 
 pub fn retired_json_config_error(location: &str) -> String {
@@ -287,6 +316,14 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
                 "{source_name}: packages.{name}.changelog must not be empty"
             ));
         }
+        if let Some(channel) = &pkg.prerelease {
+            crate::versions::validate_prerelease_channel(channel)
+                .map_err(|err| format!("{source_name}: packages.{name}.prerelease: {err}"))?;
+        }
+        if let Some(release_as) = &pkg.release_as {
+            crate::versions::parse_semver(release_as)
+                .map_err(|err| format!("{source_name}: packages.{name}.releaseAs: {err}"))?;
+        }
         if let Some(version) = &pkg.version {
             if version.files.is_empty() {
                 return Err(format!(
@@ -333,6 +370,15 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
         return Err(format!(
             "{source_name}: release.tag must contain {{version}}"
         ));
+    }
+
+    if let Some(channel) = &config.release.prerelease {
+        crate::versions::validate_prerelease_channel(channel)
+            .map_err(|err| format!("{source_name}: release.prerelease: {err}"))?;
+    }
+    if let Some(release_as) = &config.release.release_as {
+        crate::versions::parse_semver(release_as)
+            .map_err(|err| format!("{source_name}: release.releaseAs: {err}"))?;
     }
 
     if let Some(areas) = &config.release.areas
@@ -528,6 +574,33 @@ impl Config {
         } else {
             ReleaseMode::Deterministic
         }
+    }
+
+    pub fn effective_pre_major(&self, package: &str) -> PreMajorConfig {
+        self.packages
+            .get(package)
+            .and_then(|p| p.pre_major)
+            .unwrap_or(self.release.pre_major)
+    }
+
+    pub fn effective_prerelease(&self, package: &str) -> Option<&str> {
+        self.packages
+            .get(package)
+            .and_then(|p| p.prerelease.as_deref())
+            .or(self.release.prerelease.as_deref())
+    }
+
+    pub fn effective_release_as(&self, package: &str) -> Option<&str> {
+        self.packages
+            .get(package)
+            .and_then(|p| p.release_as.as_deref())
+            .or_else(|| {
+                if self.release.package.as_deref() == Some(package) {
+                    self.release.release_as.as_deref()
+                } else {
+                    None
+                }
+            })
     }
 
     pub fn release_tag_for(&self, package: &str, version: &str) -> String {
