@@ -15,7 +15,9 @@ use crate::file_commit::FileChange;
 use crate::notes::{Note, NoteKind, note_path_of};
 use crate::release::{Release, release_path_for};
 use crate::template::{CompiledTemplate, TemplateContext, TemplateSchema};
-use crate::versions::{manifest_dependency_updates, package_version_owned, write_version};
+use crate::versions::{
+    manifest_dependency_updates, package_version_with_tags, parse_semver, write_version,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReleasePlanOptions {
@@ -24,6 +26,7 @@ pub struct ReleasePlanOptions {
     pub graduate: bool,
     pub snapshot: Option<(String, String)>,
     pub version_overrides: IndexMap<String, String>,
+    pub tags: Vec<String>,
 }
 
 pub fn collect_note_release_as(notes: &[Note]) -> Result<IndexMap<String, String>, Vec<String>> {
@@ -301,11 +304,16 @@ where
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
         }
-        VersionFile::Toml { path, table, .. } if table == "package" => {
+        VersionFile::Toml { path, table, .. }
+            if matches!(table.as_str(), "package" | "project" | "tool.poetry") =>
+        {
             let text = read_file(path)?;
             let doc: toml_edit::DocumentMut = text.parse().ok()?;
-            doc.get("package")?
-                .get("name")?
+            let mut item = doc.as_item();
+            for segment in table.split('.') {
+                item = item.get(segment)?;
+            }
+            item.get("name")?
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -402,7 +410,7 @@ where
         if pkg.version.is_none() {
             continue;
         }
-        match package_version_owned(config, name, &mut read_file) {
+        match package_version_with_tags(config, name, &mut read_file, &options.tags) {
             Ok(Some(ver)) => {
                 base_versions.insert(name.clone(), ver);
             }
@@ -1103,12 +1111,18 @@ pub fn compute_deterministic_release_full<F>(
 where
     F: FnMut(&str) -> Option<String>,
 {
+    let effective_tags = if !options.tags.is_empty() {
+        options.tags.clone()
+    } else {
+        metadata.previous_tags.values().cloned().collect()
+    };
     let plan_opts = ReleasePlanOptions {
         mode_override: Some(ReleaseMode::Deterministic),
         prerelease: options.prerelease.clone(),
         graduate: options.graduate,
         snapshot: options.snapshot.clone(),
         version_overrides: options.version_overrides.clone(),
+        tags: effective_tags,
     };
     let plan = plan_release_with(config, &mut read_file, pending_notes, &plan_opts)?;
     if !plan.has_release {
@@ -1379,4 +1393,23 @@ pub fn extract_changelog_section(changelog: &str, version: &str) -> Option<Strin
         return None;
     }
     Some(body.join("\n").trim().to_owned())
+}
+
+/// Extract the latest (topmost) semantic version heading from a changelog.
+pub fn latest_changelog_version(changelog: &str) -> Option<String> {
+    for line in changelog.lines() {
+        let Some(rest) = line.strip_prefix("## ") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let candidate = if let Some(after_open) = rest.strip_prefix('[') {
+            after_open.split(']').next()?
+        } else {
+            rest.split(|c: char| c.is_whitespace() || c == '(').next()?
+        };
+        if parse_semver(candidate).is_ok() {
+            return Some(candidate.to_owned());
+        }
+    }
+    None
 }

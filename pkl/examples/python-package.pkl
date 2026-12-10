@@ -1,0 +1,20 @@
+amends "../Kazix.pkl"
+
+packages {
+  ["sdk"] = module.pythonPackage("packages/sdk")
+  ["legacy"] = (module.pythonPackage("packages/legacy")) {
+    version {
+      files = new {
+        new TomlVersionFile {
+          path = "packages/legacy/pyproject.toml"
+          table = "tool.poetry"
+          key = "version"
+        }
+      }
+    }
+  }
+}
+
+release {
+  mode = "deterministic"
+}

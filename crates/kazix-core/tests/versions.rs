@@ -2,15 +2,19 @@ use std::collections::HashMap;
 
 use indexmap::IndexMap;
 use kazix_core::blocks::compare_versions;
-use kazix_core::changelog::{ReleasePlanOptions, compute_deterministic_release, plan_release_with};
+use kazix_core::changelog::{
+    ChangelogMetadata, ReleasePlanOptions, compute_deterministic_release,
+    compute_deterministic_release_full, latest_changelog_version, plan_release_with,
+};
 use kazix_core::config::{BumpLevel, PreMajorConfig, VersionFile, parse_config};
 use kazix_core::file_commit::FileChange;
 use kazix_core::notes::{Note, NoteKind};
 use kazix_core::pkl::eval_pkl_source;
+use kazix_core::repository::Repository;
 use kazix_core::versions::{
     BumpOptions, VersionTarget, bumped_version, bumped_version_with, check_versions,
-    format_snapshot_version, graduate_version, parse_semver, read_version,
-    rewrite_cargo_toml_dependencies, rewrite_jsr_json_dependencies,
+    check_versions_with_tags, format_snapshot_version, graduate_version, parse_semver,
+    read_version, rewrite_cargo_toml_dependencies, rewrite_jsr_json_dependencies,
     rewrite_package_json_dependencies, rewrite_version_range, write_version,
 };
 use proptest::prelude::*;
@@ -543,6 +547,269 @@ release {
     assert!(text.contains("\"@scope/core\": \"^1.1.0\""), "{text}");
     assert_eq!(rewrite_version_range("1.2", "1.2.3"), None);
     assert_eq!(rewrite_version_range("^1.2", "1.2.3"), None);
+}
+
+#[test]
+fn versions_preserves_yaml_comments_indentation_quotes_and_siblings() {
+    let before = "# Chart manifest — 日本語 🚀\n# version: 9.9.9\napiVersion: v2\nname: demo\nversion: 0.1.0 # chart version\nappVersion: \"1.2.3\" # quoted app ver\nmetadata:\n  other: { version: '0.0.1' }\n  release:\n    version: '2.3.4' # single-quoted\n";
+
+    let plain = VersionFile::Yaml {
+        path: "Chart.yaml".into(),
+        key: "version".into(),
+    };
+    assert_eq!(read_version(&plain, before).unwrap(), "0.1.0");
+    let after_plain = write_version(&plain, before, "0.2.0").unwrap();
+    assert_eq!(
+        after_plain,
+        "# Chart manifest — 日本語 🚀\n# version: 9.9.9\napiVersion: v2\nname: demo\nversion: 0.2.0 # chart version\nappVersion: \"1.2.3\" # quoted app ver\nmetadata:\n  other: { version: '0.0.1' }\n  release:\n    version: '2.3.4' # single-quoted\n"
+    );
+
+    let double_quoted = VersionFile::Yaml {
+        path: "Chart.yaml".into(),
+        key: "appVersion".into(),
+    };
+    assert_eq!(read_version(&double_quoted, &after_plain).unwrap(), "1.2.3");
+    let after_dq = write_version(&double_quoted, &after_plain, "1.3.0").unwrap();
+    assert!(
+        after_dq.contains("appVersion: \"1.3.0\" # quoted app ver\n"),
+        "{after_dq}"
+    );
+    assert!(after_dq.contains("version: 0.2.0 # chart version\n"));
+
+    let nested_single = VersionFile::Yaml {
+        path: "Chart.yaml".into(),
+        key: "metadata.release.version".into(),
+    };
+    assert_eq!(read_version(&nested_single, &after_dq).unwrap(), "2.3.4");
+    let after_sq = write_version(&nested_single, &after_dq, "2.4.0").unwrap();
+    assert!(
+        after_sq.contains("    version: '2.4.0' # single-quoted\n"),
+        "{after_sq}"
+    );
+    assert!(after_sq.contains("  other: { version: '0.0.1' }\n"));
+
+    let flow = VersionFile::Yaml {
+        path: "Chart.yaml".into(),
+        key: "metadata.other.version".into(),
+    };
+    assert_eq!(read_version(&flow, &after_sq).unwrap(), "0.0.1");
+    let after_flow = write_version(&flow, &after_sq, "0.0.2").unwrap();
+    assert!(
+        after_flow.contains("  other: { version: '0.0.2' }\n"),
+        "{after_flow}"
+    );
+
+    let multi_doc = "version: 1.0.0\n---\nversion: 2.0.0\n";
+    let err = read_version(
+        &VersionFile::Yaml {
+            path: "Chart.yaml".into(),
+            key: "version".into(),
+        },
+        multi_doc,
+    )
+    .unwrap_err();
+    assert!(err.contains("multi-document YAML"), "{err}");
+}
+
+#[test]
+fn versions_preserves_xml_comments_attributes_and_nested_structure() {
+    let pom = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- <version>0.0.0</version> -->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         description="a > b">
+  <parent>
+    <groupId>com.example</groupId>
+    <version>9.9.9</version>
+  </parent>
+  <artifactId>demo</artifactId>
+  <version>1.2.3</version> <!-- project version -->
+  <dependencies>
+    <dependency>
+      <artifactId>dep</artifactId>
+      <version>4.5.6</version>
+    </dependency>
+  </dependencies>
+</project>
+"#;
+    let pom_file = VersionFile::Xml {
+        path: "pom.xml".into(),
+        xpath: "/project/version".into(),
+    };
+    assert_eq!(read_version(&pom_file, pom).unwrap(), "1.2.3");
+    let updated_pom = write_version(&pom_file, pom, "1.3.0").unwrap();
+    assert_eq!(
+        updated_pom,
+        pom.replace("<version>1.2.3</version>", "<version>1.3.0</version>")
+    );
+    assert!(updated_pom.contains("<!-- <version>0.0.0</version> -->"));
+    assert!(updated_pom.contains("<version>9.9.9</version>"));
+    assert!(updated_pom.contains("<version>4.5.6</version>"));
+
+    let csproj = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Release'">
+    <Version> 0.4.0 </Version>
+  </PropertyGroup>
+</Project>
+"#;
+    let csproj_file = VersionFile::Xml {
+        path: "App.csproj".into(),
+        xpath: "Project/PropertyGroup/Version".into(),
+    };
+    assert_eq!(read_version(&csproj_file, csproj).unwrap(), "0.4.0");
+    let updated_csproj = write_version(&csproj_file, csproj, "0.5.0").unwrap();
+    assert_eq!(
+        updated_csproj,
+        csproj.replace("<Version> 0.4.0 </Version>", "<Version> 0.5.0 </Version>")
+    );
+
+    let widget = r#"<?xml version="1.0"?>
+<widget id="com.example.app" version='2.0.1' xmlns="http://www.w3.org/ns/widgets" />
+"#;
+    let attr_file = VersionFile::Xml {
+        path: "config.xml".into(),
+        xpath: "widget/@version".into(),
+    };
+    assert_eq!(read_version(&attr_file, widget).unwrap(), "2.0.1");
+    let updated_widget = write_version(&attr_file, widget, "2.1.0").unwrap();
+    assert_eq!(
+        updated_widget,
+        widget.replace("version='2.0.1'", "version='2.1.0'")
+    );
+}
+
+#[test]
+fn versions_tag_only_package_resolves_git_tags_and_skips_file_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    let pkl = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["root"] = module.goModule(".")
+  ["client"] = module.goModule("sdk/client")
+}
+
+release {
+  mode = "deterministic"
+}
+"#;
+    std::fs::write(dir.path().join("kazix.pkl"), pkl).unwrap();
+    std::fs::create_dir_all(dir.path().join("sdk/client")).unwrap();
+    std::fs::write(dir.path().join("go.mod"), "module example.com/root\n").unwrap();
+    std::fs::write(
+        dir.path().join("sdk/client/go.mod"),
+        "module example.com/root/sdk/client\n",
+    )
+    .unwrap();
+
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "Test"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "init"]);
+    run_git(&["tag", "v1.2.0"]);
+    run_git(&["tag", "v1.1.0"]);
+    run_git(&["tag", "sdk/client/v0.3.1"]);
+
+    let repo = Repository::open(dir.path()).unwrap();
+    let cfg = repo.tree_config().unwrap();
+    let tags = repo.reachable_tags("HEAD");
+
+    let checked = check_versions_with_tags(&cfg, |p| repo.file_in_tree(p), &tags).unwrap();
+    assert_eq!(checked["root"].as_deref(), Some("1.2.0"));
+    assert_eq!(checked["client"].as_deref(), Some("0.3.1"));
+
+    let notes = vec![
+        Note {
+            name: "feat-root".into(),
+            summary: "Add root streaming.".into(),
+            details: None,
+            kind: NoteKind::Feature,
+            changes: [("root".to_owned(), BumpLevel::Minor)]
+                .into_iter()
+                .collect(),
+            drops: vec![],
+            release_as: Default::default(),
+        },
+        Note {
+            name: "fix-client".into(),
+            summary: "Fix retry timeout.".into(),
+            details: None,
+            kind: NoteKind::Fix,
+            changes: [("client".to_owned(), BumpLevel::Patch)]
+                .into_iter()
+                .collect(),
+            drops: vec![],
+            release_as: Default::default(),
+        },
+    ];
+
+    let opts = ReleasePlanOptions {
+        tags: tags.clone(),
+        ..Default::default()
+    };
+    let plan = plan_release_with(&cfg, |p| repo.file_in_tree(p), &notes, &opts).unwrap();
+    assert!(plan.has_release);
+    assert_eq!(plan.packages.len(), 2);
+    assert_eq!(plan.packages[0].package, "root");
+    assert_eq!(plan.packages[0].current_version, "1.2.0");
+    assert_eq!(plan.packages[0].next_version, "1.3.0");
+    assert_eq!(plan.packages[0].tag, "v1.3.0");
+    assert_eq!(plan.packages[1].package, "client");
+    assert_eq!(plan.packages[1].current_version, "0.3.1");
+    assert_eq!(plan.packages[1].next_version, "0.3.2");
+    assert_eq!(plan.packages[1].tag, "sdk/client/v0.3.2");
+
+    let computed = compute_deterministic_release_full(
+        &cfg,
+        |p| repo.file_in_tree(p),
+        &notes,
+        "2026-12-10",
+        &opts,
+        &ChangelogMetadata::default(),
+    )
+    .unwrap();
+    let written_paths: Vec<&str> = computed
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            FileChange::Write { path, .. } => Some(path.as_str()),
+            FileChange::Remove { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        written_paths,
+        vec!["CHANGELOG.md", "sdk/client/CHANGELOG.md"]
+    );
+
+    let FileChange::Write { text, .. } = &computed.changes[0] else {
+        panic!("expected changelog write");
+    };
+    assert_eq!(latest_changelog_version(text).as_deref(), Some("1.3.0"));
+
+    // Untracked/initial tag-only package with no git tags yet defaults to 0.0.0.
+    let fresh_opts = ReleasePlanOptions::default();
+    let fresh_plan =
+        plan_release_with(&cfg, |p| repo.file_in_tree(p), &notes[..1], &fresh_opts).unwrap();
+    assert_eq!(fresh_plan.packages[0].current_version, "0.0.0");
+    assert_eq!(fresh_plan.packages[0].next_version, "0.1.0");
+    assert_eq!(fresh_plan.packages[0].tag, "v0.1.0");
 }
 
 proptest! {

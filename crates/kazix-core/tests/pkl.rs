@@ -51,13 +51,65 @@ fn pklr_evaluates_all_example_presets_identically_to_canonical_fixtures() {
 fn pklr_rejects_invalid_schema_constraints() {
     let root = workspace_root();
     for rejected in [
-        "pkl/rejected/missing-version-files.pkl",
+        "pkl/rejected/empty-package-paths.pkl",
         "pkl/rejected/invalid-language.pkl",
     ] {
         let err = eval_pkl_path_in_root(&root, &root.join(rejected))
             .expect_err(&format!("expected {rejected} to fail Pkl type constraints"));
         assert!(!err.is_empty(), "empty error for {rejected}");
     }
+}
+
+#[test]
+fn pklr_evaluates_python_go_yaml_and_xml_examples() {
+    let root = workspace_root();
+    let py_cfg = eval_pkl_path_in_root(&root, &root.join("pkl/examples/python-package.pkl"))
+        .expect("evaluate python-package.pkl");
+    assert_eq!(py_cfg.packages["sdk"].paths, vec!["packages/sdk/**"]);
+    assert_eq!(
+        py_cfg.packages["sdk"].changelog.as_deref(),
+        Some("packages/sdk/CHANGELOG.md")
+    );
+    assert_eq!(
+        py_cfg.packages["sdk"].version.as_ref().unwrap().files,
+        vec![kazix_core::config::VersionFile::Toml {
+            path: "packages/sdk/pyproject.toml".into(),
+            table: "project".into(),
+            key: "version".into(),
+        }]
+    );
+    assert_eq!(
+        py_cfg.packages["legacy"].version.as_ref().unwrap().files,
+        vec![kazix_core::config::VersionFile::Toml {
+            path: "packages/legacy/pyproject.toml".into(),
+            table: "tool.poetry".into(),
+            key: "version".into(),
+        }]
+    );
+
+    let go_cfg = eval_pkl_path_in_root(&root, &root.join("pkl/examples/go-module.pkl"))
+        .expect("evaluate go-module.pkl");
+    assert!(go_cfg.packages["root"].is_tag_only());
+    assert_eq!(go_cfg.packages["root"].tag.as_deref(), Some("v{version}"));
+    assert!(go_cfg.packages["client"].is_tag_only());
+    assert_eq!(
+        go_cfg.packages["client"].tag.as_deref(),
+        Some("sdk/client/v{version}")
+    );
+    assert_eq!(
+        go_cfg.packages["chart"].version.as_ref().unwrap().files,
+        vec![kazix_core::config::VersionFile::Yaml {
+            path: "charts/app/Chart.yaml".into(),
+            key: "version".into(),
+        }]
+    );
+    assert_eq!(
+        go_cfg.packages["service"].version.as_ref().unwrap().files,
+        vec![kazix_core::config::VersionFile::Xml {
+            path: "services/api/pom.xml".into(),
+            xpath: "project/version".into(),
+        }]
+    );
 }
 
 #[test]
