@@ -118,14 +118,53 @@ fn rejects_invalid_configs() {
 }
 
 #[test]
-fn loads_kazix_json_without_pkl_and_rejects_ambiguous_configs() {
+fn loads_kazix_pkl_and_refuses_retired_json_configs() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let json = include_str!("fixtures/config/jsr-package.json");
-    std::fs::write(dir.path().join("kazix.json"), json).unwrap();
-    let loaded = load_config_from_dir(dir.path()).expect("loads kazix.json");
-    assert_eq!(loaded, parse_config(json).unwrap());
+    let pkl = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
 
-    std::fs::write(dir.path().join("kazix.pkl"), "base = \"main\"\n").unwrap();
-    let err = load_config_from_dir(dir.path()).unwrap_err();
-    assert!(err.contains("both kazix.json and kazix.pkl"), "{err}");
+packages {
+  ["sdk"] = module.jsrPackage(".")
+}
+
+release {
+  mode = "deterministic"
+  tag = "v{version}"
+}
+
+app {
+  allowedRefs {
+    "refs/heads/main"
+  }
+}
+"#;
+    std::fs::write(dir.path().join("kazix.pkl"), pkl).unwrap();
+    let loaded = load_config_from_dir(dir.path()).expect("loads kazix.pkl natively");
+    assert_eq!(
+        loaded,
+        parse_config(include_str!("fixtures/config/jsr-package.json")).unwrap()
+    );
+
+    std::fs::create_dir_all(dir.path().join(".kazix")).unwrap();
+    std::fs::write(dir.path().join(".kazix/config.json"), "{}").unwrap();
+    let snapshot_err = load_config_from_dir(dir.path()).unwrap_err();
+    assert!(
+        snapshot_err.contains(".kazix/config.json") && snapshot_err.contains("no longer supported"),
+        "{snapshot_err}"
+    );
+    std::fs::remove_file(dir.path().join(".kazix/config.json")).unwrap();
+
+    std::fs::write(dir.path().join("kazix.json"), "{}").unwrap();
+    let json_err = load_config_from_dir(dir.path()).unwrap_err();
+    assert!(
+        json_err.contains("kazix.json") && json_err.contains("migrate to kazix.pkl"),
+        "{json_err}"
+    );
+
+    std::fs::remove_file(dir.path().join("kazix.pkl")).unwrap();
+    let json_only_err = load_config_from_dir(dir.path()).unwrap_err();
+    assert!(
+        json_only_err.contains("kazix.json") && json_only_err.contains("migrate to kazix.pkl"),
+        "{json_only_err}"
+    );
 }

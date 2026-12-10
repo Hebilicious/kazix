@@ -12,10 +12,10 @@
 ## Architecture
 - **Workspace:** Rust Cargo workspace (`crates/kazix-core`, `crates/kazix-cli`, `crates/kazix-app`), Pkl config schema (`pkl/`), Composite GitHub Action (`action.yml` and `action/`), shell installer (`scripts/install.sh`), and `proto` plugin manifest (`proto/kazix.toml`).
 - **CLI capabilities:** `kazix-cli` uses AcidCat (`acid-cat-core`) for capability definitions and JSON verdicts.
-- **Config:** Supports `kazix.pkl` (evaluated via `pkl eval -f json` into the canonical config schema) and `kazix.json` (zero-Pkl fallback).
+- **Config:** Single configuration format `kazix.pkl`, evaluated natively in pure Rust and `wasm32-unknown-unknown` via `pklr` (`eval-core`) with an embedded `Kazix.pkl` schema reader and repo-relative `.pkl` imports. Legacy `kazix.json` and `.kazix/config.json` files are refused with a migration error.
 - **Release modes:** Both `authored` (written releases in `.kazix/releases/<version>/release.md` or `.kazix/releases/<pkg>/<version>/release.md`, synced to per-package `CHANGELOG.md`) and `deterministic` (generated directly from `.kazix/notes/*.json`) are first-class and configurable.
 - **Unversioned notes:** Never trigger a release alone; fold into an `Internal` section on the next package release, then consume.
-- **Hosted GitHub App (`kazix-app`):** Cloudflare Worker installed once on `All repositories`, strictly file-gated on repo-committed `.kazix/config.json` / `kazix.json` (zero per-repo secrets, zero per-repo GitHub UI clicks).
+- **Hosted GitHub App (`kazix-app`):** Cloudflare Worker installed once on `All repositories`, strictly file-gated on repo-committed `kazix.pkl` evaluated natively in WASM (zero per-repo secrets, zero per-repo GitHub UI clicks).
 
 ## Toolchain
 - **proto installs tools (`.prototools`); Moon runs every script, check, and tool (`moon run <project>:<task>`).** Never install dev toolchains outside proto.

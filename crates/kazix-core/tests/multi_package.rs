@@ -35,44 +35,28 @@ fn setup_multi_package_repo(mode: &str) -> tempfile::TempDir {
     let root = dir.path();
     git(root, &["init", "--quiet", "--initial-branch", "main"]);
     let config = format!(
-        r#"{{
-      "base": "main",
-      "notes": ".kazix/notes",
-      "releases": ".kazix/releases",
-      "packages": {{
-        "core": {{
-          "paths": ["packages/core/**"],
-          "version": {{
-            "bump": "release",
-            "files": [{{ "format": "json", "path": "packages/core/package.json", "key": "version" }}]
-          }},
-          "changelog": "packages/core/CHANGELOG.md"
-        }},
-        "cli": {{
-          "paths": ["packages/cli/**"],
-          "dependsOn": ["core"],
-          "version": {{
-            "bump": "release",
-            "files": [{{ "format": "json", "path": "packages/cli/package.json", "key": "version" }}]
-          }},
-          "changelog": "packages/cli/CHANGELOG.md"
-        }},
-        "utils": {{
-          "paths": ["packages/utils/**"],
-          "version": {{
-            "bump": "release",
-            "files": [{{ "format": "json", "path": "packages/utils/package.json", "key": "version" }}]
-          }},
-          "changelog": "packages/utils/CHANGELOG.md"
-        }}
-      }},
-      "release": {{
-        "mode": "{mode}",
-        "tag": "{{package}}@{{version}}"
-      }}
-    }}"#
+        r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+base = "main"
+notes = ".kazix/notes"
+releases = ".kazix/releases"
+
+packages {{
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = (module.npmPackage("packages/cli")) {{
+    dependsOn {{ "core" }}
+  }}
+  ["utils"] = module.npmPackage("packages/utils")
+}}
+
+release {{
+  mode = "{mode}"
+  tag = "{{package}}@{{version}}"
+}}
+"#
     );
-    std::fs::write(root.join("kazix.json"), config).unwrap();
+    std::fs::write(root.join("kazix.pkl"), config).unwrap();
     for (pkg, ver) in [("core", "1.0.0"), ("cli", "2.0.0"), ("utils", "0.5.0")] {
         let pkg_dir = root.join(format!("packages/{pkg}"));
         std::fs::create_dir_all(&pkg_dir).unwrap();
@@ -254,22 +238,34 @@ fn multi_package_per_package_deterministic_override_on_single_release_repo() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     git(root, &["init", "--quiet", "--initial-branch", "main"]);
-    let config = r#"{
-      "base": "main",
-      "packages": {
-        "app": {
-          "paths": ["src/**"],
-          "releaseMode": "deterministic",
-          "changelog": "CHANGELOG.md",
-          "version": {
-            "bump": "release",
-            "files": [{ "format": "json", "path": "package.json", "key": "version" }]
-          }
+    let config = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+base = "main"
+
+packages {
+  ["app"] {
+    paths { "src/**" }
+    releaseMode = "deterministic"
+    changelog = "CHANGELOG.md"
+    version {
+      bump = "release"
+      files {
+        new JsonVersionFile {
+          path = "package.json"
+          key = "version"
         }
-      },
-      "release": { "package": "app", "tag": "v{version}" }
-    }"#;
-    std::fs::write(root.join("kazix.json"), config).unwrap();
+      }
+    }
+  }
+}
+
+release {
+  `package` = "app"
+  tag = "v{version}"
+}
+"#;
+    std::fs::write(root.join("kazix.pkl"), config).unwrap();
     std::fs::write(
         root.join("package.json"),
         "{\n  \"name\": \"app\",\n  \"version\": \"0.1.0\"\n}\n",
@@ -305,35 +301,29 @@ fn multi_package_unversioned_carrier_and_shared_changelog_preserve_authored_sect
     git(root, &["init", "--quiet", "--initial-branch", "main"]);
     // Config order places "b" before "a" while file paths sort "a" before "b",
     // and both packages share CHANGELOG.md.
-    let config = r#"{
-      "base": "main",
-      "notes": ".kazix/notes",
-      "releases": ".kazix/releases",
-      "packages": {
-        "b": {
-          "paths": ["pkgs/b/**"],
-          "changelog": "CHANGELOG.md",
-          "version": {
-            "bump": "release",
-            "files": [{ "format": "json", "path": "pkgs/b/package.json", "key": "version" }]
-          }
-        },
-        "a": {
-          "paths": ["pkgs/a/**"],
-          "changelog": "CHANGELOG.md",
-          "version": {
-            "bump": "release",
-            "files": [{ "format": "json", "path": "pkgs/a/package.json", "key": "version" }]
-          }
-        },
-        "tooling": {
-          "paths": ["tools/**"],
-          "version": null
-        }
-      },
-      "release": { "mode": "authored", "tag": "{package}@{version}" }
-    }"#;
-    std::fs::write(root.join("kazix.json"), config).unwrap();
+    let config = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+base = "main"
+notes = ".kazix/notes"
+releases = ".kazix/releases"
+
+packages {
+  ["b"] = (module.npmPackage("pkgs/b")) {
+    changelog = "CHANGELOG.md"
+  }
+  ["a"] = (module.npmPackage("pkgs/a")) {
+    changelog = "CHANGELOG.md"
+  }
+  ["tooling"] = module.toolingPackage(new Listing { "tools/**" })
+}
+
+release {
+  mode = "authored"
+  tag = "{package}@{version}"
+}
+"#;
+    std::fs::write(root.join("kazix.pkl"), config).unwrap();
     for pkg in ["b", "a"] {
         std::fs::create_dir_all(root.join(format!("pkgs/{pkg}"))).unwrap();
         std::fs::write(

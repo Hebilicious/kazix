@@ -213,8 +213,20 @@ fn semver_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^\d+\.\d+\.\d+$").unwrap())
 }
 
+pub fn retired_json_config_error(location: &str) -> String {
+    format!(
+        "{location}: {CONFIG_JSON_PATH} is no longer supported; migrate to {CONFIG_PKL_PATH} (Kazix evaluates {CONFIG_PKL_PATH} natively without an external pkl binary) and remove {CONFIG_JSON_PATH}"
+    )
+}
+
+pub fn retired_snapshot_config_error(location: &str) -> String {
+    format!(
+        "{location}: {CONFIG_SNAPSHOT_PATH} snapshots are no longer supported; Kazix evaluates {CONFIG_PKL_PATH} natively without snapshots — delete {CONFIG_SNAPSHOT_PATH}"
+    )
+}
+
 pub fn parse_config(text: &str) -> Result<Config, String> {
-    parse_config_named(CONFIG_JSON_PATH, text)
+    parse_config_named(CONFIG_PKL_PATH, text)
 }
 
 pub fn parse_config_named(source_name: &str, text: &str) -> Result<Config, String> {
@@ -494,7 +506,7 @@ impl Config {
     }
 
     pub fn is_kazix_file(&self, path: &str) -> bool {
-        if path == CONFIG_JSON_PATH || path == CONFIG_PKL_PATH || path == CONFIG_SNAPSHOT_PATH {
+        if path == CONFIG_PKL_PATH {
             return true;
         }
         if path.starts_with(&directory_of(&self.notes)) {

@@ -13,46 +13,65 @@ use tempfile::TempDir;
 
 const DEPLOYED_BUILD: &str = "dist/client";
 
-fn default_config_json(languages: serde_json::Value) -> String {
-    let mut release = serde_json::json!({
-        "package": "app",
-        "modules": "src/releases",
-        "areas": ["Share a route"]
-    });
-    if !languages.is_null() {
-        release["languages"] = languages;
-    }
-    serde_json::to_string_pretty(&serde_json::json!({
-        "base": "main",
-        "notes": ".kazix/notes",
-        "releases": ".kazix/releases",
-        "packages": {
-            "app": {
-                "paths": ["src/**"],
-                "version": {
-                    "bump": "release",
-                    "files": [
-                        { "format": "json", "path": "package.json", "key": "version" }
-                    ]
-                }
-            },
-            "solver": {
-                "paths": ["solver/**"],
-                "version": {
-                    "bump": "branch",
-                    "files": [
-                        { "format": "toml", "path": "solver/Cargo.toml", "table": "package", "key": "version" }
-                    ]
-                }
-            },
-            "tooling": {
-                "paths": ["tools/**"],
-                "version": null
-            }
-        },
-        "release": release
-    }))
-    .unwrap()
+fn default_config_pkl(languages: &[(&str, &str)]) -> String {
+    let lang_entries = if languages.is_empty() {
+        String::new()
+    } else {
+        let items: Vec<String> = languages
+            .iter()
+            .map(|(tag, since)| {
+                format!(
+                    "    new ReleaseLanguage {{\n      tag = \"{tag}\"\n      since = \"{since}\"\n    }}"
+                )
+            })
+            .collect();
+        format!("\n  languages {{\n{}\n  }}", items.join("\n"))
+    };
+    format!(
+        r#"amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+base = "main"
+notes = ".kazix/notes"
+releases = ".kazix/releases"
+
+packages {{
+  ["app"] {{
+    paths {{ "src/**" }}
+    version {{
+      bump = "release"
+      files {{
+        new JsonVersionFile {{
+          path = "package.json"
+          key = "version"
+        }}
+      }}
+    }}
+  }}
+  ["solver"] {{
+    paths {{ "solver/**" }}
+    version {{
+      bump = "branch"
+      files {{
+        new TomlVersionFile {{
+          path = "solver/Cargo.toml"
+          table = "package"
+          key = "version"
+        }}
+      }}
+    }}
+  }}
+  ["tooling"] = module.toolingPackage(new Listing {{ "tools/**" }})
+}}
+
+release {{
+  `package` = "app"
+  modules = "src/releases"
+  areas {{
+    "Share a route"
+  }}{lang_entries}
+}}
+"#
+    )
 }
 
 fn unfilled_note_json() -> String {
@@ -248,7 +267,7 @@ fn given_repo(world: &mut CliWorld, solver_ver: String, app_ver: String, branch:
         "origin",
         "https://github.com/owner/repo.git",
     ]);
-    world.write("kazix.json", &default_config_json(serde_json::Value::Null));
+    world.write("kazix.pkl", &default_config_pkl(&[]));
     world.write(
         "package.json",
         &format!(
@@ -376,8 +395,8 @@ fn screenshot_is_fixture(world: &mut CliWorld, file: String, fixture: String) {
 #[given(expr = "{string} writes its releases in {string} too, from {string}")]
 fn writes_in_language(world: &mut CliWorld, branch: String, tag: String, since: String) {
     world.git(&["switch", "--quiet", &branch]);
-    let cfg = default_config_json(serde_json::json!([{ "tag": tag, "since": since }]));
-    world.write("kazix.json", &cfg);
+    let cfg = default_config_pkl(&[(&tag, &since)]);
+    world.write("kazix.pkl", &cfg);
     world.commit_all(&format!("Write releases in {tag}"));
 }
 
