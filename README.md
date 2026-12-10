@@ -276,31 +276,29 @@ Each tool optimizes for a different workflow: `release-please` is commit-driven 
 | Automatic tags and (draft) GitHub Releases on release PR merge | 🗓️ | ✅ | 🟡 |
 | Separate per-package release PRs and non-default release branches | 🗓️ | ✅ | ❌ |
 | PR status comment bot | 🗓️ | ❌ | ✅ |
-| Explicit workspace config sync (`kazix workspace sync`) | 🗓️ | ❌ | ❌ |
+| Explicit workspace config sync | 🗓️ | ❌ | ❌ |
 | Interactive TUI prompt for authoring notes | ➖ | ❌ | ✅ |
 | Runtime workspace auto-discovery (`pnpm`, `npm`, `yarn`) | ➖ | 🟡 | ✅ |
 | Built-in package-manager registry publishing | ➖ | ❌ | ✅ |
 
-**Intentional non-goals in Kazix (➖):**
+### Intentional non-goals
 
-- **No interactive TUI:** Kazix is built for agents and automation; commands take explicit flags and emit structured JSON verdicts.
-- **No built-in registry publisher:** Kazix stops at release PRs, git tags, and GitHub Releases so package publishing stays in tag-triggered CI workflows instead of wrapping package managers.
-- **No runtime workspace auto-discovery:** Packages and dependencies stay explicit in `kazix.pkl` / `kazix.json` so the CLI and Cloudflare Worker behave identically; `kazix workspace sync` (planned) will generate and check that config from workspace manifests.
+- **No interactive TUI.** Kazix is designed for automation and coding agents; commands take explicit flags and emit structured JSON verdicts.
+- **No built-in registry publisher.** Kazix stops at release PRs, git tags, and GitHub Releases so package publishing stays in tag-triggered CI workflows instead of wrapping package managers.
+- **No runtime workspace auto-discovery.** Packages and dependencies stay explicit in `kazix.pkl` or `kazix.json` so the CLI and Cloudflare Worker evaluate the same configuration.
 
-### Parity roadmap checklist
-
-Tick items off here and update their icon in the table above to ✅ as each capability ships:
+### Roadmap
 
 - [ ] `0.x` pre-major semver rules, prerelease channels, snapshots, and explicit version overrides
-- [ ] Linked and fixed version groups with optional group tags (for example `npm/v{version}`)
-- [ ] Format-preserving internal dependency range rewrites (`package.json`, `Cargo.toml`, `jsr.json`) and configurable cascade levels (`patch`, `minor`, `none`)
-- [ ] Conventional Commits fallback source (`notes`, `commits`, `notes-or-commits`) with `bootstrapSha`
-- [ ] Unified release-PR merge to git tags and optional `draft: true` GitHub Releases with structured JSON outputs
-- [ ] Tag-only versioned packages (Go modules), format-preserving `yaml` and `xml` version files, and `pythonPackage` / `goModule` Pkl presets
-- [ ] `kazix workspace sync` and drift checks for `pnpm`, `npm`, `yarn`, and `Cargo` workspaces
-- [ ] Multi-paragraph Markdown `note.details`, commit/PR links, and configurable changelog templates
-- [ ] Stack-aware PR status comments in `kazix-app` for `branchCheck.prComment`
-- [ ] Configurable release PR strategy (`combined` vs `per-package`) and `app.releaseBranches`
+- [ ] Linked and fixed version groups with optional group tags
+- [ ] Format-preserving internal dependency range rewrites (`package.json`, `Cargo.toml`, `jsr.json`) and configurable cascade levels
+- [ ] Conventional Commits fallback alongside structured change notes
+- [ ] Automatic git tags and optional draft GitHub Releases when a release PR merges
+- [ ] Tag-only versioned packages (Go modules), format-preserving YAML and XML version files, and Python / Go presets
+- [ ] Workspace config sync and drift checks for `pnpm`, `npm`, `yarn`, and `Cargo`
+- [ ] Multi-paragraph Markdown details, commit and PR links, and custom changelog templates
+- [ ] Stack-aware PR status comments
+- [ ] Configurable per-package release PRs and non-default release branches
 
 <a id="workspace"></a>
 
