@@ -204,6 +204,7 @@ fn cli_help_and_list_expose_all_capabilities() {
         "versions.check",
         "versions.write",
         "release.plan",
+        "release.init",
         "release.accept",
         "release-source.show",
         "app-modules.write",
@@ -1725,5 +1726,468 @@ release {
     assert!(
         output_text.contains("\"package\":\"core\""),
         "{output_text}"
+    );
+}
+
+#[test]
+fn cli_release_init_writes_empty_body_front_matter_and_translation_shells() {
+    let config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["app"] = module.webApp(".")
+  ["tooling"] = module.toolingPackage(new { ".github/**" })
+}
+
+release {
+  `package` = "app"
+  mode = "authored"
+  tag = "v{version}"
+  languages {
+    new ReleaseLanguage {
+      tag = "fr"
+      since = "0.2.0"
+    }
+    new ReleaseLanguage {
+      tag = "de"
+      since = "0.3.0"
+    }
+  }
+}
+"#;
+    let env = TestEnv::new(config);
+    env.write("package.json", r#"{"name":"demo-app","version":"0.1.0"}"#);
+    env.write(
+        ".kazix/notes/share-a-route.json",
+        r#"{"summary":"Users can share solved routes as links.","kind":"feature","changes":{"app":"minor"}}"#,
+    );
+    env.write(
+        ".kazix/notes/tidy-ci.json",
+        r#"{"summary":"Streamline CI caching.","kind":"internal","changes":{"tooling":"patch"}}"#,
+    );
+    env.commit_all("init");
+    env.push_main();
+
+    let missing_translations = env.kazix(&["release", "init", "--translations"]);
+    assert!(!missing_translations.status.success());
+    let missing_json: serde_json::Value =
+        serde_json::from_slice(&missing_translations.stdout).unwrap();
+    assert_eq!(missing_json["_tag"], "refused");
+    assert!(
+        missing_json["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains(".kazix/releases/0.2.0/release.md"),
+        "{missing_json}"
+    );
+
+    let bad_date = env.kazix(&["release", "init", "--date", "2026/10/08"]);
+    assert!(!bad_date.status.success());
+    let bad_date_json: serde_json::Value = serde_json::from_slice(&bad_date.stdout).unwrap();
+    assert_eq!(bad_date_json["_tag"], "refused");
+    assert!(
+        bad_date_json["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("YYYY-MM-DD"),
+        "{bad_date_json}"
+    );
+
+    let init_out = env.kazix(&["release", "init", "--date", "2026-10-08"]);
+    assert!(
+        init_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init_out.stdout)
+    );
+    let init_json: serde_json::Value = serde_json::from_slice(&init_out.stdout).unwrap();
+    assert_eq!(
+        init_json["created"],
+        serde_json::json!([".kazix/releases/0.2.0/release.md"])
+    );
+    assert_eq!(init_json["releases"][0]["package"], "app");
+    assert_eq!(init_json["releases"][0]["version"], "0.2.0");
+    assert_eq!(init_json["releases"][0]["date"], "2026-10-08");
+    assert_eq!(
+        init_json["releases"][0]["notes"],
+        serde_json::json!(["share-a-route", "tidy-ci"])
+    );
+
+    let release_md = env.read(".kazix/releases/0.2.0/release.md");
+    assert_eq!(
+        release_md,
+        "---\nversion: 0.2.0\ndate: 2026-10-08\ntitle: \"\"\nnotes:\n  - share-a-route\n  - tidy-ci\n---\n"
+    );
+    assert!(
+        !env.repo
+            .path()
+            .join(".kazix/releases/0.2.0/release.fr.md")
+            .exists()
+    );
+    assert!(
+        !env.repo
+            .path()
+            .join(".kazix/releases/0.2.0/release.de.md")
+            .exists()
+    );
+
+    let overwrite_refused = env.kazix(&["release", "init", "--date", "2026-10-09"]);
+    assert!(!overwrite_refused.status.success());
+    let overwrite_json: serde_json::Value =
+        serde_json::from_slice(&overwrite_refused.stdout).unwrap();
+    assert_eq!(overwrite_json["_tag"], "refused");
+    assert!(
+        overwrite_json["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("--force"),
+        "{overwrite_json}"
+    );
+
+    let force_overwrite = env.kazix(&["release", "init", "--date", "2026-10-09", "--force"]);
+    assert!(
+        force_overwrite.status.success(),
+        "{}",
+        String::from_utf8_lossy(&force_overwrite.stdout)
+    );
+    assert!(
+        env.read(".kazix/releases/0.2.0/release.md")
+            .contains("date: 2026-10-09")
+    );
+
+    let accept_unauthored = env.kazix(&["release", "accept"]);
+    assert!(!accept_unauthored.status.success());
+
+    let unauthored_translations = env.kazix(&["release", "init", "--translations"]);
+    assert!(!unauthored_translations.status.success());
+
+    let english_release = "\
+---
+version: 0.2.0
+date: 2026-10-09
+title: Share solved routes
+notes:
+  - share-a-route
+  - tidy-ci
+---
+
+Send anyone a direct link to your solved route from the result screen.
+";
+    env.write(".kazix/releases/0.2.0/release.md", english_release);
+
+    let show_out = env.kazix(&["release-source", "show", "--release", "0.2.0"]);
+    assert!(
+        show_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&show_out.stdout)
+    );
+    let show_json: serde_json::Value = serde_json::from_slice(&show_out.stdout).unwrap();
+    let expected_source = show_json["source"].as_str().unwrap().to_owned();
+
+    let tr_out = env.kazix(&["release", "init", "--translations"]);
+    assert!(
+        tr_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tr_out.stdout)
+    );
+    let tr_json: serde_json::Value = serde_json::from_slice(&tr_out.stdout).unwrap();
+    assert_eq!(
+        tr_json["created"],
+        serde_json::json!([".kazix/releases/0.2.0/release.fr.md"])
+    );
+    assert_eq!(tr_json["releases"][0]["source"], expected_source);
+    assert_eq!(
+        tr_json["releases"][0]["translations"],
+        serde_json::json!([{
+            "language": "fr",
+            "path": ".kazix/releases/0.2.0/release.fr.md",
+            "source": expected_source,
+        }])
+    );
+
+    assert_eq!(
+        env.read(".kazix/releases/0.2.0/release.md"),
+        english_release
+    );
+    assert!(
+        !env.repo
+            .path()
+            .join(".kazix/releases/0.2.0/release.de.md")
+            .exists()
+    );
+    assert_eq!(
+        env.read(".kazix/releases/0.2.0/release.fr.md"),
+        format!("---\nversion: 0.2.0\ntitle: \"\"\nsource: \"{expected_source}\"\n---\n")
+    );
+
+    let tr_overwrite_refused = env.kazix(&["release", "init", "--translations"]);
+    assert!(!tr_overwrite_refused.status.success());
+    let tr_refused_json: serde_json::Value =
+        serde_json::from_slice(&tr_overwrite_refused.stdout).unwrap();
+    assert!(
+        tr_refused_json["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("--force"),
+        "{tr_refused_json}"
+    );
+
+    let updated_english = "\
+---
+version: 0.2.0
+date: 2026-10-09
+title: Share solved routes
+notes:
+  - share-a-route
+  - tidy-ci
+---
+
+Send anyone a direct link to your solved route right from the result screen.
+";
+    env.write(".kazix/releases/0.2.0/release.md", updated_english);
+    let updated_show: serde_json::Value = serde_json::from_slice(
+        &env.kazix(&["release-source", "show", "--release", "0.2.0"])
+            .stdout,
+    )
+    .unwrap();
+    let updated_source = updated_show["source"].as_str().unwrap().to_owned();
+    assert_ne!(updated_source, expected_source);
+
+    let tr_force = env.kazix(&["release", "init", "--translations", "--force"]);
+    assert!(
+        tr_force.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tr_force.stdout)
+    );
+    assert_eq!(
+        env.read(".kazix/releases/0.2.0/release.md"),
+        updated_english
+    );
+    assert_eq!(
+        env.read(".kazix/releases/0.2.0/release.fr.md"),
+        format!("---\nversion: 0.2.0\ntitle: \"\"\nsource: \"{updated_source}\"\n---\n")
+    );
+
+    let fr_shell = env.read(".kazix/releases/0.2.0/release.fr.md");
+    let fr_written = format!(
+        "{}\nEnvoyez un lien direct vers votre itineraire depuis l'ecran de resultat.\n",
+        fr_shell.replacen("title: \"\"", "title: Partagez vos itineraires", 1)
+    );
+    env.write(".kazix/releases/0.2.0/release.fr.md", &fr_written);
+
+    let accept_ok = env.kazix(&["release", "accept"]);
+    assert!(
+        accept_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accept_ok.stdout)
+    );
+
+    let post_accept_tr = env.kazix(&[
+        "release",
+        "init",
+        "--translations",
+        "--release",
+        "0.2.0",
+        "--force",
+    ]);
+    assert!(
+        post_accept_tr.status.success(),
+        "{}",
+        String::from_utf8_lossy(&post_accept_tr.stdout)
+    );
+    assert_eq!(
+        env.read(".kazix/releases/0.2.0/release.fr.md"),
+        format!("---\nversion: 0.2.0\ntitle: \"\"\nsource: \"{updated_source}\"\n---\n")
+    );
+}
+
+#[test]
+fn cli_release_init_supports_multi_package_authored_repos_and_rejects_deterministic_targets() {
+    let config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["core"] = (module.npmPackage("packages/core")) {
+    releaseMode = "authored"
+  }
+  ["cli"] = (module.npmPackage("packages/cli")) {
+    releaseMode = "authored"
+  }
+  ["helper"] = (module.npmPackage("packages/helper")) {
+    releaseMode = "deterministic"
+  }
+  ["tooling"] = module.toolingPackage(new { ".github/**" })
+}
+
+release {
+  languages {
+    new ReleaseLanguage {
+      tag = "es"
+      since = "1.0.0"
+    }
+  }
+}
+"#;
+    let env = TestEnv::new(config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"@demo/core","version":"1.0.0"}"#,
+    );
+    env.write(
+        "packages/cli/package.json",
+        r#"{"name":"@demo/cli","version":"0.4.0"}"#,
+    );
+    env.write(
+        "packages/helper/package.json",
+        r#"{"name":"@demo/helper","version":"0.1.0"}"#,
+    );
+    env.write(
+        ".kazix/notes/add-core-api.json",
+        r#"{"summary":"Add streaming API.","kind":"feature","changes":{"core":"minor"}}"#,
+    );
+    env.write(
+        ".kazix/notes/fix-cli-flag.json",
+        r#"{"summary":"Fix CLI flag parsing.","kind":"fix","changes":{"cli":"patch"}}"#,
+    );
+    env.write(
+        ".kazix/notes/fix-helper.json",
+        r#"{"summary":"Fix helper formatting.","kind":"fix","changes":{"helper":"patch"}}"#,
+    );
+    env.write(
+        ".kazix/notes/ci-cache.json",
+        r#"{"summary":"Refresh CI cache key.","kind":"internal","changes":{"tooling":"patch"}}"#,
+    );
+    env.commit_all("init");
+    env.push_main();
+
+    let det_refused = env.kazix(&["release", "init", "--package", "helper"]);
+    assert!(!det_refused.status.success());
+    let det_json: serde_json::Value = serde_json::from_slice(&det_refused.stdout).unwrap();
+    assert_eq!(det_json["_tag"], "refused");
+    assert!(
+        det_json["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("deterministic"),
+        "{det_json}"
+    );
+
+    let unknown_refused = env.kazix(&["release", "init", "--package", "missing"]);
+    assert!(!unknown_refused.status.success());
+
+    let core_only = env.kazix(&[
+        "release",
+        "init",
+        "--package",
+        "core",
+        "--date",
+        "2026-10-12",
+    ]);
+    assert!(
+        core_only.status.success(),
+        "{}",
+        String::from_utf8_lossy(&core_only.stdout)
+    );
+    assert_eq!(
+        env.read(".kazix/releases/core/1.1.0/release.md"),
+        "---\nversion: 1.1.0\ndate: 2026-10-12\ntitle: \"\"\nnotes:\n  - add-core-api\n  - ci-cache\n---\n"
+    );
+    assert!(
+        !env.repo
+            .path()
+            .join(".kazix/releases/cli/0.4.1/release.md")
+            .exists()
+    );
+    assert!(
+        !env.repo
+            .path()
+            .join(".kazix/releases/helper/0.1.1/release.md")
+            .exists()
+    );
+
+    let cli_only = env.kazix(&[
+        "release",
+        "init",
+        "--package",
+        "cli",
+        "--date",
+        "2026-10-12",
+    ]);
+    assert!(
+        cli_only.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli_only.stdout)
+    );
+    assert_eq!(
+        env.read(".kazix/releases/cli/0.4.1/release.md"),
+        "---\nversion: 0.4.1\ndate: 2026-10-12\ntitle: \"\"\nnotes:\n  - fix-cli-flag\n---\n"
+    );
+
+    env.write(
+        ".kazix/releases/core/1.1.0/release.md",
+        "\
+---
+version: 1.1.0
+date: 2026-10-12
+title: Streaming core output
+notes:
+  - add-core-api
+  - ci-cache
+---
+
+Stream large documents incrementally without buffering the whole payload.
+",
+    );
+    let core_tr = env.kazix(&["release", "init", "--translations", "--package", "core"]);
+    assert!(
+        core_tr.status.success(),
+        "{}",
+        String::from_utf8_lossy(&core_tr.stdout)
+    );
+    let core_show: serde_json::Value = serde_json::from_slice(
+        &env.kazix(&[
+            "release-source",
+            "show",
+            "--package",
+            "core",
+            "--release",
+            "1.1.0",
+        ])
+        .stdout,
+    )
+    .unwrap();
+    let core_source = core_show["source"].as_str().unwrap();
+    assert_eq!(
+        env.read(".kazix/releases/core/1.1.0/release.es.md"),
+        format!("---\nversion: 1.1.0\ntitle: \"\"\nsource: \"{core_source}\"\n---\n")
+    );
+
+    env.write(
+        ".kazix/releases/cli/0.4.1/release.md",
+        "\
+---
+version: 0.4.1
+date: 2026-10-12
+title: Fix CLI flags
+notes:
+  - fix-cli-flag
+---
+
+Fix CLI flag parsing when values contain equals signs.
+",
+    );
+    let cli_tr_none = env.kazix(&["release", "init", "--translations", "--package", "cli"]);
+    assert!(!cli_tr_none.status.success());
+    let cli_tr_json: serde_json::Value = serde_json::from_slice(&cli_tr_none.stdout).unwrap();
+    assert_eq!(cli_tr_json["_tag"], "refused");
+    assert!(
+        cli_tr_json["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("no release languages are due"),
+        "{cli_tr_json}"
     );
 }

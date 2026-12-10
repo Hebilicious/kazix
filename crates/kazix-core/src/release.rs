@@ -10,6 +10,7 @@ use saphyr::{LoadableYamlNode, Scalar, Yaml};
 use sha2::{Digest, Sha256};
 
 use crate::blocks::{ReleaseBlock, ReleaseSpan, compare_versions, release_area_of};
+use crate::changelog::is_unversioned_only_note;
 use crate::config::{Config, directory_of};
 use crate::notes::Note;
 
@@ -151,6 +152,86 @@ pub fn languages_due_at(config: &Config, version: &str) -> Vec<String> {
         .filter(|lang| !compare_versions(version, &lang.since).is_lt())
         .map(|lang| lang.tag.clone())
         .collect()
+}
+
+pub fn is_valid_release_date(date: &str) -> bool {
+    date_regex().is_match(date)
+}
+
+fn yaml_safe_scalar(value: &str) -> String {
+    let is_safe_plain = !value.is_empty()
+        && !value.contains('\n')
+        && !value.contains('\r')
+        && value.trim() == value
+        && matches!(
+            Yaml::load_from_str(value).as_deref(),
+            Ok([Yaml::Value(Scalar::String(parsed))]) if parsed.as_ref() == value
+        );
+    if is_safe_plain {
+        value.to_owned()
+    } else {
+        serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""))
+    }
+}
+
+fn require_single_line(field: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() || value.contains('\n') || value.contains('\r') {
+        return Err(format!("{field} must be a non-empty single-line string"));
+    }
+    Ok(())
+}
+
+pub fn render_release_shell(version: &str, date: &str, notes: &[String]) -> Result<String, String> {
+    require_single_line("version", version)?;
+    if !is_valid_release_date(date) {
+        return Err("date must be YYYY-MM-DD".to_owned());
+    }
+    let mut out = format!(
+        "---\nversion: {}\ndate: {}\ntitle: \"\"\n",
+        yaml_safe_scalar(version),
+        yaml_safe_scalar(date),
+    );
+    if notes.is_empty() {
+        out.push_str("notes: []\n---\n");
+    } else {
+        out.push_str("notes:\n");
+        for note in notes {
+            out.push_str(&format!("  - {}\n", yaml_safe_scalar(note)));
+        }
+        out.push_str("---\n");
+    }
+    Ok(out)
+}
+
+pub fn render_translation_shell(version: &str, source_fingerprint: &str) -> Result<String, String> {
+    require_single_line("version", version)?;
+    require_single_line("source fingerprint", source_fingerprint)?;
+    let quoted_source = serde_json::to_string(source_fingerprint)
+        .unwrap_or_else(|_| format!("\"{source_fingerprint}\""));
+    Ok(format!(
+        "---\nversion: {}\ntitle: \"\"\nsource: {quoted_source}\n---\n",
+        yaml_safe_scalar(version),
+    ))
+}
+
+pub fn expected_authored_notes<'a>(
+    config: &Config,
+    notes: &'a [Note],
+    package: &str,
+    is_carrier: bool,
+) -> Vec<&'a Note> {
+    if config.is_single_release() {
+        notes.iter().collect()
+    } else {
+        notes
+            .iter()
+            .filter(|n| {
+                n.changes.contains_key(package)
+                    || n.release_as.contains_key(package)
+                    || (is_carrier && is_unversioned_only_note(config, n))
+            })
+            .collect()
+    }
 }
 
 pub fn source_fingerprint_of(source: &Release) -> String {
@@ -1157,4 +1238,86 @@ pub fn github_body_of(release: &Release, asset_url: impl Fn(&str) -> String) -> 
         }
     }
     format!("{body}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::parse_config;
+
+    #[test]
+    fn render_release_shell_writes_valid_yaml_and_empty_body() {
+        let shell = render_release_shell(
+            "0.2.0",
+            "2026-10-08",
+            &["share-a-route".to_owned(), "true".to_owned()],
+        )
+        .unwrap();
+        let (yaml_str, body) = split_front_matter(&shell).unwrap();
+        assert!(body.is_empty(), "expected empty body, got: {body:?}");
+
+        let docs = Yaml::load_from_str(yaml_str).unwrap();
+        let map = docs[0].as_mapping().unwrap();
+        assert_eq!(
+            map[&Yaml::value_from_str("version")].as_str(),
+            Some("0.2.0")
+        );
+        assert_eq!(
+            map[&Yaml::value_from_str("date")].as_str(),
+            Some("2026-10-08")
+        );
+        assert_eq!(map[&Yaml::value_from_str("title")].as_str(), Some(""));
+        let notes = yaml_string_array(&map[&Yaml::value_from_str("notes")]).unwrap();
+        assert_eq!(notes, vec!["share-a-route", "true"]);
+
+        let empty_notes_shell = render_release_shell("0.2.0", "2026-10-08", &[]).unwrap();
+        let (empty_yaml, empty_body) = split_front_matter(&empty_notes_shell).unwrap();
+        assert!(empty_body.is_empty());
+        let empty_docs = Yaml::load_from_str(empty_yaml).unwrap();
+        let empty_map = empty_docs[0].as_mapping().unwrap();
+        assert_eq!(
+            yaml_string_array(&empty_map[&Yaml::value_from_str("notes")]).unwrap(),
+            Vec::<String>::new()
+        );
+
+        assert!(render_release_shell("0.2.0", "2026/10/08", &[]).is_err());
+
+        let cfg = parse_config(
+            r#"{
+              "packages": {
+                "app": {
+                  "paths": ["src/**"],
+                  "version": {
+                    "bump": "release",
+                    "files": [{ "format": "json", "path": "package.json", "key": "version" }]
+                  }
+                }
+              },
+              "release": { "package": "app" }
+            }"#,
+        )
+        .unwrap();
+        assert!(parse_release(&cfg, ".kazix/releases/0.2.0/release.md", &shell).is_err());
+    }
+
+    #[test]
+    fn render_translation_shell_preserves_numeric_and_exponent_fingerprints() {
+        for fingerprint in ["001234567890", "123456e78901", "a1b2c3d4e5f6"] {
+            let shell = render_translation_shell("0.2.0", fingerprint).unwrap();
+            let (yaml_str, body) = split_front_matter(&shell).unwrap();
+            assert!(body.is_empty(), "expected empty body, got: {body:?}");
+
+            let docs = Yaml::load_from_str(yaml_str).unwrap();
+            let map = docs[0].as_mapping().unwrap();
+            assert_eq!(
+                map[&Yaml::value_from_str("version")].as_str(),
+                Some("0.2.0")
+            );
+            assert_eq!(map[&Yaml::value_from_str("title")].as_str(), Some(""));
+            assert_eq!(
+                map[&Yaml::value_from_str("source")].as_str(),
+                Some(fingerprint)
+            );
+        }
+    }
 }
