@@ -11,10 +11,13 @@ use crate::changelog::{
 };
 use crate::check::{BranchCheckOutcome, BranchView, ChangeStatus, ChangedFile, check_branch};
 use crate::config::{
-    CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH, Config, directory_of,
+    CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH, Config, ReleaseSource, directory_of,
     retired_json_config_error, retired_snapshot_config_error,
 };
 use crate::config_loader::{find_config_in, load_config_from_dir};
+use crate::conventional::{
+    CommitRecord, ResolvedReleaseNotes, is_virtual_note_name, resolve_notes_from_commits,
+};
 use crate::file_commit::FileChange;
 use crate::notes::{
     Note, note_name_of, note_path_of, parse_draft_note, parse_note, rewrite_note_changes,
@@ -465,6 +468,9 @@ impl Repository {
         let repository_url = self.origin_repository_url();
         let mut note_metadata = IndexMap::new();
         for note in notes {
+            if is_virtual_note_name(&note.name) {
+                continue;
+            }
             let path = note_path_of(config, &note.name);
             if let Ok(out) = self.git(&[
                 "log",
@@ -505,6 +511,108 @@ impl Repository {
             note_metadata,
             previous_tags,
         }
+    }
+
+    pub fn commits_since(
+        &self,
+        cutoff: Option<&str>,
+        revision: &str,
+    ) -> Result<Vec<CommitRecord>, String> {
+        let range = match cutoff {
+            Some(base) => format!("{base}..{revision}"),
+            None => revision.to_owned(),
+        };
+        let output = self
+            .git(&["log", "--name-only", "--format=%x1e%H%x1f%B%x1f", &range])
+            .map_err(|err| match cutoff {
+                Some(base) => format!("failed reading commits since `{base}`: {err}"),
+                None => format!("failed reading commits at `{revision}`: {err}"),
+            })?;
+        let mut commits = Vec::new();
+        for chunk in output.split('\x1e') {
+            if chunk.trim().is_empty() {
+                continue;
+            }
+            let mut parts = chunk.splitn(3, '\x1f');
+            let Some(sha) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let message = parts
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(['\r', '\n'])
+                .to_owned();
+            let files_part = parts.next().unwrap_or_default();
+            let files: Vec<String> = files_part
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect();
+            commits.push(CommitRecord {
+                sha: sha.to_owned(),
+                message,
+                files,
+            });
+        }
+        Ok(commits)
+    }
+
+    pub fn resolve_release_notes(
+        &self,
+        config: &Config,
+        revision: &str,
+    ) -> Result<(ResolvedReleaseNotes, ChangelogMetadata), Vec<String>> {
+        let explicit_notes = if config.release.source == ReleaseSource::Commits {
+            Vec::new()
+        } else {
+            let readings = self.tree_notes(config);
+            if !readings.problems.is_empty() {
+                return Err(readings.problems);
+            }
+            readings.items
+        };
+
+        let mut metadata = self.changelog_metadata(config, &explicit_notes);
+        if config.release.source == ReleaseSource::Notes {
+            return Ok((
+                ResolvedReleaseNotes {
+                    notes: explicit_notes,
+                    note_metadata: IndexMap::new(),
+                },
+                metadata,
+            ));
+        }
+
+        let tags = self.reachable_tags(revision);
+        let mut cache: HashMap<Option<String>, Vec<CommitRecord>> = HashMap::new();
+        let mut commits_by_package: IndexMap<String, Vec<CommitRecord>> = IndexMap::new();
+
+        for (pkg_name, pkg_cfg) in &config.packages {
+            if pkg_cfg.version.is_none() {
+                continue;
+            }
+            let cutoff = config
+                .find_latest_package_tag(pkg_name, &tags)
+                .map(str::to_owned)
+                .or_else(|| config.release.bootstrap_sha.clone());
+            let commits = if let Some(cached) = cache.get(&cutoff) {
+                cached.clone()
+            } else {
+                let fetched = self
+                    .commits_since(cutoff.as_deref(), revision)
+                    .map_err(|err| vec![err])?;
+                cache.insert(cutoff.clone(), fetched.clone());
+                fetched
+            };
+            commits_by_package.insert(pkg_name.clone(), commits);
+        }
+
+        let resolved = resolve_notes_from_commits(config, &explicit_notes, &commits_by_package);
+        for (name, meta) in &resolved.note_metadata {
+            metadata.note_metadata.insert(name.clone(), meta.clone());
+        }
+        Ok((resolved, metadata))
     }
 }
 

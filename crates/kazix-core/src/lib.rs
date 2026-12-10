@@ -6,6 +6,7 @@ pub mod cascade;
 pub mod changelog;
 pub mod check;
 pub mod config;
+pub mod conventional;
 pub mod file_commit;
 pub mod media_size;
 pub mod notes;

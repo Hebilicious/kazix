@@ -22,6 +22,7 @@ use kazix_app::service::{
     AppRuntime, PR_CHECK_RUN_NAME, PR_STATUS_COMMENT_MARKER, WebhookResponse,
     handle_oidc_token_exchange, handle_webhook,
 };
+use kazix_core::conventional::CommitRecord;
 use rsa::pkcs1v15::{SigningKey, VerifyingKey};
 use rsa::sha2::Sha256 as RsaSha256;
 use rsa::signature::{SignatureEncoding, Signer, Verifier};
@@ -142,6 +143,8 @@ struct MockGitHubState {
     created_comment_count: usize,
     updated_comment_count: usize,
     check_runs: Vec<(String, String, CheckRunConclusion, String, String)>,
+    tags: Vec<String>,
+    commits_by_cutoff: BTreeMap<Option<String>, Vec<CommitRecord>>,
 }
 
 #[derive(Clone)]
@@ -460,6 +463,31 @@ impl GitHubClient for MockGitHub {
         let id = s.check_runs.len() as u64;
         let html_url = Some(format!("https://github.com/{owner}/{repo}/runs/{id}"));
         Box::pin(async move { Ok(CheckRunInfo { id, html_url }) })
+    }
+
+    fn list_tags(&self, _token: &str, _owner: &str, _repo: &str) -> BoxFuture<'_, Vec<String>> {
+        let tags = self.state.lock().unwrap().tags.clone();
+        Box::pin(async move { Ok(tags) })
+    }
+
+    fn list_commits_since(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        base_ref: Option<&str>,
+        _head_ref: &str,
+    ) -> BoxFuture<'_, Vec<CommitRecord>> {
+        let key = base_ref.map(str::to_owned);
+        let commits = self
+            .state
+            .lock()
+            .unwrap()
+            .commits_by_cutoff
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        Box::pin(async move { Ok(commits) })
     }
 }
 
@@ -1667,4 +1695,99 @@ async fn rest_client_compare_encoding_404_and_comment_pagination() {
     assert!(!comments[100].is_bot);
     assert!(comments[101].is_bot);
     assert_eq!(comments[101].id, 102);
+}
+
+#[tokio::test]
+async fn push_webhook_synthesizes_conventional_commit_release_pr_in_notes_or_commits_mode() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 88,
+        tags: vec!["core@0.1.0".to_owned()],
+        ..Default::default()
+    };
+    state.branches.insert(
+        "heads/main".to_owned(),
+        GitCommitInfo {
+            sha: "main-sha-2".to_owned(),
+            tree_sha: "tree-sha-2".to_owned(),
+        },
+    );
+    state.files.insert(
+        "kazix.pkl".to_owned(),
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = (module.npmPackage("packages/core")) {
+    displayName = "@hebilicious/core"
+  }
+}
+
+release {
+  mode = "deterministic"
+  source = "notes-or-commits"
+}
+"#
+        .to_owned(),
+    );
+    state.files.insert(
+        "packages/core/package.json".to_owned(),
+        r#"{"name":"@hebilicious/core","version":"0.1.0"}"#.to_owned(),
+    );
+    state.commits_by_cutoff.insert(
+        Some("core@0.1.0".to_owned()),
+        vec![CommitRecord {
+            sha: "abc1234deadbeef0000000000000000000000000".to_owned(),
+            message: "feat(core): stream parsed tokens (#51)\n\nAvoids buffering large documents."
+                .to_owned(),
+            files: vec!["packages/core/src/index.ts".to_owned()],
+        }],
+    );
+
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": "main-sha-2",
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 88 }
+    }))
+    .unwrap();
+    let sig = sign_webhook_body(&rt.env.webhook_secret, &payload);
+    let res = handle_webhook(&rt, "push", &sig, &payload).await.unwrap();
+    assert_eq!(res.status, "updated");
+    assert_eq!(res.bumped_packages, vec!["core"]);
+
+    let s = mock.state.lock().unwrap();
+    assert!(
+        s.last_tree_updates.iter().all(|e| e.sha.is_some()),
+        "virtual commit notes must not emit tree deletions: {:?}",
+        s.last_tree_updates
+    );
+    let cl_sha = s
+        .last_tree_updates
+        .iter()
+        .find(|e| e.path == "packages/core/CHANGELOG.md")
+        .and_then(|e| e.sha.as_ref())
+        .unwrap();
+    let cl = &s.blobs[cl_sha];
+    assert!(cl.starts_with("# @hebilicious/core\n\n"), "{cl}");
+    assert!(
+        cl.contains("## [0.2.0](https://github.com/Hebilicious/kazix-demo/compare/core@0.1.0...core@0.2.0) (2026-10-08)"),
+        "{cl}"
+    );
+    assert!(
+        cl.contains("- stream parsed tokens ([#51](https://github.com/Hebilicious/kazix-demo/pull/51), [`abc1234`](https://github.com/Hebilicious/kazix-demo/commit/abc1234deadbeef0000000000000000000000000))\n\n  Avoids buffering large documents."),
+        "{cl}"
+    );
 }

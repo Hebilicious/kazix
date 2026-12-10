@@ -43,6 +43,15 @@ pub enum ReleaseMode {
     Deterministic,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReleaseSource {
+    #[default]
+    Notes,
+    Commits,
+    NotesOrCommits,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "format", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum VersionFile {
@@ -126,6 +135,10 @@ pub struct ReleaseConfig {
     pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ReleaseMode>,
+    #[serde(default)]
+    pub source: ReleaseSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modules: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,6 +237,11 @@ fn language_tag_regex() -> &'static Regex {
 fn semver_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^\d+\.\d+\.\d+$").unwrap())
+}
+
+fn git_sha_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[0-9a-fA-F]{7,40}$").unwrap())
 }
 
 pub fn retired_json_config_error(location: &str) -> String {
@@ -382,6 +400,14 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
                 "{source_name}: release.languages names a language twice"
             ));
         }
+    }
+
+    if let Some(sha) = &config.release.bootstrap_sha
+        && !git_sha_regex().is_match(sha)
+    {
+        return Err(format!(
+            "{source_name}: release.bootstrapSha {sha:?} must be a 7-40 character hex commit SHA"
+        ));
     }
 
     if let Some(templates) = &config.release.templates {
