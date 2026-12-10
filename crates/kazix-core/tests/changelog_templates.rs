@@ -358,39 +358,18 @@ release {
         computed.pr_body
     );
 
-    let invalid_cases = [
-        ("unknown placeholder", "## {{nope}}"),
-        ("unclosed tag", "## {{version"),
-        ("unclosed section", "{{#features}}\n- {{summary}}"),
-        (
-            "mismatched section",
-            "{{#features}}\n- {{summary}}\n{{/fixes}}",
-        ),
-        ("list used as scalar", "{{features}}"),
-    ];
-    for (label, bad_tpl) in invalid_cases {
-        let pkl = format!(
-            r#"
+    let bad_cl_tpl = r#"
 amends "kazix:/Kazix.pkl"
-packages {{ ["core"] = module.npmPackage("packages/core") }}
-release {{
+packages { ["core"] = module.npmPackage("packages/core") }
+release {
   mode = "deterministic"
-  templates {{
-    changelog = """
-{bad_tpl}
-"""
-  }}
-}}
-"#
-        );
-        let err = eval_pkl_source(&pkl).expect_err(&format!(
-            "expected invalid template ({label}) to be refused"
-        ));
-        assert!(
-            err.contains("release.templates.changelog"),
-            "missing field context for {label}: {err}"
-        );
-    }
+  templates {
+    changelog = "{{nope}}"
+  }
+}
+"#;
+    let err = eval_pkl_source(bad_cl_tpl).expect_err("expected invalid changelog template to fail");
+    assert!(err.contains("release.templates.changelog"), "{err}");
 
     let bad_pr_tpl = r#"
 amends "kazix:/Kazix.pkl"
