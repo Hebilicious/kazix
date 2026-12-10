@@ -5,7 +5,7 @@ use cucumber::{StatsWriter, World, gherkin::Step, given, then, when};
 use indexmap::IndexMap;
 use kazix_core::blocks::{ReleaseBlock, newest_first};
 use kazix_core::check::{BranchCheckOutcome, BranchView, ChangeStatus, ChangedFile, check_branch};
-use kazix_core::config::{CONFIG_JSON_PATH, Config, ReleaseLanguage, VersionFile, parse_config};
+use kazix_core::config::{CONFIG_PKL_PATH, Config, ReleaseLanguage, VersionFile, parse_config};
 use kazix_core::media_size::{MediaSize, media_size_of};
 use kazix_core::notes::note_path_of;
 use kazix_core::release::{
@@ -122,7 +122,7 @@ fn docstring_text(step: &Step) -> String {
 #[given(expr = "a repository whose solver is at {string} and whose app is at {string}")]
 fn repo_at_versions(world: &mut KazixWorld, solver: String, app: String) {
     for side in [&mut world.base, &mut world.head] {
-        side.insert(CONFIG_JSON_PATH.to_owned(), FIXTURE_CONFIG.to_owned());
+        side.insert(CONFIG_PKL_PATH.to_owned(), FIXTURE_CONFIG.to_owned());
         side.insert("solver/Cargo.toml".to_owned(), cargo_at(&solver));
         side.insert("package.json".to_owned(), package_json_at(&app));
     }

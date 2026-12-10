@@ -6,11 +6,14 @@ pub mod cascade;
 pub mod changelog;
 pub mod check;
 pub mod config;
+pub mod conventional;
 pub mod file_commit;
 pub mod media_size;
 pub mod notes;
+pub mod pkl;
 pub mod refusals;
 pub mod release;
+pub mod template;
 pub mod versions;
 
 #[cfg(feature = "native")]

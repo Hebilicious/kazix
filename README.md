@@ -13,7 +13,7 @@
   <a href="https://github.com/Hebilicious/kazix/releases"><img alt="Release" src="https://img.shields.io/github/v/release/Hebilicious/kazix?label=release"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-a855f7"></a>
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-b7410e?logo=rust&logoColor=white">
-  <img alt="Pkl" src="https://img.shields.io/badge/config-Pkl_%7C_JSON-6b9543">
+  <img alt="Pkl" src="https://img.shields.io/badge/config-Pkl-6b9543">
   <img alt="Cloudflare Workers" src="https://img.shields.io/badge/Cloudflare-Workers-f38020?logo=cloudflare&logoColor=white">
 </p>
 
@@ -23,12 +23,13 @@
   <a href="#configuration">Configuration</a> ·
   <a href="#github-action">GitHub Action</a> ·
   <a href="#hosted-github-app">Hosted GitHub App</a> ·
+  <a href="#feature-comparison">Feature comparison</a> ·
   <a href="#workspace">Workspace</a>
 </p>
 
 </div>
 
-Kazix tracks package changes as structured notes under `.kazix/notes/*.json`, calculates semantic bumps and internal dependency cascades, writes release artifacts, and publishes GitHub Releases. You configure it once with typed [Pkl](https://pkl-lang.org) presets in `kazix.pkl` or plain `kazix.json`.
+Kazix tracks package changes as structured notes under `.kazix/notes/*.json`, calculates semantic bumps and internal dependency cascades, writes release artifacts, and publishes GitHub Releases. You configure it once with typed [Pkl](https://pkl-lang.org) presets in `kazix.pkl` — evaluated natively in Rust and WebAssembly with no external `pkl` binary required.
 
 ## Why Kazix
 
@@ -54,7 +55,7 @@ curl -fsSL https://github.com/Hebilicious/kazix/releases/latest/download/install
 Or pin it in `.prototools` via the [proto plugin](proto/kazix.toml):
 
 ```toml
-kazix = "0.1.0"
+kazix = "0.1.1"
 
 [plugins.tools]
 kazix = "https://raw.githubusercontent.com/Hebilicious/kazix/main/proto/kazix.toml"
@@ -65,7 +66,7 @@ kazix = "https://raw.githubusercontent.com/Hebilicious/kazix/main/proto/kazix.to
 Use typed presets in [`kazix.pkl`](pkl/README.md):
 
 ```pkl
-amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.0#/Kazix.pkl"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
 
 packages {
   ["core"] = module.npmPackage("packages/core")
@@ -78,40 +79,6 @@ packages {
 release {
   mode = "deterministic"
   tag = "{package}@{version}"
-}
-```
-
-Or use `kazix.json` when you want zero extra tools at runtime:
-
-```json
-{
-  "base": "origin/main",
-  "packages": {
-    "core": {
-      "paths": ["packages/core/**"],
-      "changelog": "packages/core/CHANGELOG.md",
-      "version": {
-        "bump": "release",
-        "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
-      }
-    },
-    "cli": {
-      "paths": ["packages/cli/**"],
-      "dependsOn": ["core"],
-      "changelog": "packages/cli/CHANGELOG.md",
-      "version": {
-        "bump": "release",
-        "files": [{ "format": "json", "path": "packages/cli/package.json", "key": "version" }]
-      }
-    },
-    "tooling": {
-      "paths": [".github/**", "docs/**", "*.md"]
-    }
-  },
-  "release": {
-    "mode": "deterministic",
-    "tag": "{package}@{version}"
-  }
 }
 ```
 
@@ -160,7 +127,7 @@ kazix release accept
 }
 ```
 
-Every `kazix` command emits machine-readable JSON on stdout and exits `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when a check fails. See [`crates/kazix-cli`](crates/kazix-cli/README.md) for all 14 capabilities and 6 aliases.
+Every `kazix` command emits machine-readable JSON on stdout and exits `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when a check fails. See [`crates/kazix-cli`](crates/kazix-cli/README.md) for all capabilities and aliases.
 
 ## How releases flow
 
@@ -170,7 +137,7 @@ feature branch ──(kazix note add / kazix check)──▶ main
         ┌────────────────────────────────────────────┴───────────────────────────────────────────┐
         ▼                                                                                        ▼
   kazix-app Worker (webhook on push)                                    Hebilicious/kazix@v1 Action (OIDC /token)
-  reads .kazix/config.json or kazix.json                                runs kazix ci release-pr + postVersionCommand
+  evaluates kazix.pkl natively in WASM                                  runs kazix ci release-pr + postVersionCommand
         │                                                                                        │
         └────────────────────────────────────────────┬───────────────────────────────────────────┘
                                                      ▼
@@ -231,7 +198,7 @@ jobs:
 
       - uses: Hebilicious/kazix@v1
         with:
-          version: "0.1.0"
+          version: "0.1.1"
           oidc-url: https://<your-kazix-app>.workers.dev
           post-version-command: cargo fmt --all
 ```
@@ -244,10 +211,64 @@ See [`action/`](action/README.md) for all action inputs and outputs.
 
 [`crates/kazix-app`](crates/kazix-app/README.md) runs Kazix on Cloudflare Workers as a GitHub App compiled from the same `kazix-core` crate (`default-features = false`, `wasm32-unknown-unknown`). Install it once on `All repositories`:
 
-- Repositories without `.kazix/config.json` or `kazix.json` return an instant `200` no-op after a single read-only tree check.
+- Repositories without `kazix.pkl` return an instant `200` no-op after a single read-only tree check.
 - Deterministic repositories get automatic `kazix-release/<base>` PR updates via the Git Data API on every push.
 - `POST /token` exchanges a GitHub Actions OIDC JWT (verified via RS256 JWKS) for a short-lived single-repository installation token, scoped to `allowedRefs` (default branch only unless opted in) and `allowedWorkflows`.
-- Repositories configured with `kazix.pkl` commit `.kazix/config.json` (generated by `pkl eval -f json kazix.pkl > .kazix/config.json`) so the Worker can enforce their exact policy without executing Pkl at the edge.
+- `kazix.pkl` and its repo-relative `.pkl` imports are evaluated directly inside the Worker in pure Rust/WASM using the bundled `Kazix.pkl` schema, with no JSON snapshot files or external `pkl` binary needed.
+
+<a id="feature-comparison"></a>
+
+## Feature comparison
+
+Each tool optimizes for a different workflow: `release-please` is commit-driven across many languages, Changesets is built around JS/TS workspaces with interactive prompts and npm publishing, and Kazix is agent-first with explicit config, authored releases, and a zero-secret Cloudflare Worker GitHub App.
+
+**Legend:** ✅ Supported · 🟡 Partial (subset, plugin, or separate step) · 🗓️ Planned in Kazix · ➖ Intentional non-goal (Kazix) · ❌ Not supported
+
+| Feature | Kazix | release-please | Changesets |
+| --- | :---: | :---: | :---: |
+| Automated release PRs | ✅ | ✅ | ✅ |
+| Structured change note files | ✅ | ❌ | ✅ |
+| Strict file-ownership and PR branch checks | ✅ | ❌ | ❌ |
+| Branch-time version bumping | ✅ | ❌ | ❌ |
+| Marker-free regex version targets | ✅ | ❌ | ❌ |
+| Unversioned packages and `### Internal` note folding | ✅ | ❌ | ❌ |
+| Authored narrative releases (media, translations, fingerprints) and TS app modules | ✅ | ❌ | ❌ |
+| Zero-secret hosted GitHub App and Actions OIDC token broker | ✅ | ❌ | ❌ |
+| Single static native binary with uniform JSON verdicts (no Node.js) | ✅ | ❌ | ❌ |
+| Typed config schema with presets (`kazix.pkl`, native Rust/WASM eval) | ✅ | ❌ | ❌ |
+| Multi-ecosystem version updaters (JSON, TOML, YAML, XML, Go, Python) | 🟡 | ✅ | ❌ |
+| Internal dependency cascades and manifest range rewrites | 🟡 | ✅ | ✅ |
+| Rich Markdown changelogs, commit/PR links, and custom templates | 🟡 | ✅ | ✅ |
+| Conventional Commits as change source | 🗓️ | ✅ | ❌ |
+| `0.x` pre-major semver, prereleases, and version overrides | 🗓️ | ✅ | 🟡 |
+| Snapshot / canary releases | 🗓️ | ❌ | ✅ |
+| Linked and fixed version groups | 🗓️ | ✅ | ✅ |
+| Automatic tags and (draft) GitHub Releases on release PR merge | 🗓️ | ✅ | 🟡 |
+| Separate per-package release PRs and non-default release branches | 🗓️ | ✅ | ❌ |
+| PR status comment bot | 🗓️ | ❌ | ✅ |
+| Explicit workspace config sync | 🗓️ | ❌ | ❌ |
+| Interactive TUI prompt for authoring notes | ➖ | ❌ | ✅ |
+| Runtime workspace auto-discovery (`pnpm`, `npm`, `yarn`) | ➖ | 🟡 | ✅ |
+| Built-in package-manager registry publishing | ➖ | ❌ | ✅ |
+
+### Intentional non-goals
+
+- **No interactive TUI.** Kazix is designed for automation and coding agents; commands take explicit flags and emit structured JSON verdicts.
+- **No built-in registry publisher.** Kazix stops at release PRs, git tags, and GitHub Releases so package publishing stays in tag-triggered CI workflows instead of wrapping package managers.
+- **No runtime workspace auto-discovery.** Packages and dependencies stay explicit in `kazix.pkl` so the CLI and Cloudflare Worker evaluate the same configuration.
+
+### Roadmap
+
+- [ ] `0.x` pre-major semver rules, prerelease channels, snapshots, and explicit version overrides
+- [ ] Linked and fixed version groups with optional group tags
+- [ ] Format-preserving internal dependency range rewrites (`package.json`, `Cargo.toml`, `jsr.json`) and configurable cascade levels
+- [ ] Conventional Commits fallback alongside structured change notes
+- [ ] Automatic git tags and optional draft GitHub Releases when a release PR merges
+- [ ] Tag-only versioned packages (Go modules), format-preserving YAML and XML version files, and Python / Go presets
+- [ ] Workspace config sync and drift checks for `pnpm`, `npm`, `yarn`, and `Cargo`
+- [ ] Multi-paragraph Markdown details, commit and PR links, and custom changelog templates
+- [ ] Stack-aware PR status comments
+- [ ] Configurable per-package release PRs and non-default release branches
 
 <a id="workspace"></a>
 
@@ -260,6 +281,8 @@ See [`action/`](action/README.md) for all action inputs and outputs.
 | [`crates/kazix-app`](crates/kazix-app) | Cloudflare Worker GitHub App (`POST /webhook`, `POST /token`, `GET /health`) | [crates/kazix-app/README.md](crates/kazix-app/README.md) |
 | [`pkl/`](pkl) | Typed `Kazix.pkl` schema package and presets (`npmPackage`, `jsrPackage`, `cargoPackage`, `cargoWorkspacePackage`, `webApp`, `toolingPackage`) | [pkl/README.md](pkl/README.md) |
 | [`action/`](action) | Composite GitHub Action (`Hebilicious/kazix@v1`), installer, and `proto` plugin manifest | [action/README.md](action/README.md) |
+| [`skills/kazix/`](skills/kazix) | Repo-distributable coding-agent skill covering deterministic notes and authored releases | [skills/kazix/SKILL.md](skills/kazix/SKILL.md) |
+| [`evals/`](evals) | Repeatable coding-agent evaluation harness verifying Kazix workflows in isolated git fixtures | [evals/README.md](evals/README.md) |
 | [`brand/`](brand) | Cohesive brand identity: SVGs, favicons, `kazix-release` GitHub App avatars, and WebGPU/WebGL2 `LivingPlate` hero | [brand/README.md](brand/README.md) |
 
 ## Development

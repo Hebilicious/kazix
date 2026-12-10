@@ -810,4 +810,4 @@ Feature: A release is written by hand from the pending notes
     And the branch removes the pending note "faster-search"
     And the branch raises the app to "0.2.0"
     When the branch is checked
-    Then the check refuses it, naming "de is not a language release.languages in kazix.json lists"
+    Then the check refuses it, naming "de is not a language release.languages in kazix.pkl lists"

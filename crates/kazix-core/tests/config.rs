@@ -118,14 +118,196 @@ fn rejects_invalid_configs() {
 }
 
 #[test]
-fn loads_kazix_json_without_pkl_and_rejects_ambiguous_configs() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let json = include_str!("fixtures/config/jsr-package.json");
-    std::fs::write(dir.path().join("kazix.json"), json).unwrap();
-    let loaded = load_config_from_dir(dir.path()).expect("loads kazix.json");
-    assert_eq!(loaded, parse_config(json).unwrap());
+fn rejects_duplicate_version_files_and_allows_distinct_targets_in_same_file() {
+    let dup_json = r#"{
+      "packages": {
+        "cssforge": {
+          "paths": ["packages/cssforge/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "json", "path": "packages/cssforge/package.json", "key": "version" },
+              { "format": "json", "path": "packages/cssforge/package.json", "key": "version" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_json).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("packages/cssforge/package.json"),
+        "{err}"
+    );
 
-    std::fs::write(dir.path().join("kazix.pkl"), "base = \"main\"\n").unwrap();
-    let err = load_config_from_dir(dir.path()).unwrap_err();
-    assert!(err.contains("both kazix.json and kazix.pkl"), "{err}");
+    let dup_normalized_path = r#"{
+      "packages": {
+        "cssforge": {
+          "paths": ["packages/cssforge/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "json", "path": "packages/cssforge/package.json", "key": "version" },
+              { "format": "json", "path": "./packages/cssforge/package.json", "key": "version" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_normalized_path).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("packages/cssforge/package.json"),
+        "{err}"
+    );
+
+    let dup_parent_path = r#"{
+      "packages": {
+        "core": {
+          "paths": ["packages/core/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "json", "path": "packages/core/package.json", "key": "version" },
+              { "format": "json", "path": "packages/../packages/core/package.json", "key": "version" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_parent_path).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("packages/core/package.json"),
+        "{err}"
+    );
+
+    let dup_toml = r#"{
+      "packages": {
+        "core": {
+          "paths": ["crates/core/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "toml", "path": "crates/core/Cargo.toml", "table": "package", "key": "version" },
+              { "format": "toml", "path": "crates/core/Cargo.toml", "table": "package", "key": "version" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_toml).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("crates/core/Cargo.toml"),
+        "{err}"
+    );
+
+    let dup_cargo_lock = r#"{
+      "packages": {
+        "core": {
+          "paths": ["crates/core/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "cargo-lock", "path": "Cargo.lock", "package": "core" },
+              { "format": "cargo-lock", "path": "Cargo.lock", "package": "core" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_cargo_lock).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("Cargo.lock"),
+        "{err}"
+    );
+
+    let dup_pattern = r#"{
+      "packages": {
+        "core": {
+          "paths": ["src/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "pattern", "path": "src/version.ts", "pattern": "V = \"(?<version>[^\"]+)\"" },
+              { "format": "pattern", "path": "src/version.ts", "pattern": "V = \"(?<version>[^\"]+)\"" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_pattern).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("src/version.ts"),
+        "{err}"
+    );
+
+    let distinct_targets = r#"{
+      "packages": {
+        "core": {
+          "paths": ["packages/core/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "json", "path": "packages/core/package.json", "key": "version" },
+              { "format": "json", "path": "packages/core/package.json", "key": "extra.version" },
+              { "format": "cargo-lock", "path": "Cargo.lock", "package": "core-a" },
+              { "format": "cargo-lock", "path": "Cargo.lock", "package": "core-b" },
+              { "format": "pattern", "path": "src/version.ts", "pattern": "A = \"(?<version>[^\"]+)\"" },
+              { "format": "pattern", "path": "src/version.ts", "pattern": "B = \"(?<version>[^\"]+)\"" }
+            ]
+          }
+        }
+      }
+    }"#;
+    assert!(parse_config(distinct_targets).is_ok());
+}
+
+#[test]
+fn loads_kazix_pkl_and_refuses_retired_json_configs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkl = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+packages {
+  ["sdk"] = module.jsrPackage(".")
+}
+
+release {
+  mode = "deterministic"
+  tag = "v{version}"
+}
+
+app {
+  allowedRefs {
+    "refs/heads/main"
+  }
+}
+"#;
+    std::fs::write(dir.path().join("kazix.pkl"), pkl).unwrap();
+    let loaded = load_config_from_dir(dir.path()).expect("loads kazix.pkl natively");
+    assert_eq!(
+        loaded,
+        parse_config(include_str!("fixtures/config/jsr-package.json")).unwrap()
+    );
+
+    std::fs::create_dir_all(dir.path().join(".kazix")).unwrap();
+    std::fs::write(dir.path().join(".kazix/config.json"), "{}").unwrap();
+    let snapshot_err = load_config_from_dir(dir.path()).unwrap_err();
+    assert!(
+        snapshot_err.contains(".kazix/config.json") && snapshot_err.contains("no longer supported"),
+        "{snapshot_err}"
+    );
+    std::fs::remove_file(dir.path().join(".kazix/config.json")).unwrap();
+
+    std::fs::write(dir.path().join("kazix.json"), "{}").unwrap();
+    let json_err = load_config_from_dir(dir.path()).unwrap_err();
+    assert!(
+        json_err.contains("kazix.json") && json_err.contains("migrate to kazix.pkl"),
+        "{json_err}"
+    );
+
+    std::fs::remove_file(dir.path().join("kazix.pkl")).unwrap();
+    let json_only_err = load_config_from_dir(dir.path()).unwrap_err();
+    assert!(
+        json_only_err.contains("kazix.json") && json_only_err.contains("migrate to kazix.pkl"),
+        "{json_only_err}"
+    );
 }

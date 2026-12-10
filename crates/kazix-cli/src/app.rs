@@ -12,9 +12,9 @@ use kazix_core::app_module_files::{
     AppModuleReading, app_module_changes, differing_app_modules, read_app_modules,
 };
 use kazix_core::branch_version::write_versions;
-use kazix_core::changelog::plan_release;
+use kazix_core::changelog::{ReleasePlanOptions, plan_release_with};
 use kazix_core::check::BranchCheckOutcome;
-use kazix_core::config::{BumpLevel, ReleaseMode};
+use kazix_core::config::{BumpLevel, Config, ReleaseMode, VersionGroupMode};
 use kazix_core::file_commit::commit_files;
 use kazix_core::note_add::{AddNoteInput, add_note};
 use kazix_core::note_drop::drop_note;
@@ -22,12 +22,17 @@ use kazix_core::notes::{Note, NoteKind};
 use kazix_core::refusals::Refusable;
 use kazix_core::release::{parse_release, release_path_for, source_fingerprint_of};
 use kazix_core::repository::Repository;
-use kazix_core::versions::check_versions;
+use kazix_core::versions::{check_versions, parse_semver};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ci_release_pr::{CiReleasePrOutput, run_ci_release_pr};
 use crate::github_release::{GithubReleaseOutput, publish_github_releases};
+use crate::init::{InitOptions, InitOutput, InitPreset, run_init};
+use crate::workspace::{
+    WorkspaceCheckOutput, WorkspaceSyncOptions, WorkspaceSyncOutput, run_workspace_check,
+    run_workspace_sync,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "_tag", rename_all = "camelCase")]
@@ -129,6 +134,12 @@ pub struct NoteSchema {
     pub changes: BTreeMap<String, BumpLevelSchema>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drops: Vec<String>,
+    #[serde(
+        default,
+        rename = "releaseAs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub release_as: BTreeMap<String, String>,
 }
 
 impl From<Note> for NoteSchema {
@@ -144,6 +155,7 @@ impl From<Note> for NoteSchema {
                 .map(|(k, v)| (k, v.into()))
                 .collect(),
             drops: note.drops,
+            release_as: note.release_as.into_iter().collect(),
         }
     }
 }
@@ -179,6 +191,8 @@ pub struct NoteAddInput {
     pub base: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
+    #[serde(default, rename = "release-as", skip_serializing_if = "Vec::is_empty")]
+    pub release_as: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -241,6 +255,29 @@ pub struct VersionsWriteOutput {
 pub struct ReleasePlanInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<ReleaseModeSchema>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prerelease: Option<String>,
+    pub graduate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+    #[serde(rename = "set-version", default, skip_serializing_if = "Vec::is_empty")]
+    pub set_version: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionGroupModeSchema {
+    Fixed,
+    Linked,
+}
+
+impl From<VersionGroupMode> for VersionGroupModeSchema {
+    fn from(value: VersionGroupMode) -> Self {
+        match value {
+            VersionGroupMode::Fixed => Self::Fixed,
+            VersionGroupMode::Linked => Self::Linked,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -251,6 +288,8 @@ pub struct PlannedPackageReleaseSchema {
     pub next_version: String,
     pub bump: BumpLevelSchema,
     pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub mode: ReleaseModeSchema,
     pub release_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,9 +300,24 @@ pub struct PlannedPackageReleaseSchema {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct PlannedGroupReleaseSchema {
+    pub group: String,
+    pub mode: VersionGroupModeSchema,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub packages: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ReleasePlanOutput {
     pub has_release: bool,
     pub packages: Vec<PlannedPackageReleaseSchema>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<PlannedGroupReleaseSchema>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub internal_notes: Vec<String>,
     pub consumed_notes: Vec<String>,
 }
@@ -275,6 +329,13 @@ pub struct ReleaseAcceptInput {
     pub mode: Option<ReleaseModeSchema>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prerelease: Option<String>,
+    pub graduate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+    #[serde(rename = "set-version", default, skip_serializing_if = "Vec::is_empty")]
+    pub set_version: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -337,6 +398,9 @@ pub struct GithubReleaseInput {
     pub commit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
+    pub draft: bool,
+    #[serde(rename = "github-output", skip_serializing_if = "Option::is_none")]
+    pub github_output: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -355,6 +419,33 @@ pub struct CiReleasePrInput {
     pub dry_run: bool,
     #[serde(rename = "github-output", skip_serializing_if = "Option::is_none")]
     pub github_output: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RepoInitInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<InitPreset>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ReleaseModeSchema>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(rename = "skip-workflow")]
+    pub skip_workflow: bool,
+    #[serde(rename = "install-skill")]
+    pub install_skill: bool,
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct WorkspaceSyncInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(rename = "dry-run")]
+    pub dry_run: bool,
 }
 
 pub fn build_app() -> Arc<Application<PathBuf>> {
@@ -402,7 +493,10 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     .failures::<KazixFailure>()
     .run(|input, call| async move {
         let repo = open_repo(call.context())?;
+        let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
         let changes = parse_changes_specs(&input.changes).map_err(|e| refusal(vec![e]))?;
+        let release_as = parse_version_override_specs(&config, &input.release_as, "--release-as")
+            .map_err(|e| refusal(vec![e]))?;
         let added = from_refusable(add_note(
             &repo,
             AddNoteInput {
@@ -412,6 +506,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
                 details: input.details,
                 base: input.base,
                 changes,
+                release_as,
             },
         ))?;
         Ok(NoteAddOutput {
@@ -521,17 +616,20 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     .run(|input, call| async move {
         let repo = open_repo(call.context())?;
         let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
-        let readings = repo.tree_notes(&config);
-        if !readings.problems.is_empty() {
-            return Err(refusal(readings.problems));
-        }
-        let plan = plan_release(
+        let (resolved, _) = repo
+            .resolve_release_notes(&config, "HEAD")
+            .map_err(refusal)?;
+        let options = build_release_plan_options(
             &config,
-            |p| repo.file_in_tree(p),
-            &readings.items,
             input.mode.map(Into::into),
+            input.prerelease,
+            input.graduate,
+            input.snapshot,
+            &input.set_version,
         )
-        .map_err(refusal)?;
+        .map_err(|e| refusal(vec![e]))?;
+        let plan = plan_release_with(&config, |p| repo.file_in_tree(p), &resolved.notes, &options)
+            .map_err(refusal)?;
         Ok(ReleasePlanOutput {
             has_release: plan.has_release,
             packages: plan
@@ -543,6 +641,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
                     next_version: p.next_version,
                     bump: p.bump.into(),
                     tag: p.tag,
+                    group: p.group,
                     mode: p.mode.into(),
                     release_path: p.release_path,
                     changelog_path: p.changelog_path,
@@ -550,6 +649,18 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
                     updated_dependencies: p.updated_dependencies,
                 })
                 .collect(),
+            groups: plan
+                .groups
+                .into_iter()
+                .map(|g| PlannedGroupReleaseSchema {
+                    group: g.group,
+                    mode: g.mode.into(),
+                    version: g.version,
+                    tag: g.tag,
+                    packages: g.packages,
+                })
+                .collect(),
+            tags: plan.tags,
             internal_notes: plan.internal_notes,
             consumed_notes: plan.consumed_notes,
         })
@@ -565,9 +676,19 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     .failures::<KazixFailure>()
     .run(|input, call| async move {
         let repo = open_repo(call.context())?;
-        let accepted = from_refusable(kazix_core::release_acceptance::accept_release(
-            &repo,
+        let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
+        let options = build_release_plan_options(
+            &config,
             input.mode.map(Into::into),
+            input.prerelease,
+            input.graduate,
+            input.snapshot,
+            &input.set_version,
+        )
+        .map_err(|e| refusal(vec![e]))?;
+        let accepted = from_refusable(kazix_core::release_acceptance::accept_release_with(
+            &repo,
+            &options,
             input.date.as_deref(),
         ))?;
         Ok(ReleaseAcceptOutput {
@@ -718,6 +839,8 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
             call.context(),
             input.commit.as_deref(),
             input.build.as_deref(),
+            input.draft,
+            input.github_output.as_deref(),
         )
         .map_err(refusal)?;
         Ok(published)
@@ -744,7 +867,66 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         Ok(out)
     });
 
+    let repo_init = Capability::<PathBuf>::new(
+        "repo.init",
+        "Scaffold kazix.pkl, a starter GitHub Actions workflow, and optional repo-local Kazix skill.",
+    )
+    .audience(["cli"])
+    .input::<RepoInitInput>()
+    .output::<InitOutput>()
+    .failures::<KazixFailure>()
+    .run(|input, call| async move {
+        let out = run_init(
+            call.context(),
+            InitOptions {
+                preset: input.preset.unwrap_or_default(),
+                mode: input.mode.map(Into::into).unwrap_or(ReleaseMode::Deterministic),
+                package: input.package,
+                base: input.base,
+                skip_workflow: input.skip_workflow,
+                install_skill: input.install_skill,
+                force: input.force,
+            },
+        )
+        .map_err(refusal)?;
+        Ok(out)
+    });
+
+    let workspace_sync = Capability::<PathBuf>::new(
+        "workspace.sync",
+        "Discover pnpm, npm, yarn, and Cargo workspace packages and dependsOn edges into kazix.pkl.",
+    )
+    .audience(["cli"])
+    .input::<WorkspaceSyncInput>()
+    .output::<WorkspaceSyncOutput>()
+    .failures::<KazixFailure>()
+    .run(|input, call| async move {
+        let out = run_workspace_sync(
+            call.context(),
+            WorkspaceSyncOptions {
+                base: input.base,
+                dry_run: input.dry_run,
+            },
+        )
+        .map_err(refusal)?;
+        Ok(out)
+    });
+
+    let workspace_check = Capability::<PathBuf>::new(
+        "workspace.check",
+        "Check whether workspace manifests match packages and dependsOn in kazix.pkl.",
+    )
+    .audience(["cli"])
+    .read_only()
+    .output::<WorkspaceCheckOutput>()
+    .failures::<KazixFailure>()
+    .run(|(), call| async move {
+        let out = run_workspace_check(call.context()).map_err(refusal)?;
+        Ok(out)
+    });
+
     let aliases = CliAliases::new()
+        .alias("init", &repo_init)
         .alias("check", &branch_check)
         .alias("pending", &notes_pending)
         .alias("drop", &notes_drop)
@@ -756,6 +938,9 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         .title("Kazix")
         .description("Release management, version choreography, and changelog automation.")
         .target("cli", ["cli"])
+        .capability(repo_init)
+        .capability(workspace_sync)
+        .capability(workspace_check)
         .capability(branch_check)
         .capability(note_add)
         .capability(notes_pending)
@@ -829,4 +1014,104 @@ fn parse_changes_specs(specs: &[String]) -> Result<IndexMap<String, BumpLevel>, 
         }
     }
     Ok(map)
+}
+
+fn default_override_package(config: &Config) -> Option<&str> {
+    if let Some(pkg) = config.release.package.as_deref() {
+        return Some(pkg);
+    }
+    let mut versioned = config
+        .packages
+        .iter()
+        .filter(|(_, pkg)| pkg.version.is_some())
+        .map(|(name, _)| name.as_str());
+    let first = versioned.next()?;
+    if versioned.next().is_none() {
+        Some(first)
+    } else {
+        None
+    }
+}
+
+fn parse_version_override_specs(
+    config: &Config,
+    specs: &[String],
+    flag_name: &str,
+) -> Result<IndexMap<String, String>, String> {
+    let mut map = IndexMap::new();
+    for raw in specs {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        for part in trimmed.split(',') {
+            let entry = part.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let (pkg, ver) = match entry.split_once('=').or_else(|| entry.split_once(':')) {
+                Some((p, v)) => (p.trim().to_owned(), v.trim().to_owned()),
+                None => {
+                    let Some(default_pkg) = default_override_package(config) else {
+                        return Err(format!(
+                            "invalid {flag_name} entry `{entry}`: expected `<package>=<version>` in a multi-package repository"
+                        ));
+                    };
+                    (default_pkg.to_owned(), entry.to_owned())
+                }
+            };
+            parse_semver(&ver)
+                .map_err(|err| format!("invalid {flag_name} version for `{pkg}`: {err}"))?;
+            map.insert(pkg, ver);
+        }
+    }
+    Ok(map)
+}
+
+fn utc_compact_timestamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let dt = time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(secs);
+    format!(
+        "{:04}{:02}{:02}{:02}{:02}{:02}",
+        dt.year(),
+        u8::from(dt.month()),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    )
+}
+
+fn build_release_plan_options(
+    config: &Config,
+    mode_override: Option<ReleaseMode>,
+    prerelease: Option<String>,
+    graduate: bool,
+    snapshot: Option<String>,
+    set_version: &[String],
+) -> Result<ReleasePlanOptions, String> {
+    if graduate && prerelease.is_some() {
+        return Err("--graduate and --prerelease cannot be combined".to_owned());
+    }
+    if graduate && snapshot.is_some() {
+        return Err("--graduate and --snapshot cannot be combined".to_owned());
+    }
+    if prerelease.is_some() && snapshot.is_some() {
+        return Err("--prerelease and --snapshot cannot be combined".to_owned());
+    }
+    let parsed_snapshot = snapshot.map(|raw| match raw.split_once(':') {
+        Some((tag, id)) => (tag.trim().to_owned(), id.trim().to_owned()),
+        None => (raw.trim().to_owned(), utc_compact_timestamp()),
+    });
+    let version_overrides = parse_version_override_specs(config, set_version, "--set-version")?;
+    Ok(ReleasePlanOptions {
+        mode_override,
+        prerelease,
+        graduate,
+        snapshot: parsed_snapshot,
+        version_overrides,
+    })
 }

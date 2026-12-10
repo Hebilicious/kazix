@@ -15,7 +15,7 @@ struct TestEnv {
 }
 
 impl TestEnv {
-    fn new(config: serde_json::Value) -> Self {
+    fn new(config_pkl: &str) -> Self {
         let repo = TempDir::new().unwrap();
         let remote = TempDir::new().unwrap();
         let gh_dir = TempDir::new().unwrap();
@@ -43,10 +43,7 @@ impl TestEnv {
             gh_bin,
             gh_mock,
         };
-        env.write(
-            "kazix.json",
-            &serde_json::to_string_pretty(&config).unwrap(),
-        );
+        env.write("kazix.pkl", config_pkl);
         env
     }
 
@@ -131,6 +128,7 @@ fi
 if [ "$cmd" = "release" ] && [ "$sub" = "create" ]; then
   tag="$3"
   printf '%s\n' "$*" >> "$MOCK/release-calls.log"
+  mkdir -p "$(dirname "$MOCK/releases/$tag.json")"
   printf '{{"name":"%s","body":"created","assets":[]}}\n' "$tag" > "$MOCK/releases/$tag.json"
   exit 0
 fi
@@ -196,6 +194,9 @@ fn cli_help_and_list_expose_all_capabilities() {
     assert!(list.status.success());
     let list_text = String::from_utf8_lossy(&list.stdout);
     for expected in [
+        "repo.init",
+        "workspace.sync",
+        "workspace.check",
         "branch.check",
         "note.add",
         "notes.pending",
@@ -220,28 +221,18 @@ fn cli_help_and_list_expose_all_capabilities() {
 
 #[test]
 fn cli_note_add_and_release_plan_multi_package() {
-    let config = serde_json::json!({
-        "base": "origin/main",
-        "packages": {
-            "core": {
-                "paths": ["packages/core/**"],
-                "changelog": "packages/core/CHANGELOG.md",
-                "version": {
-                    "bump": "release",
-                    "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
-                }
-            },
-            "cli": {
-                "paths": ["packages/cli/**"],
-                "dependsOn": ["core"],
-                "changelog": "packages/cli/CHANGELOG.md",
-                "version": {
-                    "bump": "release",
-                    "files": [{ "format": "json", "path": "packages/cli/package.json", "key": "version" }]
-                }
-            }
-        }
-    });
+    let config = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = (module.npmPackage("packages/cli")) {
+    dependsOn { "core" }
+  }
+}
+"#;
     let env = TestEnv::new(config);
     env.write(
         "packages/core/package.json",
@@ -295,22 +286,19 @@ fn cli_note_add_and_release_plan_multi_package() {
 #[test]
 fn cli_github_release_works_without_build_when_modules_unconfigured_and_supports_per_package_tags()
 {
-    let config = serde_json::json!({
-        "packages": {
-            "core": {
-                "paths": ["packages/core/**"],
-                "changelog": "packages/core/CHANGELOG.md",
-                "tag": "core-v{version}",
-                "version": {
-                    "bump": "release",
-                    "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
-                }
-            }
-        },
-        "release": {
-            "mode": "deterministic"
-        }
-    });
+    let config = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+packages {
+  ["core"] = (module.npmPackage("packages/core")) {
+    tag = "core-v{version}"
+  }
+}
+
+release {
+  mode = "deterministic"
+}
+"#;
     let env = TestEnv::new(config);
     env.write(
         "packages/core/package.json",
@@ -343,23 +331,20 @@ fn cli_github_release_works_without_build_when_modules_unconfigured_and_supports
 
 #[test]
 fn cli_ci_release_pr_creates_and_updates_pr_with_hook_and_outputs() {
-    let config = serde_json::json!({
-        "base": "origin/main",
-        "packages": {
-            "core": {
-                "paths": ["packages/core/**"],
-                "changelog": "packages/core/CHANGELOG.md",
-                "version": {
-                    "bump": "release",
-                    "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
-                }
-            }
-        },
-        "release": {
-            "mode": "deterministic",
-            "postVersionCommand": "sh -c 'echo formatted > formatted.txt'"
-        }
-    });
+    let config = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+}
+
+release {
+  mode = "deterministic"
+  postVersionCommand = "sh -c 'echo formatted > formatted.txt'"
+}
+"#;
     let env = TestEnv::new(config);
     env.write(
         "packages/core/package.json",
@@ -455,20 +440,19 @@ fn cli_ci_release_pr_creates_and_updates_pr_with_hook_and_outputs() {
 fn cli_github_release_preserves_external_deterministic_assets_uploads_mp4_and_reuploads_changed_digest()
  {
     // 1. Deterministic existing release must keep external assets (no delete-asset).
-    let det_config = serde_json::json!({
-        "packages": {
-            "core": {
-                "paths": ["packages/core/**"],
-                "changelog": "packages/core/CHANGELOG.md",
-                "tag": "v{version}",
-                "version": {
-                    "bump": "release",
-                    "files": [{ "format": "json", "path": "packages/core/package.json", "key": "version" }]
-                }
-            }
-        },
-        "release": { "mode": "deterministic" }
-    });
+    let det_config = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+packages {
+  ["core"] = (module.npmPackage("packages/core")) {
+    tag = "v{version}"
+  }
+}
+
+release {
+  mode = "deterministic"
+}
+"#;
     let det_env = TestEnv::new(det_config);
     det_env.write(
         "packages/core/package.json",
@@ -506,18 +490,29 @@ fn cli_github_release_preserves_external_deterministic_assets_uploads_mp4_and_re
     );
 
     // 2. Authored release with video fallback stages both .webm and .mp4 and re-uploads on digest mismatch.
-    let authored_config = serde_json::json!({
-        "packages": {
-            "app": {
-                "paths": ["src/**"],
-                "version": {
-                    "bump": "release",
-                    "files": [{ "format": "json", "path": "package.json", "key": "version" }]
-                }
-            }
-        },
-        "release": { "package": "app", "mode": "authored" }
-    });
+    let authored_config = r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+packages {
+  ["app"] {
+    paths { "src/**" }
+    version {
+      bump = "release"
+      files {
+        new JsonVersionFile {
+          path = "package.json"
+          key = "version"
+        }
+      }
+    }
+  }
+}
+
+release {
+  `package` = "app"
+  mode = "authored"
+}
+"#;
     let auth_env = TestEnv::new(authored_config);
     auth_env.write("package.json", r#"{"name":"app","version":"0.2.0"}"#);
     auth_env.write(
@@ -574,4 +569,1161 @@ fn cli_github_release_preserves_external_deterministic_assets_uploads_mp4_and_re
     );
     assert!(all_calls.contains("clip.mp4"), "{all_calls}");
     assert!(all_calls.contains("clip.webm"), "{all_calls}");
+}
+
+#[test]
+fn cli_refuses_retired_json_configs_with_migration_message() {
+    let dir = TempDir::new().unwrap();
+    run_git(dir.path(), &["init", "--quiet", "--initial-branch=main"]);
+    fs::write(
+        dir.path().join("kazix.json"),
+        r#"{"packages":{"core":{"paths":["src/**"]}}}"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["notes", "pending"])
+        .current_dir(dir.path())
+        .output()
+        .expect("run kazix");
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("kazix.json") && stdout.contains("migrate to kazix.pkl"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn cli_ci_release_pr_refuses_authored_plan() {
+    let authored_config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["app"] = new Package {
+    paths { "src/**" }
+    changelog = "CHANGELOG.md"
+    version {
+      bump = "release"
+      files {
+        new JsonVersionFile {
+          path = "package.json"
+          key = "version"
+        }
+      }
+    }
+  }
+}
+
+release {
+  `package` = "app"
+}
+"#;
+    let authored_env = TestEnv::new(authored_config);
+    authored_env.write("package.json", r#"{"name":"app","version":"0.1.0"}"#);
+    authored_env.write(
+        ".kazix/notes/add-ui.json",
+        r#"{"summary":"Add dashboard view.","kind":"feature","changes":{"app":"minor"}}"#,
+    );
+    authored_env.commit_all("init");
+    authored_env.push_main();
+
+    let authored_out =
+        authored_env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-08"]);
+    assert!(
+        !authored_out.status.success(),
+        "expected refusal for authored-only repo, got: {}",
+        String::from_utf8_lossy(&authored_out.stdout)
+    );
+    let authored_json: serde_json::Value = serde_json::from_slice(&authored_out.stdout).unwrap();
+    assert_eq!(authored_json["_tag"], "refused");
+    assert!(
+        authored_json["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p.as_str().unwrap_or_default().contains("authored")),
+        "{authored_json}"
+    );
+    assert!(!authored_env.repo.path().join("CHANGELOG.md").exists());
+}
+
+#[test]
+fn cli_ci_release_pr_stages_only_release_files_and_tracked_hook_updates() {
+    let config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+}
+
+release {
+  mode = "deterministic"
+  postVersionCommand = "sh -c 'echo v=0.2.0 > tracked-lock.txt && echo temp > hook-untracked.tmp'"
+}
+"#;
+    let env = TestEnv::new(config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"core","version":"0.1.0"}"#,
+    );
+    env.write("tracked-lock.txt", "v=0.1.0\n");
+    env.write(
+        ".kazix/notes/add-feat.json",
+        r#"{"summary":"Add streaming decode.","kind":"feature","changes":{"core":"minor"}}"#,
+    );
+    env.commit_all("init");
+    env.push_main();
+
+    env.write("ci-artifact.log", "do-not-commit\n");
+
+    let run = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-08"]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+
+    let committed = env.git(&[
+        "show",
+        "--pretty=",
+        "--name-status",
+        "origin/kazix-release/main",
+    ]);
+    assert!(committed.contains("tracked-lock.txt"), "{committed}");
+    assert!(
+        !committed.contains("ci-artifact.log"),
+        "stray untracked CI artifact was committed: {committed}"
+    );
+    assert!(
+        !committed.contains("hook-untracked.tmp"),
+        "untracked hook output was committed: {committed}"
+    );
+    assert_eq!(env.read("ci-artifact.log"), "do-not-commit\n");
+}
+
+#[test]
+fn cli_ci_release_pr_restores_branch_and_detached_head_on_failure() {
+    let hook_fail_config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+}
+
+release {
+  mode = "deterministic"
+  postVersionCommand = "sh -c 'echo dirty > tracked-lock.txt && exit 1'"
+}
+"#;
+    let env = TestEnv::new(hook_fail_config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"core","version":"0.1.0"}"#,
+    );
+    env.write("tracked-lock.txt", "v=0.1.0\n");
+    env.write(
+        ".kazix/notes/add-feat.json",
+        r#"{"summary":"Add retry queue.","kind":"feature","changes":{"core":"minor"}}"#,
+    );
+    env.commit_all("init");
+    env.push_main();
+
+    env.write("ci-artifact.log", "keep-me\n");
+    let orig_sha = env.git(&["rev-parse", "HEAD"]);
+
+    let hook_fail = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-08"]);
+    assert!(!hook_fail.status.success());
+    assert_eq!(env.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(env.git(&["rev-parse", "HEAD"]), orig_sha);
+    assert!(
+        env.git(&["branch", "--list", "kazix-release/main"])
+            .is_empty()
+    );
+    assert!(env.read("packages/core/package.json").contains("0.1.0"));
+    assert_eq!(env.read("tracked-lock.txt"), "v=0.1.0\n");
+    assert!(env.repo.path().join(".kazix/notes/add-feat.json").exists());
+    assert!(!env.repo.path().join("packages/core/CHANGELOG.md").exists());
+    assert_eq!(env.read("ci-artifact.log"), "keep-me\n");
+
+    let push_fail_config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+}
+
+release {
+  mode = "deterministic"
+}
+"#;
+    let detach_env = TestEnv::new(push_fail_config);
+    detach_env.write(
+        "packages/core/package.json",
+        r#"{"name":"core","version":"0.1.0"}"#,
+    );
+    detach_env.write(
+        ".kazix/notes/add-feat.json",
+        r#"{"summary":"Add metrics.","kind":"feature","changes":{"core":"minor"}}"#,
+    );
+    detach_env.commit_all("note");
+    let detached_sha = detach_env.git(&["rev-parse", "HEAD"]);
+    detach_env.git(&["checkout", "--detach", &detached_sha]);
+    detach_env.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "/nonexistent/kazix-remote.git",
+    ]);
+
+    let push_fail =
+        detach_env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-08"]);
+    assert!(!push_fail.status.success());
+    let sym = Command::new("git")
+        .args(["symbolic-ref", "--short", "HEAD"])
+        .current_dir(detach_env.repo.path())
+        .output()
+        .unwrap();
+    assert!(!sym.status.success(), "HEAD should remain detached");
+    assert_eq!(detach_env.git(&["rev-parse", "HEAD"]), detached_sha);
+    assert!(
+        detach_env
+            .git(&["branch", "--list", "kazix-release/main"])
+            .is_empty()
+    );
+    assert!(detach_env.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn cli_init_scaffolds_npm_cargo_jsr_and_authored_repos_passing_versions_and_plan() {
+    let npm_dir = TempDir::new().unwrap();
+    run_git(
+        npm_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        npm_dir.path().join("package.json"),
+        r#"{"name":"@acme/widget","version":"1.2.0"}"#,
+    )
+    .unwrap();
+
+    let npm_init = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["init", "--install-skill"])
+        .current_dir(npm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        npm_init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&npm_init.stdout)
+    );
+    let npm_json: serde_json::Value = serde_json::from_slice(&npm_init.stdout).unwrap();
+    assert_eq!(npm_json["preset"], "npm");
+    assert_eq!(npm_json["package"], "widget");
+    assert_eq!(npm_json["skillInstalled"], true);
+    assert_eq!(
+        npm_json["workflowPath"],
+        ".github/workflows/kazix-release.yml"
+    );
+    assert!(npm_dir.path().join("kazix.pkl").is_file());
+    assert!(
+        npm_dir
+            .path()
+            .join(".github/workflows/kazix-release.yml")
+            .is_file()
+    );
+    assert_eq!(
+        fs::read_to_string(npm_dir.path().join(".agents/skills/kazix/SKILL.md")).unwrap(),
+        include_str!("../../../skills/kazix/SKILL.md")
+    );
+
+    let npm_versions = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["versions", "check"])
+        .current_dir(npm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        npm_versions.status.success(),
+        "{}",
+        String::from_utf8_lossy(&npm_versions.stdout)
+    );
+    let versions_json: serde_json::Value = serde_json::from_slice(&npm_versions.stdout).unwrap();
+    assert_eq!(versions_json["versions"]["widget"], "1.2.0");
+
+    let npm_plan = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["release", "plan"])
+        .current_dir(npm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        npm_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&npm_plan.stdout)
+    );
+    let plan_json: serde_json::Value = serde_json::from_slice(&npm_plan.stdout).unwrap();
+    assert_eq!(plan_json["hasRelease"], false);
+
+    let second = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["init"])
+        .current_dir(npm_dir.path())
+        .output()
+        .unwrap();
+    assert!(!second.status.success());
+    assert!(String::from_utf8_lossy(&second.stdout).contains("--force"));
+
+    let cargo_dir = TempDir::new().unwrap();
+    run_git(
+        cargo_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        cargo_dir.path().join("Cargo.toml"),
+        "[package]\nname = \"demo-cli\"\nversion = \"0.3.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(
+        cargo_dir.path().join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.3.0\"\n",
+    )
+    .unwrap();
+
+    let cargo_init = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["init"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_init.stdout)
+    );
+    let cargo_json: serde_json::Value = serde_json::from_slice(&cargo_init.stdout).unwrap();
+    assert_eq!(cargo_json["preset"], "cargo-workspace");
+
+    let cargo_versions = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["versions", "check"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_versions.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_versions.stdout)
+    );
+    let cargo_plan = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["release", "plan"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_plan.stdout)
+    );
+
+    let web_dir = TempDir::new().unwrap();
+    run_git(
+        web_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        web_dir.path().join("package.json"),
+        r#"{"name":"portal","version":"0.4.0"}"#,
+    )
+    .unwrap();
+
+    let web_init = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["init", "--mode", "authored"])
+        .current_dir(web_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        web_init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&web_init.stdout)
+    );
+    let web_json: serde_json::Value = serde_json::from_slice(&web_init.stdout).unwrap();
+    assert_eq!(web_json["preset"], "web-app");
+    assert_eq!(web_json["mode"], "authored");
+    let workflow =
+        fs::read_to_string(web_dir.path().join(".github/workflows/kazix-release.yml")).unwrap();
+    assert!(
+        workflow.contains("command: \"github release\""),
+        "{workflow}"
+    );
+
+    let web_versions = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["versions", "check"])
+        .current_dir(web_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        web_versions.status.success(),
+        "{}",
+        String::from_utf8_lossy(&web_versions.stdout)
+    );
+    let web_plan = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["release", "plan"])
+        .current_dir(web_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        web_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&web_plan.stdout)
+    );
+
+    let jsr_dir = TempDir::new().unwrap();
+    run_git(
+        jsr_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        jsr_dir.path().join("jsr.json"),
+        r#"{"name":"@scope/sdk","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    let jsr_init = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["init", "--skip-workflow"])
+        .current_dir(jsr_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        jsr_init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&jsr_init.stdout)
+    );
+    assert!(
+        !jsr_dir
+            .path()
+            .join(".github/workflows/kazix-release.yml")
+            .exists()
+    );
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_kazix"))
+            .args(["versions", "check"])
+            .current_dir(jsr_dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn cli_workspace_sync_and_check_handle_pnpm_npm_yarn_and_cargo_workspaces() {
+    let pnpm_dir = TempDir::new().unwrap();
+    run_git(
+        pnpm_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        pnpm_dir.path().join("pnpm-workspace.yaml"),
+        "packages:\n  - \"packages/*\"\n  - \"!packages/ignored\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(pnpm_dir.path().join("packages/core")).unwrap();
+    fs::write(
+        pnpm_dir.path().join("packages/core/package.json"),
+        r#"{"name":"@acme/core","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(pnpm_dir.path().join("packages/cli")).unwrap();
+    fs::write(
+        pnpm_dir.path().join("packages/cli/package.json"),
+        r#"{"name":"@acme/cli","version":"0.2.0","dependencies":{"@acme/core":"workspace:*"}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(pnpm_dir.path().join("packages/ignored")).unwrap();
+    fs::write(
+        pnpm_dir.path().join("packages/ignored/package.json"),
+        r#"{"name":"@acme/ignored","version":"0.1.0"}"#,
+    )
+    .unwrap();
+
+    let dry = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync", "--dry-run"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stdout)
+    );
+    assert!(!pnpm_dir.path().join("kazix.pkl").exists());
+
+    let sync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sync.stdout)
+    );
+    let sync_json: serde_json::Value = serde_json::from_slice(&sync.stdout).unwrap();
+    assert_eq!(sync_json["changed"], true);
+    assert_eq!(
+        sync_json["sources"],
+        serde_json::json!(["pnpm-workspace.yaml"])
+    );
+    assert_eq!(sync_json["packages"].as_array().unwrap().len(), 2);
+    assert_eq!(sync_json["packages"][0]["key"], "core");
+    assert_eq!(sync_json["packages"][1]["key"], "cli");
+    assert_eq!(
+        sync_json["packages"][1]["dependsOn"],
+        serde_json::json!(["core"])
+    );
+
+    let ws_check = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "check"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        ws_check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ws_check.stdout)
+    );
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_kazix"))
+            .args(["versions", "check"])
+            .current_dir(pnpm_dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    fs::create_dir_all(pnpm_dir.path().join("packages/utils")).unwrap();
+    fs::write(
+        pnpm_dir.path().join("packages/utils/package.json"),
+        r#"{"name":"@acme/utils","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    fs::write(
+        pnpm_dir.path().join("packages/cli/package.json"),
+        r#"{"name":"@acme/cli","version":"0.2.0","dependencies":{"@acme/core":"workspace:*","@acme/utils":"workspace:*"}}"#,
+    )
+    .unwrap();
+
+    let drifted = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "check"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(!drifted.status.success());
+    let drift_out = String::from_utf8_lossy(&drifted.stdout);
+    assert!(drift_out.contains("utils"), "{drift_out}");
+
+    let resync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        resync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resync.stdout)
+    );
+    let clean_check = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "check"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        clean_check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clean_check.stdout)
+    );
+
+    fs::write(
+        pnpm_dir.path().join("packages/cli/package.json"),
+        r#"{"name":"@acme/cli","version":"0.2.0","dependencies":{"@acme/utils":"workspace:*"}}"#,
+    )
+    .unwrap();
+    let dep_drift = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "check"])
+        .current_dir(pnpm_dir.path())
+        .output()
+        .unwrap();
+    assert!(!dep_drift.status.success());
+    let dep_out = String::from_utf8_lossy(&dep_drift.stdout);
+    assert!(
+        dep_out.contains("dependsOn") && dep_out.contains("core"),
+        "{dep_out}"
+    );
+
+    let npm_dir = TempDir::new().unwrap();
+    run_git(
+        npm_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        npm_dir.path().join("package.json"),
+        r#"{"private":true,"workspaces":["libs/*"]}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(npm_dir.path().join("libs/alpha")).unwrap();
+    fs::write(
+        npm_dir.path().join("libs/alpha/package.json"),
+        r#"{"name":"alpha","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(npm_dir.path().join("libs/beta")).unwrap();
+    fs::write(
+        npm_dir.path().join("libs/beta/package.json"),
+        r#"{"name":"beta","version":"1.0.0","peerDependencies":{"alpha":"^1.0.0"}}"#,
+    )
+    .unwrap();
+
+    let npm_sync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(npm_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        npm_sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&npm_sync.stdout)
+    );
+    let npm_json: serde_json::Value = serde_json::from_slice(&npm_sync.stdout).unwrap();
+    assert_eq!(npm_json["packages"][1]["key"], "beta");
+    assert_eq!(
+        npm_json["packages"][1]["dependsOn"],
+        serde_json::json!(["alpha"])
+    );
+
+    let yarn_dir = TempDir::new().unwrap();
+    run_git(
+        yarn_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        yarn_dir.path().join("package.json"),
+        r#"{"private":true,"workspaces":{"packages":["modules/*"]}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(yarn_dir.path().join("modules/one")).unwrap();
+    fs::write(
+        yarn_dir.path().join("modules/one/package.json"),
+        r#"{"name":"one","version":"0.5.0"}"#,
+    )
+    .unwrap();
+    let yarn_sync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(yarn_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        yarn_sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&yarn_sync.stdout)
+    );
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_kazix"))
+            .args(["workspace", "check"])
+            .current_dir(yarn_dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let cargo_dir = TempDir::new().unwrap();
+    run_git(
+        cargo_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        cargo_dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/bench\"]\n\n[workspace.package]\nversion = \"0.3.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        cargo_dir.path().join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"demo-core\"\nversion = \"0.3.0\"\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.4.0\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(cargo_dir.path().join("crates/core")).unwrap();
+    fs::write(
+        cargo_dir.path().join("crates/core/Cargo.toml"),
+        "[package]\nname = \"demo-core\"\nversion.workspace = true\n",
+    )
+    .unwrap();
+    fs::create_dir_all(cargo_dir.path().join("crates/cli")).unwrap();
+    fs::write(
+        cargo_dir.path().join("crates/cli/Cargo.toml"),
+        "[package]\nname = \"demo-cli\"\nversion = \"0.4.0\"\n\n[dependencies]\ncore_lib = { package = \"demo-core\", path = \"../core\" }\n",
+    )
+    .unwrap();
+    fs::create_dir_all(cargo_dir.path().join("crates/bench")).unwrap();
+    fs::write(
+        cargo_dir.path().join("crates/bench/Cargo.toml"),
+        "[package]\nname = \"demo-bench\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let cargo_sync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_sync.stdout)
+    );
+    let cargo_json: serde_json::Value = serde_json::from_slice(&cargo_sync.stdout).unwrap();
+    assert_eq!(cargo_json["packages"].as_array().unwrap().len(), 2);
+    assert_eq!(cargo_json["packages"][0]["key"], "demo-core");
+    assert_eq!(cargo_json["packages"][1]["key"], "demo-cli");
+    assert_eq!(
+        cargo_json["packages"][1]["dependsOn"],
+        serde_json::json!(["demo-core"])
+    );
+
+    let cargo_ws_check = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "check"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_ws_check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_ws_check.stdout)
+    );
+    let cargo_versions = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["versions", "check"])
+        .current_dir(cargo_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cargo_versions.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo_versions.stdout)
+    );
+    let cargo_ver_json: serde_json::Value = serde_json::from_slice(&cargo_versions.stdout).unwrap();
+    assert_eq!(cargo_ver_json["versions"]["demo-core"], "0.3.0");
+    assert_eq!(cargo_ver_json["versions"]["demo-cli"], "0.4.0");
+
+    let custom_dir = TempDir::new().unwrap();
+    run_git(
+        custom_dir.path(),
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    fs::write(
+        custom_dir.path().join("package.json"),
+        r#"{"private":true,"workspaces":["packages/*"]}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(custom_dir.path().join("packages/sdk")).unwrap();
+    fs::write(
+        custom_dir.path().join("packages/sdk/package.json"),
+        r#"{"name":"sdk","version":"0.2.0"}"#,
+    )
+    .unwrap();
+    fs::write(
+        custom_dir.path().join("kazix.pkl"),
+        r#"amends "kazix:/Kazix.pkl"
+
+base = "origin/develop"
+
+packages {
+  ["tooling"] = module.toolingPackage(new { ".github/**" })
+  ["legacy"] = module.npmPackage("packages/removed")
+}
+
+release {
+  mode = "deterministic"
+  postVersionCommand = "echo synced"
+}
+"#,
+    )
+    .unwrap();
+    let custom_sync = Command::new(env!("CARGO_BIN_EXE_kazix"))
+        .args(["workspace", "sync"])
+        .current_dir(custom_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        custom_sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&custom_sync.stdout)
+    );
+    let updated_pkl = fs::read_to_string(custom_dir.path().join("kazix.pkl")).unwrap();
+    assert!(
+        updated_pkl.contains("base = \"origin/develop\""),
+        "{updated_pkl}"
+    );
+    assert!(
+        updated_pkl.contains("postVersionCommand = \"echo synced\""),
+        "{updated_pkl}"
+    );
+    assert!(updated_pkl.contains("[\"tooling\"]"), "{updated_pkl}");
+    assert!(!updated_pkl.contains("[\"legacy\"]"), "{updated_pkl}");
+    assert!(updated_pkl.contains("[\"sdk\"]"), "{updated_pkl}");
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_kazix"))
+            .args(["workspace", "check"])
+            .current_dir(custom_dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn cli_release_plan_and_ci_release_pr_support_commits_and_notes_or_commits_modes() {
+    let commits_config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#;
+    let env = TestEnv::new(commits_config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"@demo/core","version":"1.0.0"}"#,
+    );
+    env.write(
+        "packages/cli/package.json",
+        r#"{"name":"@demo/cli","version":"0.5.0"}"#,
+    );
+    env.commit_all("chore: initial setup");
+    let bootstrap_sha = env.git(&["rev-parse", "HEAD"]);
+    env.git(&["tag", "core@1.0.0"]);
+
+    env.write(
+        "kazix.pkl",
+        &format!(
+            r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {{
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}}
+
+release {{
+  mode = "deterministic"
+  source = "commits"
+  bootstrapSha = "{bootstrap_sha}"
+}}
+"#
+        ),
+    );
+    env.commit_all("chore: pin bootstrap sha");
+
+    env.write("packages/core/index.ts", "export const v = 2;\n");
+    env.commit_all("feat(core): add streaming codec (#12)");
+    env.write("packages/cli/index.ts", "export const ok = true;\n");
+    env.commit_all("fix(cli): handle empty stdin");
+    env.push_main();
+
+    let plan_out = env.kazix(&["release", "plan"]);
+    assert!(
+        plan_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan_out.stdout)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&plan_out.stdout).unwrap();
+    assert_eq!(plan["hasRelease"], true);
+    let pkgs = plan["packages"].as_array().unwrap();
+    assert_eq!(pkgs.len(), 2);
+    assert_eq!(pkgs[0]["package"], "core");
+    assert_eq!(pkgs[0]["nextVersion"], "1.1.0");
+    assert_eq!(pkgs[1]["package"], "cli");
+    assert_eq!(pkgs[1]["nextVersion"], "0.5.1");
+    assert!(plan["consumedNotes"].as_array().unwrap().is_empty());
+
+    let pr_out = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-12"]);
+    assert!(
+        pr_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pr_out.stdout)
+    );
+    let pr_json: serde_json::Value = serde_json::from_slice(&pr_out.stdout).unwrap();
+    assert_eq!(pr_json["hasPending"], true);
+    assert_eq!(
+        pr_json["bumpedPackages"],
+        serde_json::json!(["core", "cli"])
+    );
+    let core_cl = env.read("packages/core/CHANGELOG.md");
+    assert!(core_cl.starts_with("# @demo/core\n\n"), "{core_cl}");
+    assert!(core_cl.contains("add streaming codec"), "{core_cl}");
+    let cli_cl = env.read("packages/cli/CHANGELOG.md");
+    assert!(cli_cl.contains("handle empty stdin"), "{cli_cl}");
+
+    env.git(&["switch", "main"]);
+    env.write(
+        "kazix.pkl",
+        &format!(
+            r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {{
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}}
+
+release {{
+  mode = "deterministic"
+  source = "notes-or-commits"
+  bootstrapSha = "{bootstrap_sha}"
+}}
+"#
+        ),
+    );
+    env.write(
+        ".kazix/notes/core-override.json",
+        r#"{"summary":"Explicit core major note.","kind":"feature","changes":{"core":"major"}}"#,
+    );
+    env.commit_all("chore: switch to notes-or-commits with explicit core note");
+    env.push_main();
+
+    let mixed_plan_out = env.kazix(&["release", "plan"]);
+    assert!(
+        mixed_plan_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mixed_plan_out.stdout)
+    );
+    let mixed_plan: serde_json::Value = serde_json::from_slice(&mixed_plan_out.stdout).unwrap();
+    assert_eq!(mixed_plan["packages"][0]["package"], "core");
+    assert_eq!(mixed_plan["packages"][0]["nextVersion"], "2.0.0");
+    assert_eq!(
+        mixed_plan["packages"][0]["notes"],
+        serde_json::json!(["core-override"])
+    );
+    assert_eq!(mixed_plan["packages"][1]["package"], "cli");
+    assert_eq!(mixed_plan["packages"][1]["nextVersion"], "0.5.1");
+    assert_eq!(
+        mixed_plan["consumedNotes"],
+        serde_json::json!(["core-override"])
+    );
+
+    let mixed_pr_out = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-10-12"]);
+    assert!(
+        mixed_pr_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mixed_pr_out.stdout)
+    );
+    assert!(
+        !env.repo
+            .path()
+            .join(".kazix/notes/core-override.json")
+            .exists()
+    );
+    let updated_core_cl = env.read("packages/core/CHANGELOG.md");
+    assert!(
+        updated_core_cl.contains("Explicit core major note."),
+        "{updated_core_cl}"
+    );
+    assert!(
+        !updated_core_cl.contains("add streaming codec"),
+        "{updated_core_cl}"
+    );
+}
+
+#[test]
+fn cli_supports_prerelease_graduate_snapshot_and_set_version_overrides() {
+    let config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+}
+
+release {
+  mode = "deterministic"
+  preMajor {
+    majorAsMinor = true
+  }
+}
+"#;
+    let env = TestEnv::new(config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"core","version":"0.2.0"}"#,
+    );
+    env.write(
+        ".kazix/notes/breaking-change.json",
+        r#"{"summary":"Refactor API.","kind":"feature","changes":{"core":"major"}}"#,
+    );
+    env.commit_all("init");
+    env.push_main();
+
+    let pre_plan = env.kazix(&["release", "plan", "--prerelease", "alpha"]);
+    assert!(
+        pre_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pre_plan.stdout)
+    );
+    let pre_json: serde_json::Value = serde_json::from_slice(&pre_plan.stdout).unwrap();
+    assert_eq!(pre_json["packages"][0]["nextVersion"], "0.3.0-alpha.0");
+
+    let snap_plan = env.kazix(&["release", "plan", "--snapshot", "canary:20261210"]);
+    assert!(
+        snap_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&snap_plan.stdout)
+    );
+    let snap_json: serde_json::Value = serde_json::from_slice(&snap_plan.stdout).unwrap();
+    assert_eq!(
+        snap_json["packages"][0]["nextVersion"],
+        "0.3.0-canary.20261210"
+    );
+
+    let set_plan = env.kazix(&["release", "plan", "--set-version", "core=1.0.0"]);
+    assert!(
+        set_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set_plan.stdout)
+    );
+    let set_json: serde_json::Value = serde_json::from_slice(&set_plan.stdout).unwrap();
+    assert_eq!(set_json["packages"][0]["nextVersion"], "1.0.0");
+
+    let accept_pre = env.kazix(&[
+        "release",
+        "accept",
+        "--date",
+        "2026-12-10",
+        "--prerelease",
+        "alpha",
+    ]);
+    assert!(
+        accept_pre.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accept_pre.stdout)
+    );
+    assert!(
+        env.read("packages/core/package.json")
+            .contains("0.3.0-alpha.0")
+    );
+
+    env.write(
+        ".kazix/notes/polish.json",
+        r#"{"summary":"Polish release.","kind":"fix","changes":{"core":"patch"}}"#,
+    );
+    let accept_grad = env.kazix(&["release", "accept", "--date", "2026-12-10", "--graduate"]);
+    assert!(
+        accept_grad.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accept_grad.stdout)
+    );
+    assert!(env.read("packages/core/package.json").contains("0.3.0"));
+}
+
+#[test]
+fn cli_github_release_supports_draft_and_structured_outputs() {
+    let config = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+
+release {
+  mode = "deterministic"
+  draft = true
+}
+"#;
+    let env = TestEnv::new(config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"@scope/core","version":"1.0.0"}"#,
+    );
+    env.write(
+        "packages/cli/package.json",
+        r#"{"name":"@scope/cli","version":"1.0.0"}"#,
+    );
+    env.write(
+        ".kazix/notes/add-feat.json",
+        r#"{"summary":"Add streaming.","kind":"feature","changes":{"core":"minor"}}"#,
+    );
+    env.commit_all("init");
+
+    let accept = env.kazix(&["release", "accept", "--date", "2026-12-10"]);
+    assert!(
+        accept.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accept.stdout)
+    );
+    env.commit_all("release");
+
+    let gh_output = env.repo.path().join(".git/release-output.txt");
+    let rel = env.kazix(&[
+        "github",
+        "release",
+        "--commit",
+        "main",
+        "--github-output",
+        gh_output.to_str().unwrap(),
+    ]);
+    assert!(
+        rel.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rel.stdout)
+    );
+    let out: serde_json::Value = serde_json::from_slice(&rel.stdout).unwrap();
+    assert_eq!(out["released"], true);
+    assert_eq!(out["tags"], serde_json::json!(["npm/v1.1.0"]));
+    assert_eq!(
+        out["packages"],
+        serde_json::json!([
+            { "package": "core", "version": "1.1.0", "tag": "npm/v1.1.0" },
+            { "package": "cli", "version": "1.1.0", "tag": "npm/v1.1.0" }
+        ])
+    );
+    assert_eq!(out["published"][0]["draft"], true);
+
+    let gh_calls = fs::read_to_string(env.gh_mock.join("release-calls.log")).unwrap();
+    assert!(gh_calls.contains("--draft"), "{gh_calls}");
+
+    let output_text = fs::read_to_string(&gh_output).unwrap();
+    assert!(output_text.contains("released=true"), "{output_text}");
+    assert!(
+        output_text.contains("tags=[\"npm/v1.1.0\"]"),
+        "{output_text}"
+    );
+    assert!(
+        output_text.contains("\"package\":\"core\""),
+        "{output_text}"
+    );
 }

@@ -1,16 +1,54 @@
 //! Release planning, deterministic CHANGELOG generation, authored-to-CHANGELOG sync, and Internal folding.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use indexmap::IndexMap;
-use serde::Serialize;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
 
-use crate::cascade::{DependencyUpdate, resolve_bumps};
-use crate::config::{BumpLevel, BumpTiming, Config, ReleaseMode};
+use crate::blocks::compare_versions;
+use crate::cascade::{DependencyUpdate, ResolveOptions, resolve_bumps_with};
+use crate::config::{BumpLevel, BumpTiming, Config, ReleaseMode, VersionFile, VersionGroupMode};
+use crate::conventional::is_virtual_note_name;
 use crate::file_commit::FileChange;
 use crate::notes::{Note, NoteKind, note_path_of};
 use crate::release::{Release, release_path_for};
-use crate::versions::{package_version_owned, write_version};
+use crate::template::{CompiledTemplate, TemplateContext, TemplateSchema};
+use crate::versions::{manifest_dependency_updates, package_version_owned, write_version};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReleasePlanOptions {
+    pub mode_override: Option<ReleaseMode>,
+    pub prerelease: Option<String>,
+    pub graduate: bool,
+    pub snapshot: Option<(String, String)>,
+    pub version_overrides: IndexMap<String, String>,
+}
+
+pub fn collect_note_release_as(notes: &[Note]) -> Result<IndexMap<String, String>, Vec<String>> {
+    let mut overrides: IndexMap<String, String> = IndexMap::new();
+    let mut problems = Vec::new();
+    for note in notes {
+        for (pkg, ver) in &note.release_as {
+            if let Some(existing) = overrides.get(pkg) {
+                if existing != ver {
+                    problems.push(format!(
+                        "conflicting releaseAs overrides for {pkg}: {existing} vs {ver} (note {})",
+                        note.name
+                    ));
+                }
+            } else {
+                overrides.insert(pkg.clone(), ver.clone());
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(overrides)
+    } else {
+        Err(problems)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +58,8 @@ pub struct PlannedPackageRelease {
     pub next_version: String,
     pub bump: BumpLevel,
     pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub mode: ReleaseMode,
     pub release_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,9 +70,24 @@ pub struct PlannedPackageRelease {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PlannedGroupRelease {
+    pub group: String,
+    pub mode: VersionGroupMode,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub packages: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReleasePlan {
     pub has_release: bool,
     pub packages: Vec<PlannedPackageRelease>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<PlannedGroupRelease>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub internal_notes: Vec<String>,
     pub consumed_notes: Vec<String>,
 }
@@ -43,6 +98,251 @@ pub struct ComputedRelease {
     pub changes: Vec<FileChange>,
     pub pr_title: String,
     pub pr_body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChangelogMetadata {
+    pub repository_url: Option<String>,
+    pub note_metadata: IndexMap<String, NoteMetadata>,
+    pub previous_tags: IndexMap<String, String>,
+}
+
+pub struct DeterministicSectionInput<'a> {
+    pub package: &'a str,
+    pub display_name: &'a str,
+    pub version: &'a str,
+    pub previous_version: Option<&'a str>,
+    pub date: &'a str,
+    pub tag: Option<&'a str>,
+    pub notes: &'a [&'a Note],
+    pub internal_notes: &'a [&'a Note],
+    pub updated_dependencies: &'a [DependencyUpdate],
+    pub display_names: &'a IndexMap<String, String>,
+    pub metadata: &'a ChangelogMetadata,
+    pub template: Option<&'a str>,
+}
+
+const NOTE_ITEM_SCHEMA: TemplateSchema = TemplateSchema {
+    scalars: &[
+        "name",
+        "kind",
+        "summary",
+        "details",
+        "commit",
+        "commit_short",
+        "commit_url",
+        "pr",
+        "pr_url",
+        "links",
+        "entry",
+    ],
+    flags: &[],
+    lists: &[],
+};
+
+const DEPENDENCY_ITEM_SCHEMA: TemplateSchema = TemplateSchema {
+    scalars: &["package", "display_name", "version"],
+    flags: &[],
+    lists: &[],
+};
+
+const CHANGELOG_TEMPLATE_SCHEMA: TemplateSchema = TemplateSchema {
+    scalars: &[
+        "package",
+        "display_name",
+        "version",
+        "previous_version",
+        "date",
+        "tag",
+        "previous_tag",
+        "compare_url",
+        "repository_url",
+        "default_sections",
+    ],
+    flags: &[
+        "has_features",
+        "has_improvements",
+        "has_fixes",
+        "has_internals",
+        "has_updated_dependencies",
+        "has_notes",
+    ],
+    lists: &[
+        ("features", &NOTE_ITEM_SCHEMA),
+        ("improvements", &NOTE_ITEM_SCHEMA),
+        ("fixes", &NOTE_ITEM_SCHEMA),
+        ("internals", &NOTE_ITEM_SCHEMA),
+        ("notes", &NOTE_ITEM_SCHEMA),
+        ("updated_dependencies", &DEPENDENCY_ITEM_SCHEMA),
+    ],
+};
+
+const PR_PACKAGE_ITEM_SCHEMA: TemplateSchema = TemplateSchema {
+    scalars: &[
+        "package",
+        "display_name",
+        "current_version",
+        "version",
+        "bump",
+        "tag",
+        "previous_tag",
+        "compare_url",
+        "section",
+    ],
+    flags: &[],
+    lists: &[],
+};
+
+const PR_BODY_TEMPLATE_SCHEMA: TemplateSchema = TemplateSchema {
+    scalars: &["date", "repository_url", "pr_title", "package_count"],
+    flags: &[],
+    lists: &[("packages", &PR_PACKAGE_ITEM_SCHEMA)],
+};
+
+pub fn validate_changelog_template(source: &str) -> Result<CompiledTemplate, String> {
+    CompiledTemplate::compile(source, &CHANGELOG_TEMPLATE_SCHEMA)
+}
+
+pub fn validate_pr_body_template(source: &str) -> Result<CompiledTemplate, String> {
+    CompiledTemplate::compile(source, &PR_BODY_TEMPLATE_SCHEMA)
+}
+
+pub fn normalize_repository_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cleaned = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    if let Some(rest) = cleaned.strip_prefix("git@github.com:") {
+        let slug = rest.trim_matches('/');
+        if is_owner_repo_slug(slug) {
+            return Some(format!("https://github.com/{slug}"));
+        }
+        return None;
+    }
+    if let Some(rest) = cleaned.strip_prefix("ssh://git@github.com/") {
+        let slug = rest.trim_matches('/');
+        if is_owner_repo_slug(slug) {
+            return Some(format!("https://github.com/{slug}"));
+        }
+        return None;
+    }
+    if cleaned.starts_with("https://") || cleaned.starts_with("http://") {
+        let without_creds = strip_url_credentials(cleaned);
+        return Some(without_creds);
+    }
+    if is_owner_repo_slug(cleaned) {
+        return Some(format!("https://github.com/{cleaned}"));
+    }
+    None
+}
+
+fn is_owner_repo_slug(slug: &str) -> bool {
+    let Some((owner, repo)) = slug.split_once('/') else {
+        return false;
+    };
+    !owner.is_empty()
+        && !repo.is_empty()
+        && !repo.contains('/')
+        && !slug.chars().any(char::is_whitespace)
+}
+
+fn strip_url_credentials(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if let Some((_, host)) = authority.rsplit_once('@') {
+        format!("{scheme}://{host}{}", &rest[authority_end..])
+    } else {
+        url.to_owned()
+    }
+}
+
+pub fn extract_pr_number(subject: &str) -> Option<u64> {
+    static SQUASH_PR_RE: OnceLock<Regex> = OnceLock::new();
+    let squash_re = SQUASH_PR_RE.get_or_init(|| Regex::new(r"\(#(\d+)\)").unwrap());
+    if let Some(caps) = squash_re.captures(subject)
+        && let Some(num) = caps.get(1).and_then(|m| m.as_str().parse::<u64>().ok())
+    {
+        return Some(num);
+    }
+    static MERGE_PR_RE: OnceLock<Regex> = OnceLock::new();
+    let merge_re = MERGE_PR_RE.get_or_init(|| Regex::new(r"Merge pull request #(\d+)\b").unwrap());
+    merge_re
+        .captures(subject)
+        .and_then(|caps| caps.get(1))
+        .and_then(|m| m.as_str().parse::<u64>().ok())
+}
+
+fn manifest_package_name<F>(file: &VersionFile, read_file: &mut F) -> Option<String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    match file {
+        VersionFile::Json { path, .. } => {
+            let text = read_file(path)?;
+            let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
+            doc.get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        }
+        VersionFile::Toml { path, table, .. } if table == "package" => {
+            let text = read_file(path)?;
+            let doc: toml_edit::DocumentMut = text.parse().ok()?;
+            doc.get("package")?
+                .get("name")?
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        }
+        _ => None,
+    }
+}
+
+pub fn package_display_name<F>(config: &Config, package: &str, read_file: &mut F) -> String
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    if let Some(pkg) = config.packages.get(package) {
+        if let Some(explicit) = pkg.display_name.as_deref() {
+            return explicit.to_owned();
+        }
+        if let Some(version) = &pkg.version {
+            for vf in &version.files {
+                if let Some(name) = manifest_package_name(vf, read_file) {
+                    return name;
+                }
+            }
+        }
+    }
+    package.to_owned()
+}
+
+pub fn resolve_display_names<F>(config: &Config, read_file: &mut F) -> IndexMap<String, String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    config
+        .packages
+        .keys()
+        .map(|key| (key.clone(), package_display_name(config, key, read_file)))
+        .collect()
 }
 
 pub fn internal_notes_carrier<'a>(
@@ -57,8 +357,9 @@ pub fn internal_notes_carrier<'a>(
 }
 
 pub fn is_unversioned_only_note(config: &Config, note: &Note) -> bool {
-    !note.changes.is_empty()
-        && note.changes.keys().all(|pkg| {
+    let mut keys = note.changes.keys().chain(note.release_as.keys()).peekable();
+    keys.peek().is_some()
+        && keys.all(|pkg| {
             config
                 .packages
                 .get(pkg)
@@ -68,9 +369,29 @@ pub fn is_unversioned_only_note(config: &Config, note: &Note) -> bool {
 
 pub fn plan_release<F>(
     config: &Config,
-    mut read_file: F,
+    read_file: F,
     pending_notes: &[Note],
     mode_override: Option<ReleaseMode>,
+) -> Result<ReleasePlan, Vec<String>>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    plan_release_with(
+        config,
+        read_file,
+        pending_notes,
+        &ReleasePlanOptions {
+            mode_override,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn plan_release_with<F>(
+    config: &Config,
+    mut read_file: F,
+    pending_notes: &[Note],
+    options: &ReleasePlanOptions,
 ) -> Result<ReleasePlan, Vec<String>>
 where
     F: FnMut(&str) -> Option<String>,
@@ -103,11 +424,18 @@ where
         }
     }
 
+    let mut version_overrides = collect_note_release_as(pending_notes)?;
+    for (pkg, ver) in &options.version_overrides {
+        version_overrides.insert(pkg.clone(), ver.clone());
+    }
+
     let internal_names: Vec<String> = internal_notes.iter().map(|n| n.name.clone()).collect();
-    if versioned_notes.is_empty() {
+    if versioned_notes.is_empty() && options.version_overrides.is_empty() {
         return Ok(ReleasePlan {
             has_release: false,
             packages: Vec::new(),
+            groups: Vec::new(),
+            tags: Vec::new(),
             internal_notes: internal_names,
             consumed_notes: Vec::new(),
         });
@@ -135,6 +463,8 @@ where
             for note in &versioned_notes {
                 if let Some(&asked) = note.changes.get(name) {
                     level = Some(crate::versions::stronger_level(level, asked));
+                } else if note.release_as.contains_key(name) {
+                    level = Some(crate::versions::stronger_level(level, BumpLevel::Patch));
                 }
             }
             if let Some(lvl) = level {
@@ -143,24 +473,40 @@ where
         }
     }
 
-    if direct.is_empty() {
+    if direct.is_empty() && version_overrides.is_empty() {
         return Ok(ReleasePlan {
             has_release: false,
             packages: Vec::new(),
+            groups: Vec::new(),
+            tags: Vec::new(),
             internal_notes: internal_names,
             consumed_notes: Vec::new(),
         });
     }
 
-    let cascade = resolve_bumps(config, &direct, Some(BumpTiming::Release), &base_versions)
-        .map_err(|err| vec![err])?;
+    let resolve_opts = ResolveOptions {
+        prerelease: options.prerelease.clone(),
+        graduate: options.graduate,
+        snapshot: options.snapshot.clone(),
+        version_overrides,
+    };
+    let cascade = resolve_bumps_with(
+        config,
+        &direct,
+        Some(BumpTiming::Release),
+        &base_versions,
+        &resolve_opts,
+    )
+    .map_err(|err| vec![err])?;
 
     let released_set: BTreeSet<&str> = cascade.next_versions.keys().map(String::as_str).collect();
     let mut packages = Vec::with_capacity(cascade.next_versions.len());
     for (pkg_name, next_ver) in &cascade.next_versions {
         let current_ver = base_versions[pkg_name].clone();
         let bump = cascade.levels[pkg_name];
-        let mode = mode_override.unwrap_or_else(|| config.effective_release_mode(Some(pkg_name)));
+        let mode = options
+            .mode_override
+            .unwrap_or_else(|| config.effective_release_mode(Some(pkg_name)));
         let tag = config.release_tag_for(pkg_name, next_ver);
         let release_path = release_path_for(config, Some(pkg_name), next_ver);
         let changelog_path = config.packages[pkg_name].changelog.clone();
@@ -171,7 +517,7 @@ where
         } else {
             versioned_notes
                 .iter()
-                .filter(|n| n.changes.contains_key(pkg_name))
+                .filter(|n| n.changes.contains_key(pkg_name) || n.release_as.contains_key(pkg_name))
                 .map(|n| n.name.clone())
                 .collect()
         };
@@ -186,12 +532,15 @@ where
             })
             .unwrap_or_default();
 
+        let group = config.group_of(pkg_name).map(|(g, _)| g.to_owned());
+
         packages.push(PlannedPackageRelease {
             package: pkg_name.clone(),
             current_version: current_ver,
             next_version: next_ver.clone(),
             bump,
             tag,
+            group,
             mode,
             release_path,
             changelog_path,
@@ -200,15 +549,64 @@ where
         });
     }
 
+    let mut groups = Vec::new();
+    for (group_name, group_cfg) in &config.groups {
+        let released_members: Vec<String> = group_cfg
+            .packages
+            .iter()
+            .filter(|member| cascade.next_versions.contains_key(*member))
+            .cloned()
+            .collect();
+        if released_members.is_empty() {
+            continue;
+        }
+        let mut group_version = cascade.next_versions[&released_members[0]].clone();
+        for member in released_members.iter().skip(1) {
+            let member_ver = &cascade.next_versions[member];
+            if compare_versions(member_ver, &group_version).is_gt() {
+                group_version = member_ver.clone();
+            }
+        }
+        let group_tag = config.group_tag_for(group_name, &group_version);
+        groups.push(PlannedGroupRelease {
+            group: group_name.clone(),
+            mode: group_cfg.mode,
+            version: group_version,
+            tag: group_tag,
+            packages: released_members,
+        });
+    }
+
+    let mut tags = Vec::new();
+    for pkg_plan in &packages {
+        let suppressed_by_group = pkg_plan
+            .group
+            .as_deref()
+            .and_then(|g| config.groups.get(g))
+            .is_some_and(|grp| grp.replace_package_tags && grp.tag.is_some());
+        if !suppressed_by_group && !tags.contains(&pkg_plan.tag) {
+            tags.push(pkg_plan.tag.clone());
+        }
+    }
+    for grp_plan in &groups {
+        if let Some(tag) = &grp_plan.tag
+            && !tags.contains(tag)
+        {
+            tags.push(tag.clone());
+        }
+    }
+
     let consumed_notes: Vec<String> = pending_notes
         .iter()
         .filter(|note| {
-            config.is_single_release()
-                || is_unversioned_only_note(config, note)
-                || note
-                    .changes
-                    .keys()
-                    .any(|pkg| released_set.contains(pkg.as_str()))
+            !is_virtual_note_name(&note.name)
+                && (config.is_single_release()
+                    || is_unversioned_only_note(config, note)
+                    || note
+                        .changes
+                        .keys()
+                        .chain(note.release_as.keys())
+                        .any(|pkg| released_set.contains(pkg.as_str())))
         })
         .map(|note| note.name.clone())
         .collect();
@@ -216,9 +614,140 @@ where
     Ok(ReleasePlan {
         has_release: true,
         packages,
+        groups,
+        tags,
         internal_notes: internal_names,
         consumed_notes,
     })
+}
+
+struct RenderedNoteParts {
+    entry: String,
+    has_details: bool,
+    details: Option<String>,
+    commit: Option<String>,
+    commit_short: Option<String>,
+    commit_url: Option<String>,
+    pr: Option<String>,
+    pr_url: Option<String>,
+    links: Option<String>,
+}
+
+fn format_note_parts(
+    note: &Note,
+    meta: Option<&NoteMetadata>,
+    repo_url: Option<&str>,
+) -> RenderedNoteParts {
+    let commit = meta
+        .and_then(|m| m.commit.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let commit_short = commit
+        .as_deref()
+        .map(|sha| sha.chars().take(7).collect::<String>());
+    let commit_url = match (repo_url, commit.as_deref()) {
+        (Some(repo), Some(sha)) => Some(format!("{repo}/commit/{sha}")),
+        _ => None,
+    };
+
+    let pr = meta.and_then(|m| m.pr).map(|n| n.to_string());
+    let pr_url = meta
+        .and_then(|m| m.pr_url.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| match (repo_url, pr.as_deref()) {
+            (Some(repo), Some(num)) => Some(format!("{repo}/pull/{num}")),
+            _ => None,
+        });
+
+    let mut link_parts = Vec::new();
+    if let Some(num) = pr.as_deref() {
+        match pr_url.as_deref() {
+            Some(url) => link_parts.push(format!("[#{num}]({url})")),
+            None => link_parts.push(format!("#{num}")),
+        }
+    } else if let Some(url) = pr_url.as_deref() {
+        link_parts.push(format!("[PR]({url})"));
+    }
+    if let Some(short) = commit_short.as_deref() {
+        match commit_url.as_deref() {
+            Some(url) => link_parts.push(format!("[`{short}`]({url})")),
+            None => link_parts.push(format!("`{short}`")),
+        }
+    }
+    let links = (!link_parts.is_empty()).then(|| link_parts.join(", "));
+
+    let mut entry = format!("- {}", note.summary.trim());
+    if let Some(ref rendered_links) = links {
+        entry.push_str(&format!(" ({rendered_links})"));
+    }
+
+    let details = note
+        .details
+        .as_deref()
+        .map(|d| d.replace("\r\n", "\n"))
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty());
+    let has_details = details.is_some();
+    if let Some(ref body) = details {
+        entry.push_str("\n\n");
+        let indented: Vec<String> = body
+            .split('\n')
+            .map(|line| {
+                if line.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("  {line}")
+                }
+            })
+            .collect();
+        entry.push_str(&indented.join("\n"));
+    }
+
+    RenderedNoteParts {
+        entry,
+        has_details,
+        details,
+        commit,
+        commit_short,
+        commit_url,
+        pr,
+        pr_url,
+        links,
+    }
+}
+
+fn note_item_context(note: &Note, parts: &RenderedNoteParts) -> TemplateContext {
+    TemplateContext::new()
+        .text("name", &note.name)
+        .text("kind", note.kind.as_str())
+        .text("summary", note.summary.trim())
+        .opt_text("details", parts.details.clone())
+        .opt_text("commit", parts.commit.clone())
+        .opt_text("commit_short", parts.commit_short.clone())
+        .opt_text("commit_url", parts.commit_url.clone())
+        .opt_text("pr", parts.pr.clone())
+        .opt_text("pr_url", parts.pr_url.clone())
+        .opt_text("links", parts.links.clone())
+        .text("entry", &parts.entry)
+}
+
+fn join_note_entries(entries: &[(String, bool)]) -> String {
+    let mut out = String::new();
+    for (idx, (entry, has_details)) in entries.iter().enumerate() {
+        if idx > 0 {
+            let prev_has_details = entries[idx - 1].1;
+            if prev_has_details || *has_details {
+                out.push_str("\n\n");
+            } else {
+                out.push('\n');
+            }
+        }
+        out.push_str(entry);
+    }
+    out
 }
 
 pub fn render_deterministic_section(
@@ -228,48 +757,179 @@ pub fn render_deterministic_section(
     internal_notes: &[&Note],
     updated_dependencies: &[DependencyUpdate],
 ) -> String {
-    let mut features = Vec::new();
-    let mut improvements = Vec::new();
-    let mut fixes = Vec::new();
-    let mut internals = Vec::new();
+    let empty_names = IndexMap::new();
+    let empty_meta = ChangelogMetadata::default();
+    render_deterministic_section_with_options(&DeterministicSectionInput {
+        package: "",
+        display_name: "",
+        version,
+        previous_version: None,
+        date,
+        tag: None,
+        notes,
+        internal_notes,
+        updated_dependencies,
+        display_names: &empty_names,
+        metadata: &empty_meta,
+        template: None,
+    })
+    .expect("default deterministic section template is infallible")
+}
 
-    for note in notes {
-        let line = format!("- {}", note.summary.trim());
+pub fn render_deterministic_section_with_options(
+    input: &DeterministicSectionInput<'_>,
+) -> Result<String, String> {
+    let repo_url = input
+        .metadata
+        .repository_url
+        .as_deref()
+        .and_then(normalize_repository_url);
+    let previous_tag = input
+        .metadata
+        .previous_tags
+        .get(input.package)
+        .map(String::as_str);
+    let compare_url = match (repo_url.as_deref(), previous_tag, input.tag) {
+        (Some(repo), Some(prev), Some(curr)) if prev != curr => {
+            Some(format!("{repo}/compare/{prev}...{curr}"))
+        }
+        _ => None,
+    };
+
+    let mut feature_entries = Vec::new();
+    let mut improvement_entries = Vec::new();
+    let mut fix_entries = Vec::new();
+    let mut internal_entries = Vec::new();
+
+    let mut feature_ctxs = Vec::new();
+    let mut improvement_ctxs = Vec::new();
+    let mut fix_ctxs = Vec::new();
+    let mut internal_ctxs = Vec::new();
+    let mut all_note_ctxs = Vec::new();
+
+    for note in input.notes {
+        let meta = input.metadata.note_metadata.get(&note.name);
+        let parts = format_note_parts(note, meta, repo_url.as_deref());
+        let ctx = note_item_context(note, &parts);
+        let pair = (parts.entry, parts.has_details);
+        all_note_ctxs.push(ctx.clone());
         match note.kind {
-            NoteKind::Feature => features.push(line),
-            NoteKind::Improvement => improvements.push(line),
-            NoteKind::Fix => fixes.push(line),
-            NoteKind::Internal => internals.push(line),
+            NoteKind::Feature => {
+                feature_entries.push(pair);
+                feature_ctxs.push(ctx);
+            }
+            NoteKind::Improvement => {
+                improvement_entries.push(pair);
+                improvement_ctxs.push(ctx);
+            }
+            NoteKind::Fix => {
+                fix_entries.push(pair);
+                fix_ctxs.push(ctx);
+            }
+            NoteKind::Internal => {
+                internal_entries.push(pair);
+                internal_ctxs.push(ctx);
+            }
         }
     }
-    for note in internal_notes {
-        internals.push(format!("- {}", note.summary.trim()));
+    for note in input.internal_notes {
+        let meta = input.metadata.note_metadata.get(&note.name);
+        let parts = format_note_parts(note, meta, repo_url.as_deref());
+        let ctx = note_item_context(note, &parts);
+        internal_entries.push((parts.entry, parts.has_details));
+        internal_ctxs.push(ctx);
     }
 
-    let mut parts = vec![format!("## {version} ({date})")];
-    if !features.is_empty() {
-        parts.push(format!("### Features\n\n{}", features.join("\n")));
+    let mut dep_lines = Vec::with_capacity(input.updated_dependencies.len());
+    let mut dep_ctxs = Vec::with_capacity(input.updated_dependencies.len());
+    for dep in input.updated_dependencies {
+        let dep_display = input
+            .display_names
+            .get(&dep.package)
+            .map(String::as_str)
+            .unwrap_or(&dep.package);
+        dep_lines.push(format!(
+            "- Updated dependency `{dep_display}@{}`",
+            dep.version
+        ));
+        dep_ctxs.push(
+            TemplateContext::new()
+                .text("package", &dep.package)
+                .text("display_name", dep_display)
+                .text("version", &dep.version),
+        );
     }
-    if !improvements.is_empty() {
-        parts.push(format!("### Improvements\n\n{}", improvements.join("\n")));
+
+    let mut body_sections = Vec::new();
+    if !feature_entries.is_empty() {
+        body_sections.push(format!(
+            "### Features\n\n{}",
+            join_note_entries(&feature_entries)
+        ));
     }
-    if !fixes.is_empty() {
-        parts.push(format!("### Fixes\n\n{}", fixes.join("\n")));
+    if !improvement_entries.is_empty() {
+        body_sections.push(format!(
+            "### Improvements\n\n{}",
+            join_note_entries(&improvement_entries)
+        ));
     }
-    if !updated_dependencies.is_empty() {
-        let dep_lines: Vec<String> = updated_dependencies
-            .iter()
-            .map(|d| format!("- Updated dependency `{}@{}`", d.package, d.version))
-            .collect();
-        parts.push(format!(
+    if !fix_entries.is_empty() {
+        body_sections.push(format!("### Fixes\n\n{}", join_note_entries(&fix_entries)));
+    }
+    if !dep_lines.is_empty() {
+        body_sections.push(format!(
             "### Updated dependencies\n\n{}",
             dep_lines.join("\n")
         ));
     }
-    if !internals.is_empty() {
-        parts.push(format!("### Internal\n\n{}", internals.join("\n")));
+    if !internal_entries.is_empty() {
+        body_sections.push(format!(
+            "### Internal\n\n{}",
+            join_note_entries(&internal_entries)
+        ));
     }
-    parts.join("\n\n")
+    let default_sections = body_sections.join("\n\n");
+
+    if let Some(tpl_src) = input.template {
+        let compiled = validate_changelog_template(tpl_src)?;
+        let ctx = TemplateContext::new()
+            .text("package", input.package)
+            .text("display_name", input.display_name)
+            .text("version", input.version)
+            .opt_text(
+                "previous_version",
+                input.previous_version.map(str::to_owned),
+            )
+            .text("date", input.date)
+            .opt_text("tag", input.tag.map(str::to_owned))
+            .opt_text("previous_tag", previous_tag.map(str::to_owned))
+            .opt_text("compare_url", compare_url)
+            .opt_text("repository_url", repo_url)
+            .text("default_sections", default_sections)
+            .flag("has_features", !feature_ctxs.is_empty())
+            .flag("has_improvements", !improvement_ctxs.is_empty())
+            .flag("has_fixes", !fix_ctxs.is_empty())
+            .flag("has_internals", !internal_ctxs.is_empty())
+            .flag("has_updated_dependencies", !dep_ctxs.is_empty())
+            .flag("has_notes", !all_note_ctxs.is_empty())
+            .list("features", feature_ctxs)
+            .list("improvements", improvement_ctxs)
+            .list("fixes", fix_ctxs)
+            .list("internals", internal_ctxs)
+            .list("notes", all_note_ctxs)
+            .list("updated_dependencies", dep_ctxs);
+        return Ok(compiled.render(&ctx).trim().to_owned());
+    }
+
+    let heading = match compare_url {
+        Some(url) => format!("## [{}]({url}) ({})", input.version, input.date),
+        None => format!("## {} ({})", input.version, input.date),
+    };
+    if default_sections.is_empty() {
+        Ok(heading)
+    } else {
+        Ok(format!("{heading}\n\n{default_sections}"))
+    }
 }
 
 pub fn render_authored_changelog_section(release: &Release, internal_notes: &[&Note]) -> String {
@@ -281,11 +941,17 @@ pub fn render_authored_changelog_section(release: &Release, internal_notes: &[&N
         release.body.trim()
     );
     if !internal_notes.is_empty() && !release.body.contains("### Internal") {
-        let lines: Vec<String> = internal_notes
+        let entries: Vec<(String, bool)> = internal_notes
             .iter()
-            .map(|n| format!("- {}", n.summary.trim()))
+            .map(|n| {
+                let parts = format_note_parts(n, None, None);
+                (parts.entry, parts.has_details)
+            })
             .collect();
-        out.push_str(&format!("\n\n### Internal\n\n{}", lines.join("\n")));
+        out.push_str(&format!(
+            "\n\n### Internal\n\n{}",
+            join_note_entries(&entries)
+        ));
     }
     out
 }
@@ -307,6 +973,7 @@ pub fn upsert_changelog(
 
     let version_prefix_space = format!("## {version} ");
     let version_prefix_paren = format!("## {version}(");
+    let version_prefix_bracket = format!("## [{version}]");
     let version_exact = format!("## {version}");
 
     let lines: Vec<&str> = normalized.split('\n').collect();
@@ -322,6 +989,11 @@ pub fn upsert_changelog(
         if line == version_exact
             || line.starts_with(&version_prefix_space)
             || line.starts_with(&version_prefix_paren)
+            || line
+                .strip_prefix(&version_prefix_bracket)
+                .is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with('(') || rest.starts_with(' ')
+                })
         {
             let end_idx = heading_indices.get(pos + 1).copied().unwrap_or(lines.len());
             let before = lines[..start_idx].join("\n");
@@ -363,19 +1035,82 @@ pub fn upsert_changelog(
 
 pub fn compute_deterministic_release<F>(
     config: &Config,
-    mut read_file: F,
+    read_file: F,
     pending_notes: &[Note],
     date: &str,
 ) -> Result<ComputedRelease, Vec<String>>
 where
     F: FnMut(&str) -> Option<String>,
 {
-    let plan = plan_release(
+    compute_deterministic_release_full(
         config,
-        &mut read_file,
+        read_file,
         pending_notes,
-        Some(ReleaseMode::Deterministic),
-    )?;
+        date,
+        &ReleasePlanOptions::default(),
+        &ChangelogMetadata::default(),
+    )
+}
+
+pub fn compute_deterministic_release_with<F>(
+    config: &Config,
+    read_file: F,
+    pending_notes: &[Note],
+    date: &str,
+    options: &ReleasePlanOptions,
+) -> Result<ComputedRelease, Vec<String>>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    compute_deterministic_release_full(
+        config,
+        read_file,
+        pending_notes,
+        date,
+        options,
+        &ChangelogMetadata::default(),
+    )
+}
+
+pub fn compute_deterministic_release_with_metadata<F>(
+    config: &Config,
+    read_file: F,
+    pending_notes: &[Note],
+    date: &str,
+    metadata: &ChangelogMetadata,
+) -> Result<ComputedRelease, Vec<String>>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    compute_deterministic_release_full(
+        config,
+        read_file,
+        pending_notes,
+        date,
+        &ReleasePlanOptions::default(),
+        metadata,
+    )
+}
+
+pub fn compute_deterministic_release_full<F>(
+    config: &Config,
+    mut read_file: F,
+    pending_notes: &[Note],
+    date: &str,
+    options: &ReleasePlanOptions,
+    metadata: &ChangelogMetadata,
+) -> Result<ComputedRelease, Vec<String>>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let plan_opts = ReleasePlanOptions {
+        mode_override: Some(ReleaseMode::Deterministic),
+        prerelease: options.prerelease.clone(),
+        graduate: options.graduate,
+        snapshot: options.snapshot.clone(),
+        version_overrides: options.version_overrides.clone(),
+    };
+    let plan = plan_release_with(config, &mut read_file, pending_notes, &plan_opts)?;
     if !plan.has_release {
         return Ok(ComputedRelease {
             plan,
@@ -384,6 +1119,22 @@ where
             pr_body: String::new(),
         });
     }
+
+    let display_names = resolve_display_names(config, &mut read_file);
+    let changelog_template = config
+        .release
+        .templates
+        .as_ref()
+        .and_then(|t| t.changelog.as_deref());
+    let pr_body_template = config
+        .release
+        .templates
+        .as_ref()
+        .and_then(|t| t.pr_body.as_deref());
+    let repo_url = metadata
+        .repository_url
+        .as_deref()
+        .and_then(normalize_repository_url);
 
     let note_map: IndexMap<&str, &Note> =
         pending_notes.iter().map(|n| (n.name.as_str(), n)).collect();
@@ -398,10 +1149,16 @@ where
 
     let mut changes_by_path: IndexMap<String, FileChange> = IndexMap::new();
     let mut pr_sections = Vec::new();
+    let mut pr_package_ctxs = Vec::new();
     let mut problems = Vec::new();
 
     for pkg_plan in &plan.packages {
         let pkg_cfg = &config.packages[&pkg_plan.package];
+        let display_name = display_names
+            .get(&pkg_plan.package)
+            .map(String::as_str)
+            .unwrap_or(&pkg_plan.package);
+
         if let Some(version_cfg) = &pkg_cfg.version {
             for vf in &version_cfg.files {
                 let current_text = match changes_by_path.get(vf.path()) {
@@ -448,13 +1205,27 @@ where
         } else {
             &[]
         };
-        let section = render_deterministic_section(
-            &pkg_plan.next_version,
+
+        let section = match render_deterministic_section_with_options(&DeterministicSectionInput {
+            package: &pkg_plan.package,
+            display_name,
+            version: &pkg_plan.next_version,
+            previous_version: Some(&pkg_plan.current_version),
             date,
-            &pkg_notes,
-            pkg_internals,
-            &dep_updates,
-        );
+            tag: Some(&pkg_plan.tag),
+            notes: &pkg_notes,
+            internal_notes: pkg_internals,
+            updated_dependencies: &dep_updates,
+            display_names: &display_names,
+            metadata,
+            template: changelog_template,
+        }) {
+            Ok(rendered) => rendered,
+            Err(err) => {
+                problems.push(format!("release.templates.changelog: {err}"));
+                continue;
+            }
+        };
 
         let cl_path = pkg_plan.changelog_path.as_deref().unwrap_or("CHANGELOG.md");
         if pkg_plan.changelog_path.is_some() {
@@ -464,7 +1235,7 @@ where
             };
             let updated_cl = upsert_changelog(
                 existing.as_deref(),
-                &pkg_plan.package,
+                display_name,
                 &pkg_plan.next_version,
                 &section,
             );
@@ -477,14 +1248,50 @@ where
             );
         }
 
+        let previous_tag = metadata.previous_tags.get(&pkg_plan.package).cloned();
+        let compare_url = match (repo_url.as_deref(), previous_tag.as_deref()) {
+            (Some(repo), Some(prev)) if prev != pkg_plan.tag => {
+                Some(format!("{repo}/compare/{prev}...{}", pkg_plan.tag))
+            }
+            _ => None,
+        };
+        pr_package_ctxs.push(
+            TemplateContext::new()
+                .text("package", &pkg_plan.package)
+                .text("display_name", display_name)
+                .text("current_version", &pkg_plan.current_version)
+                .text("version", &pkg_plan.next_version)
+                .text("bump", pkg_plan.bump.as_str())
+                .text("tag", &pkg_plan.tag)
+                .opt_text("previous_tag", previous_tag)
+                .opt_text("compare_url", compare_url)
+                .text("section", &section),
+        );
+
         pr_sections.push(format!(
             "### {} ({})\n\n{}",
-            pkg_plan.package, pkg_plan.tag, section
+            display_name, pkg_plan.tag, section
         ));
     }
 
     if !problems.is_empty() {
         return Err(problems);
+    }
+
+    let bumped_versions: IndexMap<String, String> = plan
+        .packages
+        .iter()
+        .map(|p| (p.package.clone(), p.next_version.clone()))
+        .collect();
+    let dep_manifest_rewrites = manifest_dependency_updates(config, &bumped_versions, |path| {
+        match changes_by_path.get(path) {
+            Some(FileChange::Write { text, .. }) => Some(text.clone()),
+            Some(FileChange::Remove { .. }) => None,
+            None => read_file(path),
+        }
+    })?;
+    for (path, text) in dep_manifest_rewrites {
+        changes_by_path.insert(path.clone(), FileChange::Write { path, text });
     }
 
     for note_name in &plan.consumed_notes {
@@ -493,19 +1300,45 @@ where
     }
 
     let pr_title = if plan.packages.len() == 1 {
-        format!(
-            "Release {} {}",
-            plan.packages[0].package, plan.packages[0].next_version
-        )
+        let pkg = &plan.packages[0];
+        let title_name = display_names
+            .get(&pkg.package)
+            .map(String::as_str)
+            .unwrap_or(&pkg.package);
+        format!("Release {title_name} {}", pkg.next_version)
     } else {
         let summary: Vec<String> = plan
             .packages
             .iter()
-            .map(|p| format!("{}@{}", p.package, p.next_version))
+            .map(|p| {
+                let title_name = display_names
+                    .get(&p.package)
+                    .map(String::as_str)
+                    .unwrap_or(&p.package);
+                format!("{title_name}@{}", p.next_version)
+            })
             .collect();
         format!("Release {}", summary.join(", "))
     };
-    let pr_body = format!("## Releases\n\n{}\n", pr_sections.join("\n\n"));
+
+    let pr_body = if let Some(tpl_src) = pr_body_template {
+        let compiled = validate_pr_body_template(tpl_src)
+            .map_err(|err| vec![format!("release.templates.prBody: {err}")])?;
+        let ctx = TemplateContext::new()
+            .text("date", date)
+            .opt_text("repository_url", repo_url)
+            .text("pr_title", &pr_title)
+            .text("package_count", plan.packages.len().to_string())
+            .list("packages", pr_package_ctxs);
+        let rendered = compiled.render(&ctx);
+        if rendered.ends_with('\n') {
+            rendered
+        } else {
+            format!("{rendered}\n")
+        }
+    } else {
+        format!("## Releases\n\n{}\n", pr_sections.join("\n\n"))
+    };
 
     Ok(ComputedRelease {
         plan,
@@ -513,4 +1346,37 @@ where
         pr_title,
         pr_body,
     })
+}
+
+/// Extract the body of a `## [<version>]` or `## <version>` section from a changelog.
+pub fn extract_changelog_section(changelog: &str, version: &str) -> Option<String> {
+    let bracket_prefix = format!("## [{version}]");
+    let plain_prefix = format!("## {version}");
+    let mut in_section = false;
+    let mut body = Vec::new();
+
+    for line in changelog.lines() {
+        if line.starts_with("## ") {
+            if in_section {
+                break;
+            }
+            if line.strip_prefix(&bracket_prefix).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with('(') || rest.starts_with(' ')
+            }) || line == plain_prefix
+                || line.starts_with(&format!("{plain_prefix} "))
+                || line.starts_with(&format!("{plain_prefix}("))
+            {
+                in_section = true;
+            }
+            continue;
+        }
+        if in_section {
+            body.push(line);
+        }
+    }
+
+    if !in_section {
+        return None;
+    }
+    Some(body.join("\n").trim().to_owned())
 }

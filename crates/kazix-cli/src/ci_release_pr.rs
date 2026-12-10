@@ -3,8 +3,10 @@
 use std::path::Path;
 use std::process::Command;
 
-use kazix_core::changelog::compute_deterministic_release;
-use kazix_core::file_commit::commit_files;
+use base64::Engine as _;
+use kazix_core::changelog::{compute_deterministic_release_with_metadata, plan_release};
+use kazix_core::config::ReleaseMode;
+use kazix_core::file_commit::{FileChange, commit_files};
 use kazix_core::repository::Repository;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,109 @@ pub fn today_utc() -> String {
     format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
 }
 
+struct ReleaseBranchTransaction<'a> {
+    repo: &'a Repository,
+    original_branch: Option<String>,
+    original_head_sha: String,
+    release_branch: String,
+    created_paths: Vec<String>,
+    done: bool,
+}
+
+impl<'a> ReleaseBranchTransaction<'a> {
+    fn begin(
+        repo: &'a Repository,
+        release_branch: &str,
+        changes: &[FileChange],
+    ) -> Result<Self, Vec<String>> {
+        let original_head_sha = repo
+            .git(&["rev-parse", "--verify", "HEAD"])
+            .map_err(|e| vec![e])?
+            .trim()
+            .to_owned();
+        let original_branch = repo.current_branch();
+
+        let created_paths: Vec<String> = changes
+            .iter()
+            .filter_map(|change| match change {
+                FileChange::Write { path, .. }
+                    if !repo.root.join(path).exists() && !is_tracked_in_index(repo, path) =>
+                {
+                    Some(path.clone())
+                }
+                _ => None,
+            })
+            .collect();
+
+        repo.git(&["checkout", "-B", release_branch])
+            .map_err(|e| vec![e])?;
+
+        Ok(Self {
+            repo,
+            original_branch,
+            original_head_sha,
+            release_branch: release_branch.to_owned(),
+            created_paths,
+            done: false,
+        })
+    }
+
+    fn finish(mut self) {
+        self.done = true;
+    }
+
+    fn rollback(&mut self) -> Result<(), String> {
+        if self.done {
+            return Ok(());
+        }
+        self.done = true;
+        let mut errors = Vec::new();
+
+        if let Err(err) = self.repo.git(&["reset", "--hard", &self.original_head_sha]) {
+            errors.push(err);
+        }
+
+        for path in &self.created_paths {
+            let absolute = self.repo.root.join(path);
+            match std::fs::remove_file(&absolute) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => errors.push(format!("failed to remove {path}: {err}")),
+            }
+        }
+
+        match &self.original_branch {
+            Some(branch) => {
+                if branch != &self.release_branch
+                    && let Err(err) = self.repo.git(&["checkout", "--force", branch])
+                {
+                    errors.push(err);
+                }
+            }
+            None => {
+                if let Err(err) =
+                    self.repo
+                        .git(&["checkout", "--force", "--detach", &self.original_head_sha])
+                {
+                    errors.push(err);
+                }
+            }
+        }
+
+        if self.original_branch.as_deref() != Some(self.release_branch.as_str())
+            && let Err(err) = self.repo.git(&["branch", "-D", &self.release_branch])
+        {
+            errors.push(err);
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+}
+
 pub fn run_ci_release_pr(
     root: &Path,
     base: Option<&str>,
@@ -49,10 +154,8 @@ pub fn run_ci_release_pr(
 ) -> Result<CiReleasePrOutput, Vec<String>> {
     let repo = Repository::open(root).map_err(|e| vec![e])?;
     let config = repo.tree_config().map_err(|e| vec![e])?;
-    let readings = repo.tree_notes(&config);
-    if !readings.problems.is_empty() {
-        return Err(readings.problems);
-    }
+
+    let (resolved, metadata) = repo.resolve_release_notes(&config, "HEAD")?;
 
     let raw_base = base.unwrap_or(&config.base);
     let base_branch = raw_base
@@ -61,12 +164,7 @@ pub fn run_ci_release_pr(
         .to_owned();
     let release_date = date.map(str::to_owned).unwrap_or_else(today_utc);
 
-    let computed = compute_deterministic_release(
-        &config,
-        |p| repo.file_in_tree(p),
-        &readings.items,
-        &release_date,
-    )?;
+    let plan = plan_release(&config, |p| repo.file_in_tree(p), &resolved.notes, None)?;
 
     let output_target = github_output.map(str::to_owned).or_else(|| {
         std::env::var("GITHUB_OUTPUT")
@@ -74,7 +172,7 @@ pub fn run_ci_release_pr(
             .filter(|v| !v.is_empty())
     });
 
-    if !computed.plan.has_release {
+    if !plan.has_release {
         let result = CiReleasePrOutput {
             has_pending: false,
             bumped_packages: Vec::new(),
@@ -86,6 +184,28 @@ pub fn run_ci_release_pr(
         write_github_output(output_target.as_deref(), &result)?;
         return Ok(result);
     }
+
+    let authored_packages: Vec<&str> = plan
+        .packages
+        .iter()
+        .filter(|p| p.mode == ReleaseMode::Authored)
+        .map(|p| p.package.as_str())
+        .collect();
+    if !authored_packages.is_empty() {
+        return Err(vec![format!(
+            "ci release-pr only supports deterministic releases, but {} use authored mode; write the release under {} and run `kazix release accept` instead",
+            authored_packages.join(", "),
+            config.releases,
+        )]);
+    }
+
+    let computed = compute_deterministic_release_with_metadata(
+        &config,
+        |p| repo.file_in_tree(p),
+        &resolved.notes,
+        &release_date,
+        &metadata,
+    )?;
 
     let bumped_packages: Vec<String> = computed
         .plan
@@ -108,46 +228,55 @@ pub fn run_ci_release_pr(
         return Ok(result);
     }
 
-    repo.git(&["checkout", "-B", &release_branch])
-        .map_err(|e| vec![e])?;
-    commit_files(&repo.root, &computed.changes).map_err(|e| vec![e])?;
-
     let hook = post_version_command.or(config.release.post_version_command.as_deref());
-    if let Some(cmd) = hook {
-        let status = Command::new("sh")
-            .args(["-c", cmd])
-            .current_dir(&repo.root)
-            .output()
-            .map_err(|e| vec![format!("failed to run post-version command `{cmd}`: {e}")])?;
-        if !status.status.success() {
-            let stderr = String::from_utf8_lossy(&status.stderr).trim().to_owned();
-            return Err(vec![format!(
-                "post-version command `{cmd}` failed: {stderr}"
-            )]);
+    let mut tx = ReleaseBranchTransaction::begin(&repo, &release_branch, &computed.changes)?;
+
+    let publish_result = (|| -> Result<String, Vec<String>> {
+        commit_files(&repo.root, &computed.changes).map_err(|e| vec![e])?;
+
+        if let Some(cmd) = hook {
+            let status = Command::new("sh")
+                .args(["-c", cmd])
+                .current_dir(&repo.root)
+                .output()
+                .map_err(|e| vec![format!("failed to run post-version command `{cmd}`: {e}")])?;
+            if !status.status.success() {
+                let stderr = String::from_utf8_lossy(&status.stderr).trim().to_owned();
+                return Err(vec![format!(
+                    "post-version command `{cmd}` failed: {stderr}"
+                )]);
+            }
         }
-    }
 
-    repo.git(&["add", "-A"]).map_err(|e| vec![e])?;
-    let porcelain = repo.git(&["status", "--porcelain"]).map_err(|e| vec![e])?;
-    if !porcelain.trim().is_empty() {
-        commit_with_identity(&repo.root, &computed.pr_title)?;
-    }
+        if stage_release_changes(&repo, &computed.changes, hook.is_some())? {
+            commit_with_identity(&repo.root, &computed.pr_title)?;
+        }
 
-    repo.git(&[
-        "push",
-        "--force",
-        "origin",
-        &format!("HEAD:refs/heads/{release_branch}"),
-    ])
-    .map_err(|e| vec![e])?;
+        push_release_branch(&repo, &release_branch)?;
 
-    let pr_url = upsert_pull_request(
-        &repo.root,
-        &base_branch,
-        &release_branch,
-        &computed.pr_title,
-        &computed.pr_body,
-    )?;
+        upsert_pull_request(
+            &repo.root,
+            &base_branch,
+            &release_branch,
+            &computed.pr_title,
+            &computed.pr_body,
+        )
+    })();
+
+    let pr_url = match publish_result {
+        Ok(url) => {
+            tx.finish();
+            url
+        }
+        Err(mut errs) => {
+            if let Err(rollback_err) = tx.rollback() {
+                errs.push(format!(
+                    "failed to restore original git state: {rollback_err}"
+                ));
+            }
+            return Err(errs);
+        }
+    };
 
     let result = CiReleasePrOutput {
         has_pending: true,
@@ -159,6 +288,44 @@ pub fn run_ci_release_pr(
     };
     write_github_output(output_target.as_deref(), &result)?;
     Ok(result)
+}
+
+fn is_tracked_in_index(repo: &Repository, path: &str) -> bool {
+    repo.git(&[
+        "--literal-pathspecs",
+        "ls-files",
+        "--error-unmatch",
+        "--",
+        path,
+    ])
+    .is_ok()
+}
+
+fn stage_release_changes(
+    repo: &Repository,
+    changes: &[FileChange],
+    ran_post_version_hook: bool,
+) -> Result<bool, Vec<String>> {
+    let mut managed_paths: Vec<&str> = Vec::with_capacity(changes.len());
+    for change in changes {
+        let path = change.path();
+        if repo.root.join(path).exists() || is_tracked_in_index(repo, path) {
+            managed_paths.push(path);
+        }
+    }
+    if !managed_paths.is_empty() {
+        let mut args = Vec::with_capacity(managed_paths.len() + 4);
+        args.extend(["--literal-pathspecs", "add", "-A", "--"]);
+        args.extend(managed_paths);
+        repo.git(&args).map_err(|e| vec![e])?;
+    }
+    if ran_post_version_hook {
+        repo.git(&["add", "-u", "--", "."]).map_err(|e| vec![e])?;
+    }
+    let staged = repo
+        .git(&["diff", "--cached", "--name-only"])
+        .map_err(|e| vec![e])?;
+    Ok(!staged.trim().is_empty())
 }
 
 fn commit_with_identity(root: &Path, message: &str) -> Result<(), Vec<String>> {
@@ -300,4 +467,161 @@ fn write_github_output(path: Option<&str>, result: &CiReleasePrOutput) -> Result
     std::fs::write(path, updated)
         .map_err(|e| vec![format!("failed to write GITHUB_OUTPUT {path}: {e}")])?;
     Ok(())
+}
+
+fn push_release_branch(repo: &Repository, release_branch: &str) -> Result<(), Vec<String>> {
+    let token = std::env::var("GH_TOKEN")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            std::env::var("GITHUB_TOKEN")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+    let remote_url = repo
+        .git(&["remote", "get-url", "origin"])
+        .unwrap_or_default();
+    let (args, secrets) =
+        github_https_push_args(remote_url.trim(), token.as_deref(), release_branch);
+    let output = Command::new("git")
+        .args(&args)
+        .current_dir(&repo.root)
+        .output()
+        .map_err(|e| {
+            vec![redact_secrets(
+                &format!("failed to invoke git push: {e}"),
+                &secrets,
+            )]
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let redacted = redact_secrets(stderr.trim(), &secrets);
+        return Err(vec![format!("git push failed: {redacted}")]);
+    }
+    Ok(())
+}
+
+fn github_https_push_args(
+    remote_url: &str,
+    token: Option<&str>,
+    release_branch: &str,
+) -> (Vec<String>, Vec<String>) {
+    let refspec = format!("HEAD:refs/heads/{release_branch}");
+    if let Some(raw_token) = token.map(str::trim).filter(|t| !t.is_empty())
+        && remote_url.starts_with("https://github.com/")
+    {
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{raw_token}"));
+        let args = vec![
+            "-c".to_owned(),
+            "http.https://github.com/.extraheader=".to_owned(),
+            "-c".to_owned(),
+            format!("http.https://github.com/.extraheader=AUTHORIZATION: basic {encoded}"),
+            "push".to_owned(),
+            "--force".to_owned(),
+            "origin".to_owned(),
+            refspec,
+        ];
+        return (args, vec![raw_token.to_owned(), encoded]);
+    }
+    (
+        vec![
+            "push".to_owned(),
+            "--force".to_owned(),
+            "origin".to_owned(),
+            refspec,
+        ],
+        Vec::new(),
+    )
+}
+
+fn redact_secrets(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_owned();
+    for secret in secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret, "[REDACTED]");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_https_push_args_overrides_extraheader_when_token_present() {
+        let (args, secrets) = github_https_push_args(
+            "https://github.com/Hebilicious/gommage.git",
+            Some("ghs_secret_token"),
+            "kazix-release/main",
+        );
+        assert_eq!(args[0], "-c");
+        assert_eq!(args[1], "http.https://github.com/.extraheader=");
+        assert_eq!(args[2], "-c");
+        assert!(args[3].starts_with("http.https://github.com/.extraheader=AUTHORIZATION: basic "));
+        assert_eq!(
+            &args[4..],
+            [
+                "push",
+                "--force",
+                "origin",
+                "HEAD:refs/heads/kazix-release/main"
+            ]
+        );
+        assert_eq!(secrets.len(), 2);
+        assert!(secrets.contains(&"ghs_secret_token".to_owned()));
+    }
+
+    #[test]
+    fn github_https_push_args_skips_header_for_local_or_ssh_remotes() {
+        let (local_args, local_secrets) = github_https_push_args(
+            "/tmp/bare-repo.git",
+            Some("ghs_secret_token"),
+            "kazix-release/main",
+        );
+        assert_eq!(
+            local_args,
+            [
+                "push",
+                "--force",
+                "origin",
+                "HEAD:refs/heads/kazix-release/main"
+            ]
+        );
+        assert!(local_secrets.is_empty());
+
+        let (ssh_args, ssh_secrets) = github_https_push_args(
+            "git@github.com:Hebilicious/gommage.git",
+            Some("ghs_secret_token"),
+            "kazix-release/main",
+        );
+        assert_eq!(
+            ssh_args,
+            [
+                "push",
+                "--force",
+                "origin",
+                "HEAD:refs/heads/kazix-release/main"
+            ]
+        );
+        assert!(ssh_secrets.is_empty());
+    }
+
+    #[test]
+    fn redact_secrets_scrubs_raw_token_and_encoded_header() {
+        let (_args, secrets) = github_https_push_args(
+            "https://github.com/Hebilicious/gommage.git",
+            Some("ghs_secret_token"),
+            "kazix-release/main",
+        );
+        let msg = format!(
+            "remote failed with AUTHORIZATION: basic {} and token {}",
+            secrets[1], secrets[0]
+        );
+        let cleaned = redact_secrets(&msg, &secrets);
+        assert!(!cleaned.contains("ghs_secret_token"));
+        assert!(!cleaned.contains(&secrets[1]));
+        assert!(cleaned.contains("[REDACTED]"));
+    }
 }

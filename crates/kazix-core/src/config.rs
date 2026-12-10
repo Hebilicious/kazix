@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub const CONFIG_JSON_PATH: &str = "kazix.json";
 pub const CONFIG_PKL_PATH: &str = "kazix.pkl";
+pub const CONFIG_SNAPSHOT_PATH: &str = ".kazix/config.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,6 +41,38 @@ pub enum BumpTiming {
 pub enum ReleaseMode {
     Authored,
     Deterministic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CascadeBump {
+    #[default]
+    Patch,
+    Minor,
+    None,
+}
+
+impl CascadeBump {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Patch)
+    }
+
+    pub fn as_bump_level(self) -> Option<BumpLevel> {
+        match self {
+            Self::Patch => Some(BumpLevel::Patch),
+            Self::Minor => Some(BumpLevel::Minor),
+            Self::None => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReleaseSource {
+    #[default]
+    Notes,
+    Commits,
+    NotesOrCommits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,9 +115,26 @@ pub struct VersionConfig {
     pub files: Vec<VersionFile>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreMajorConfig {
+    #[serde(default)]
+    pub major_as_minor: bool,
+    #[serde(default)]
+    pub minor_as_patch: bool,
+}
+
+impl PreMajorConfig {
+    pub fn is_default(&self) -> bool {
+        !self.major_as_minor && !self.minor_as_patch
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackageConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<VersionConfig>,
@@ -96,6 +146,14 @@ pub struct PackageConfig {
     pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_mode: Option<ReleaseMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_major: Option<PreMajorConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prerelease: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_as: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cascade_bump: Option<CascadeBump>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +165,15 @@ pub struct ReleaseLanguage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReleaseTemplates {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changelog: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_body: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReleaseConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
@@ -114,6 +181,10 @@ pub struct ReleaseConfig {
     pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ReleaseMode>,
+    #[serde(default)]
+    pub source: ReleaseSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modules: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,6 +193,18 @@ pub struct ReleaseConfig {
     pub languages: Vec<ReleaseLanguage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_version_command: Option<String>,
+    #[serde(default, skip_serializing_if = "PreMajorConfig::is_default")]
+    pub pre_major: PreMajorConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prerelease: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_as: Option<String>,
+    #[serde(default, skip_serializing_if = "CascadeBump::is_default")]
+    pub cascade_bump: CascadeBump,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub templates: Option<ReleaseTemplates>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -166,6 +249,26 @@ impl Default for AppConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionGroupMode {
+    #[default]
+    Fixed,
+    Linked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VersionGroupConfig {
+    #[serde(default)]
+    pub mode: VersionGroupMode,
+    pub packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub replace_package_tags: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
@@ -176,6 +279,8 @@ pub struct Config {
     #[serde(default = "default_releases")]
     pub releases: String,
     pub packages: IndexMap<String, PackageConfig>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub groups: IndexMap<String, VersionGroupConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived: Vec<String>,
     #[serde(default)]
@@ -188,6 +293,10 @@ pub struct Config {
 
 fn default_true() -> bool {
     true
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_base() -> String {
@@ -209,11 +318,30 @@ fn language_tag_regex() -> &'static Regex {
 
 fn semver_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\d+\.\d+\.\d+$").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$").unwrap()
+    })
+}
+
+fn git_sha_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[0-9a-fA-F]{7,40}$").unwrap())
+}
+
+pub fn retired_json_config_error(location: &str) -> String {
+    format!(
+        "{location}: {CONFIG_JSON_PATH} is no longer supported; migrate to {CONFIG_PKL_PATH} (Kazix evaluates {CONFIG_PKL_PATH} natively without an external pkl binary) and remove {CONFIG_JSON_PATH}"
+    )
+}
+
+pub fn retired_snapshot_config_error(location: &str) -> String {
+    format!(
+        "{location}: {CONFIG_SNAPSHOT_PATH} snapshots are no longer supported; Kazix evaluates {CONFIG_PKL_PATH} natively without snapshots — delete {CONFIG_SNAPSHOT_PATH}"
+    )
 }
 
 pub fn parse_config(text: &str) -> Result<Config, String> {
-    parse_config_named(CONFIG_JSON_PATH, text)
+    parse_config_named(CONFIG_PKL_PATH, text)
 }
 
 pub fn parse_config_named(source_name: &str, text: &str) -> Result<Config, String> {
@@ -242,6 +370,13 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
     for (name, pkg) in &config.packages {
         if name.trim().is_empty() {
             return Err(format!("{source_name}: package name must not be empty"));
+        }
+        if let Some(display_name) = &pkg.display_name
+            && display_name.trim().is_empty()
+        {
+            return Err(format!(
+                "{source_name}: packages.{name}.displayName must not be empty"
+            ));
         }
         if pkg.paths.is_empty() || pkg.paths.iter().any(|p| p.trim().is_empty()) {
             return Err(format!(
@@ -274,17 +409,34 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
                 "{source_name}: packages.{name}.changelog must not be empty"
             ));
         }
+        if let Some(channel) = &pkg.prerelease {
+            crate::versions::validate_prerelease_channel(channel)
+                .map_err(|err| format!("{source_name}: packages.{name}.prerelease: {err}"))?;
+        }
+        if let Some(release_as) = &pkg.release_as {
+            crate::versions::parse_semver(release_as)
+                .map_err(|err| format!("{source_name}: packages.{name}.releaseAs: {err}"))?;
+        }
         if let Some(version) = &pkg.version {
             if version.files.is_empty() {
                 return Err(format!(
                     "{source_name}: packages.{name}.version.files must not be empty"
                 ));
             }
+            let mut seen_files = HashSet::new();
             for file in &version.files {
                 validate_version_file(source_name, name, file)?;
+                if !seen_files.insert(version_file_identity(file)) {
+                    return Err(format!(
+                        "{source_name}: packages.{name}.version.files contains duplicate version file entry for {:?}; omit the preset's default file when amending version.files, use version.extraFiles, or replace with version.files = new {{ ... }}",
+                        file.path()
+                    ));
+                }
             }
         }
     }
+
+    validate_groups(source_name, config)?;
 
     if let Some(release_pkg_name) = &config.release.package {
         let Some(release_pkg) = config.packages.get(release_pkg_name) else {
@@ -313,6 +465,15 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
         return Err(format!(
             "{source_name}: release.tag must contain {{version}}"
         ));
+    }
+
+    if let Some(channel) = &config.release.prerelease {
+        crate::versions::validate_prerelease_channel(channel)
+            .map_err(|err| format!("{source_name}: release.prerelease: {err}"))?;
+    }
+    if let Some(release_as) = &config.release.release_as {
+        crate::versions::parse_semver(release_as)
+            .map_err(|err| format!("{source_name}: release.releaseAs: {err}"))?;
     }
 
     if let Some(areas) = &config.release.areas
@@ -344,7 +505,125 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
         }
     }
 
+    if let Some(sha) = &config.release.bootstrap_sha
+        && !git_sha_regex().is_match(sha)
+    {
+        return Err(format!(
+            "{source_name}: release.bootstrapSha {sha:?} must be a 7-40 character hex commit SHA"
+        ));
+    }
+
+    if let Some(templates) = &config.release.templates {
+        if let Some(changelog) = &templates.changelog {
+            crate::changelog::validate_changelog_template(changelog)
+                .map_err(|err| format!("{source_name}: release.templates.changelog: {err}"))?;
+        }
+        if let Some(pr_body) = &templates.pr_body {
+            crate::changelog::validate_pr_body_template(pr_body)
+                .map_err(|err| format!("{source_name}: release.templates.prBody: {err}"))?;
+        }
+    }
+
     Ok(())
+}
+
+pub fn validate_groups(source_name: &str, config: &Config) -> Result<(), String> {
+    let mut assigned: HashSet<&str> = HashSet::new();
+    for (group_name, group) in &config.groups {
+        if group_name.trim().is_empty() {
+            return Err(format!("{source_name}: group name must not be empty"));
+        }
+        if group.packages.is_empty() {
+            return Err(format!(
+                "{source_name}: groups.{group_name}.packages must name at least one package"
+            ));
+        }
+        let mut seen_in_group: HashSet<&str> = HashSet::new();
+        for member in &group.packages {
+            if member.trim().is_empty() {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.packages must not contain empty names"
+                ));
+            }
+            let Some(pkg) = config.packages.get(member) else {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.packages references unknown package {member}"
+                ));
+            };
+            if pkg.version.is_none() {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.packages references unversioned package {member}"
+                ));
+            }
+            if !seen_in_group.insert(member.as_str()) {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.packages names {member} twice"
+                ));
+            }
+            if !assigned.insert(member.as_str()) {
+                return Err(format!(
+                    "{source_name}: package {member} belongs to more than one version group"
+                ));
+            }
+        }
+        if let Some(tag) = &group.tag {
+            if !tag.contains("{version}") {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.tag must contain {{version}}"
+                ));
+            }
+        } else if group.replace_package_tags {
+            return Err(format!(
+                "{source_name}: groups.{group_name}.replacePackageTags requires groups.{group_name}.tag"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn normalize_version_file_path(path: &str) -> String {
+    let normalized_sep = path.trim().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in normalized_sep.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if matches!(parts.last(), None | Some(&"..")) {
+                    parts.push("..");
+                } else {
+                    parts.pop();
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+fn version_file_identity(file: &VersionFile) -> (&'static str, String, &str, &str) {
+    match file {
+        VersionFile::Json { path, key } => {
+            ("json", normalize_version_file_path(path), key.as_str(), "")
+        }
+        VersionFile::Toml { path, table, key } => (
+            "toml",
+            normalize_version_file_path(path),
+            table.as_str(),
+            key.as_str(),
+        ),
+        VersionFile::CargoLock { path, package } => (
+            "cargo-lock",
+            normalize_version_file_path(path),
+            package.as_str(),
+            "",
+        ),
+        VersionFile::Pattern { path, pattern } => (
+            "pattern",
+            normalize_version_file_path(path),
+            pattern.as_str(),
+            "",
+        ),
+    }
 }
 
 fn validate_version_file(
@@ -465,22 +744,107 @@ impl Config {
         }
     }
 
-    pub fn release_tag_for(&self, package: &str, version: &str) -> String {
+    pub fn effective_pre_major(&self, package: &str) -> PreMajorConfig {
+        self.packages
+            .get(package)
+            .and_then(|p| p.pre_major)
+            .unwrap_or(self.release.pre_major)
+    }
+
+    pub fn effective_prerelease(&self, package: &str) -> Option<&str> {
+        self.packages
+            .get(package)
+            .and_then(|p| p.prerelease.as_deref())
+            .or(self.release.prerelease.as_deref())
+    }
+
+    pub fn effective_release_as(&self, package: &str) -> Option<&str> {
+        self.packages
+            .get(package)
+            .and_then(|p| p.release_as.as_deref())
+            .or_else(|| {
+                if self.release.package.as_deref() == Some(package) {
+                    self.release.release_as.as_deref()
+                } else {
+                    None
+                }
+            })
+    }
+
+    pub fn effective_cascade_bump(&self, package: &str) -> CascadeBump {
+        self.packages
+            .get(package)
+            .and_then(|p| p.cascade_bump)
+            .unwrap_or(self.release.cascade_bump)
+    }
+
+    pub fn group_of(&self, package: &str) -> Option<(&str, &VersionGroupConfig)> {
+        self.groups
+            .iter()
+            .find(|(_, grp)| grp.packages.iter().any(|p| p == package))
+            .map(|(name, grp)| (name.as_str(), grp))
+    }
+
+    pub fn group_tag_for(&self, group_name: &str, version: &str) -> Option<String> {
+        let group = self.groups.get(group_name)?;
+        let template = group.tag.as_deref()?;
+        Some(
+            template
+                .replace("{group}", group_name)
+                .replace("{version}", version),
+        )
+    }
+
+    pub fn release_tag_template(&self, package: &str) -> &str {
         if let Some(pkg_tag) = self.packages.get(package).and_then(|p| p.tag.as_deref()) {
-            return pkg_tag
-                .replace("{package}", package)
-                .replace("{version}", version);
+            return pkg_tag;
         }
         if let Some(tag) = self.release.tag.as_deref() {
-            return tag
-                .replace("{package}", package)
-                .replace("{version}", version);
+            return tag;
         }
         if self.is_single_release() {
-            format!("v{version}")
+            "v{version}"
         } else {
-            format!("{package}@{version}")
+            "{package}@{version}"
         }
+    }
+
+    pub fn release_tag_for(&self, package: &str, version: &str) -> String {
+        self.release_tag_template(package)
+            .replace("{package}", package)
+            .replace("{version}", version)
+    }
+
+    pub fn parse_release_tag(&self, package: &str, tag: &str) -> Option<semver::Version> {
+        let resolved_template = self
+            .release_tag_template(package)
+            .replace("{package}", package);
+        let (prefix, suffix) = resolved_template.split_once("{version}")?;
+        let rest = tag.strip_prefix(prefix)?.strip_suffix(suffix)?;
+        if rest.contains("{version}") {
+            return None;
+        }
+        semver::Version::parse(rest).ok()
+    }
+
+    pub fn find_latest_package_tag<'a>(
+        &self,
+        package: &str,
+        tags: &'a [String],
+    ) -> Option<&'a str> {
+        let mut best: Option<(semver::Version, &'a str)> = None;
+        for tag in tags {
+            if let Some(ver) = self.parse_release_tag(package, tag) {
+                let replace = match &best {
+                    None => true,
+                    Some((best_ver, _)) => ver > *best_ver,
+                };
+                if replace {
+                    best = Some((ver, tag.as_str()));
+                }
+            }
+        }
+        best.map(|(_, tag)| tag)
     }
 
     pub fn package_of(&self, path: &str) -> Option<&str> {
@@ -493,7 +857,7 @@ impl Config {
     }
 
     pub fn is_kazix_file(&self, path: &str) -> bool {
-        if path == CONFIG_JSON_PATH || path == CONFIG_PKL_PATH {
+        if path == CONFIG_PKL_PATH {
             return true;
         }
         if path.starts_with(&directory_of(&self.notes)) {

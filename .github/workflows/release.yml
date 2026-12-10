@@ -147,10 +147,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber dist/*
           else
             gh release create "$TAG" --title "Kazix $TAG" --generate-notes dist/*
+          fi
+
+          PKL_TAG="kazix@${VERSION}"
+          PKL_FILES=(
+            "dist/kazix@${VERSION}"
+            "dist/kazix@${VERSION}.sha256"
+            "dist/kazix@${VERSION}.zip"
+            "dist/kazix@${VERSION}.zip.sha256"
+          )
+          if gh release view "$PKL_TAG" >/dev/null 2>&1; then
+            gh release upload "$PKL_TAG" --clobber "${PKL_FILES[@]}"
+          else
+            gh release create "$PKL_TAG" \
+              --target "$(git rev-parse HEAD)" \
+              --latest=false \
+              --title "Kazix Pkl Package $PKL_TAG" \
+              --notes "Pkl package metadata for \`package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/${PKL_TAG}#/Kazix.pkl\` (see release [${TAG}](https://github.com/Hebilicious/kazix/releases/tag/${TAG}))." \
+              "${PKL_FILES[@]}"
           fi

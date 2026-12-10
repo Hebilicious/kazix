@@ -15,7 +15,7 @@ mod worker_entry {
 
     use crate::error::AppError;
     use crate::github_api::{AppEnvConfig, GITHUB_JWKS_URL, WorkerHttpClient};
-    use crate::service::{AppRuntime, handle_oidc_token_exchange, handle_push_webhook};
+    use crate::service::{AppRuntime, handle_oidc_token_exchange, handle_webhook};
 
     fn load_env_config(env: &Env) -> std::result::Result<AppEnvConfig, AppError> {
         let app_id = env
@@ -93,7 +93,7 @@ mod worker_entry {
                     jwks: &client,
                     now_secs,
                 };
-                match handle_push_webhook(&rt, &event, &signature, &body).await {
+                match handle_webhook(&rt, &event, &signature, &body).await {
                     Ok(resp) => Response::from_json(&resp),
                     Err(e) => json_error_response(&e),
                 }

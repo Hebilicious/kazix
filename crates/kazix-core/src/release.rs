@@ -965,7 +965,7 @@ pub fn translation_problems(
         let path = format!("{directory}{file}");
         if !configured.contains(tag.as_str()) {
             problems.push(format!(
-                "{path}: {tag} is not a language release.languages in kazix.json lists"
+                "{path}: {tag} is not a language release.languages in kazix.pkl lists"
             ));
             continue;
         }
