@@ -123,6 +123,7 @@ class ReleaseConfig {
   prerelease: PrereleaseChannel?
   releaseAs: SemVer?
   cascadeBump: CascadeBump = "patch"
+  draft: Boolean = false
 }
 
 class BranchCheckConfig {

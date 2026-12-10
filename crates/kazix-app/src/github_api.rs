@@ -117,6 +117,26 @@ pub struct CheckRunInfo {
     pub html_url: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateReleaseRequest<'a> {
+    pub tag_name: &'a str,
+    pub target_commitish: &'a str,
+    pub name: &'a str,
+    pub body: &'a str,
+    pub draft: bool,
+    pub prerelease: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubReleaseInfo {
+    pub id: u64,
+    pub tag_name: String,
+    #[serde(default)]
+    pub html_url: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
     Get,
@@ -300,6 +320,31 @@ pub trait GitHubClient {
         repo: &str,
         check: CheckRunRequest<'_>,
     ) -> BoxFuture<'_, CheckRunInfo>;
+
+    fn create_tag_ref(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+        sha: &str,
+    ) -> BoxFuture<'_, ()>;
+
+    fn get_release_by_tag(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+    ) -> BoxFuture<'_, Option<GitHubReleaseInfo>>;
+
+    fn create_release(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        release: CreateReleaseRequest<'_>,
+    ) -> BoxFuture<'_, GitHubReleaseInfo>;
 }
 
 pub struct GitHubRestClient<T> {
@@ -1179,6 +1224,89 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                 )
                 .await?;
             parsed.ok_or_else(|| AppError::Upstream("create check run returned empty".to_owned()))
+        })
+    }
+
+    fn create_tag_ref(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+        sha: &str,
+    ) -> BoxFuture<'_, ()> {
+        let tok = token.to_owned();
+        let path = format!("/repos/{owner}/{repo}/git/refs");
+        let payload = serde_json::json!({
+            "ref": format!("refs/tags/{tag}"),
+            "sha": sha,
+        });
+        Box::pin(async move {
+            let _: (u16, Option<serde_json::Value>) = self
+                .github_request(
+                    HttpMethod::Post,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    Some(&payload),
+                )
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn get_release_by_tag(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+    ) -> BoxFuture<'_, Option<GitHubReleaseInfo>> {
+        let tok = token.to_owned();
+        let encoded_tag = urlencoding::encode(tag);
+        let path = format!("/repos/{owner}/{repo}/releases/tags/{encoded_tag}");
+        Box::pin(async move {
+            let (_, parsed): (u16, Option<GitHubReleaseInfo>) = self
+                .github_request::<(), GitHubReleaseInfo>(
+                    HttpMethod::Get,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    None,
+                )
+                .await?;
+            Ok(parsed)
+        })
+    }
+
+    fn create_release(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        release: CreateReleaseRequest<'_>,
+    ) -> BoxFuture<'_, GitHubReleaseInfo> {
+        let tok = token.to_owned();
+        let path = format!("/repos/{owner}/{repo}/releases");
+        let payload = serde_json::json!({
+            "tag_name": release.tag_name,
+            "target_commitish": release.target_commitish,
+            "name": release.name,
+            "body": release.body,
+            "draft": release.draft,
+            "prerelease": release.prerelease,
+        });
+        Box::pin(async move {
+            let (_, parsed): (u16, Option<GitHubReleaseInfo>) = self
+                .github_request(
+                    HttpMethod::Post,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    Some(&payload),
+                )
+                .await?;
+            parsed.ok_or_else(|| AppError::Upstream("create release returned empty".to_owned()))
         })
     }
 }

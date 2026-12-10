@@ -14,9 +14,9 @@ use kazix_app::crypto::{
 use kazix_app::error::AppError;
 use kazix_app::github_api::{
     AppEnvConfig, BoxFuture, CheckRunConclusion, CheckRunInfo, CheckRunRequest, CompareFile,
-    CreatePrRequest, GitCommitInfo, GitHubClient, GitHubRestClient, HttpMethod, HttpResponse,
-    HttpTransport, IssueComment, JwksProvider, PullRequestInfo, RepoMetadata, RepoTreeEntry,
-    TreeUpdateEntry,
+    CreatePrRequest, CreateReleaseRequest, GitCommitInfo, GitHubClient, GitHubReleaseInfo,
+    GitHubRestClient, HttpMethod, HttpResponse, HttpTransport, IssueComment, JwksProvider,
+    PullRequestInfo, RepoMetadata, RepoTreeEntry, TreeUpdateEntry,
 };
 use kazix_app::service::{
     AppRuntime, PR_CHECK_RUN_NAME, PR_STATUS_COMMENT_MARKER, WebhookResponse,
@@ -142,6 +142,8 @@ struct MockGitHubState {
     created_comment_count: usize,
     updated_comment_count: usize,
     check_runs: Vec<(String, String, CheckRunConclusion, String, String)>,
+    created_tags: Vec<(String, String)>,
+    releases: BTreeMap<String, (GitHubReleaseInfo, String, String, bool)>,
 }
 
 #[derive(Clone)]
@@ -460,6 +462,73 @@ impl GitHubClient for MockGitHub {
         let id = s.check_runs.len() as u64;
         let html_url = Some(format!("https://github.com/{owner}/{repo}/runs/{id}"));
         Box::pin(async move { Ok(CheckRunInfo { id, html_url }) })
+    }
+
+    fn create_tag_ref(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        tag: &str,
+        sha: &str,
+    ) -> BoxFuture<'_, ()> {
+        let mut s = self.state.lock().unwrap();
+        s.created_tags.push((tag.to_owned(), sha.to_owned()));
+        s.branches.insert(
+            format!("tags/{tag}"),
+            GitCommitInfo {
+                sha: sha.to_owned(),
+                tree_sha: "tag-tree".to_owned(),
+            },
+        );
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn get_release_by_tag(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        tag: &str,
+    ) -> BoxFuture<'_, Option<GitHubReleaseInfo>> {
+        let found = self
+            .state
+            .lock()
+            .unwrap()
+            .releases
+            .get(tag)
+            .map(|(info, _, _, _)| info.clone());
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn create_release(
+        &self,
+        _token: &str,
+        owner: &str,
+        repo: &str,
+        release: CreateReleaseRequest<'_>,
+    ) -> BoxFuture<'_, GitHubReleaseInfo> {
+        let mut s = self.state.lock().unwrap();
+        let id = s.releases.len() as u64 + 1;
+        let info = GitHubReleaseInfo {
+            id,
+            tag_name: release.tag_name.to_owned(),
+            html_url: Some(format!(
+                "https://github.com/{owner}/{repo}/releases/tag/{}",
+                release.tag_name
+            )),
+            draft: release.draft,
+        };
+        s.releases.insert(
+            release.tag_name.to_owned(),
+            (
+                info.clone(),
+                release.name.to_owned(),
+                release.body.to_owned(),
+                release.prerelease,
+            ),
+        );
+        Box::pin(async move { Ok(info) })
     }
 }
 
@@ -1667,4 +1736,159 @@ async fn rest_client_compare_encoding_404_and_comment_pagination() {
     assert!(!comments[100].is_bot);
     assert!(comments[101].is_bot);
     assert_eq!(comments[101].id, 102);
+}
+
+#[tokio::test]
+async fn webhook_merged_release_pr_creates_package_and_group_tags_and_draft_releases() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let config_pkl = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli" }
+    tag = "npm/v{version}"
+  }
+}
+
+release {
+  mode = "deterministic"
+  draft = true
+}
+"#;
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 88,
+        ..Default::default()
+    };
+    state
+        .files
+        .insert("kazix.pkl".to_owned(), config_pkl.to_owned());
+    state.files_by_ref.insert(
+        (
+            "base-sha".to_owned(),
+            "packages/core/package.json".to_owned(),
+        ),
+        r#"{"name":"@scope/core","version":"1.0.0"}"#.to_owned(),
+    );
+    state.files_by_ref.insert(
+        (
+            "base-sha".to_owned(),
+            "packages/cli/package.json".to_owned(),
+        ),
+        r#"{"name":"@scope/cli","version":"1.0.0"}"#.to_owned(),
+    );
+    state.files_by_ref.insert(
+        (
+            "merge-sha".to_owned(),
+            "packages/core/package.json".to_owned(),
+        ),
+        r#"{"name":"@scope/core","version":"1.1.0"}"#.to_owned(),
+    );
+    state.files_by_ref.insert(
+        (
+            "merge-sha".to_owned(),
+            "packages/cli/package.json".to_owned(),
+        ),
+        r#"{"name":"@scope/cli","version":"1.1.0"}"#.to_owned(),
+    );
+    state.files_by_ref.insert(
+        (
+            "merge-sha".to_owned(),
+            "packages/core/CHANGELOG.md".to_owned(),
+        ),
+        "# core\n\n## 1.1.0 (2026-12-10)\n\n### Features\n\n- Add streaming API.\n".to_owned(),
+    );
+    state.files_by_ref.insert(
+        (
+            "merge-sha".to_owned(),
+            "packages/cli/CHANGELOG.md".to_owned(),
+        ),
+        "# cli\n\n## 1.1.0 (2026-12-10)\n\n### Fixes\n\n- Update CLI flags.\n".to_owned(),
+    );
+
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+
+    let closed_unmerged = serde_json::to_vec(&serde_json::json!({
+        "action": "closed",
+        "pull_request": {
+            "number": 50,
+            "html_url": "https://github.com/Hebilicious/kazix-demo/pull/50",
+            "merged": false,
+            "head": { "ref": "kazix-release/main", "sha": "head-sha" },
+            "base": { "ref": "main", "sha": "base-sha" }
+        },
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 88 }
+    }))
+    .unwrap();
+    let sig_unmerged = sign_webhook_body(&rt.env.webhook_secret, &closed_unmerged);
+    let ignored = handle_webhook(&rt, "pull_request", &sig_unmerged, &closed_unmerged)
+        .await
+        .unwrap();
+    assert_eq!(ignored.status, "ignored");
+
+    let merged_payload = serde_json::to_vec(&serde_json::json!({
+        "action": "closed",
+        "pull_request": {
+            "number": 50,
+            "html_url": "https://github.com/Hebilicious/kazix-demo/pull/50",
+            "merged": true,
+            "merge_commit_sha": "merge-sha",
+            "head": { "ref": "kazix-release/main", "sha": "head-sha" },
+            "base": { "ref": "main", "sha": "base-sha" }
+        },
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 88 }
+    }))
+    .unwrap();
+    let sig_merged = sign_webhook_body(&rt.env.webhook_secret, &merged_payload);
+    let res = handle_webhook(&rt, "pull_request", &sig_merged, &merged_payload)
+        .await
+        .unwrap();
+
+    assert_eq!(res.status, "released");
+    assert_eq!(res.released, Some(true));
+    assert_eq!(res.tags, vec!["core@1.1.0", "cli@1.1.0", "npm/v1.1.0"]);
+    assert_eq!(res.packages.len(), 4);
+
+    {
+        let s = mock.state.lock().unwrap();
+        assert_eq!(
+            s.created_tags,
+            vec![
+                ("core@1.1.0".to_owned(), "merge-sha".to_owned()),
+                ("cli@1.1.0".to_owned(), "merge-sha".to_owned()),
+                ("npm/v1.1.0".to_owned(), "merge-sha".to_owned()),
+            ]
+        );
+        assert_eq!(s.releases.len(), 3);
+        assert!(s.releases["core@1.1.0"].0.draft);
+        assert!(s.releases["cli@1.1.0"].0.draft);
+        assert!(s.releases["npm/v1.1.0"].0.draft);
+        assert!(s.releases["core@1.1.0"].2.contains("Add streaming API."));
+        assert!(s.releases["npm/v1.1.0"].2.contains("### core (1.1.0)"));
+        assert!(s.releases["npm/v1.1.0"].2.contains("### cli (1.1.0)"));
+    }
+
+    let res_again = handle_webhook(&rt, "pull_request", &sig_merged, &merged_payload)
+        .await
+        .unwrap();
+    assert_eq!(res_again.status, "released");
+    assert_eq!(mock.state.lock().unwrap().created_tags.len(), 3);
 }

@@ -13,7 +13,7 @@ use kazix_core::release::{
     translation_problems,
 };
 use kazix_core::repository::Repository;
-use kazix_core::versions::package_version_owned;
+use kazix_core::versions::{package_version_owned, parse_semver};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -27,12 +27,25 @@ pub struct PublishedRelease {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     pub action: String,
+    #[serde(default)]
+    pub draft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleasedPackageSummary {
+    pub package: String,
+    pub version: String,
+    pub tag: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubReleaseOutput {
     pub commit: String,
+    pub released: bool,
+    pub tags: Vec<String>,
+    pub packages: Vec<ReleasedPackageSummary>,
     pub published: Vec<PublishedRelease>,
     pub skipped: Vec<String>,
 }
@@ -55,6 +68,7 @@ struct ExistingGhAsset {
 #[derive(Debug, Clone)]
 struct PublishTarget {
     package: Option<String>,
+    packages: Vec<(String, String)>,
     version: String,
     tag: String,
     title: String,
@@ -70,10 +84,19 @@ pub fn publish_github_releases(
     root: &Path,
     commit: Option<&str>,
     build: Option<&str>,
+    draft_override: bool,
+    github_output: Option<&str>,
 ) -> Result<GithubReleaseOutput, Vec<String>> {
     let repo = Repository::open(root).map_err(|e| vec![e])?;
     let commit_ref = commit.unwrap_or("HEAD").to_owned();
     let config = repo.config_at_revision(&commit_ref).map_err(|e| vec![e])?;
+    let is_draft = draft_override || config.release.draft;
+
+    let output_target = github_output.map(str::to_owned).or_else(|| {
+        std::env::var("GITHUB_OUTPUT")
+            .ok()
+            .filter(|v| !v.is_empty())
+    });
 
     let build_files = match (config.release.modules.as_deref(), build) {
         (Some(_), None) => {
@@ -87,16 +110,23 @@ pub fn publish_github_releases(
 
     let targets = collect_publish_targets(&repo, &config, &commit_ref)?;
     if targets.is_empty() {
-        return Ok(GithubReleaseOutput {
+        let out = GithubReleaseOutput {
             commit: commit_ref,
+            released: false,
+            tags: Vec::new(),
+            packages: Vec::new(),
             published: Vec::new(),
             skipped: Vec::new(),
-        });
+        };
+        write_github_release_output(output_target.as_deref(), &out)?;
+        return Ok(out);
     }
 
     let owner_repo = resolve_github_repo(&repo)?;
     let mut published = Vec::new();
     let mut skipped = Vec::new();
+    let mut tags = Vec::new();
+    let mut packages = Vec::new();
 
     for target in targets {
         if config.release.modules.is_some()
@@ -119,23 +149,39 @@ pub fn publish_github_releases(
         }
 
         let staging = materialize_assets(&repo, &commit_ref, &target)?;
-        let action = sync_release_on_github(root, &owner_repo, &target, &staging)?;
+        let action = sync_release_on_github(root, &owner_repo, &target, &staging, is_draft)?;
         match action.as_str() {
             "unchanged" => skipped.push(target.tag.clone()),
-            _ => published.push(PublishedRelease {
-                tag: target.tag.clone(),
-                version: target.version.clone(),
-                package: target.package.clone(),
-                action,
-            }),
+            _ => {
+                tags.push(target.tag.clone());
+                for (pkg, ver) in &target.packages {
+                    packages.push(ReleasedPackageSummary {
+                        package: pkg.clone(),
+                        version: ver.clone(),
+                        tag: target.tag.clone(),
+                    });
+                }
+                published.push(PublishedRelease {
+                    tag: target.tag.clone(),
+                    version: target.version.clone(),
+                    package: target.package.clone(),
+                    action,
+                    draft: is_draft,
+                });
+            }
         }
     }
 
-    Ok(GithubReleaseOutput {
+    let out = GithubReleaseOutput {
         commit: commit_ref,
+        released: !published.is_empty(),
+        tags,
+        packages,
         published,
         skipped,
-    })
+    };
+    write_github_release_output(output_target.as_deref(), &out)?;
+    Ok(out)
 }
 
 fn collect_publish_targets(
@@ -163,8 +209,17 @@ fn collect_publish_targets(
         let target_commit = added_commit_for(repo, commit, &release_path);
         let asset_files = src.media.clone();
         seen_tags.insert(tag.clone());
+        let resolved_pkg = src
+            .package
+            .clone()
+            .or_else(|| config.release.package.clone());
+        let packages = resolved_pkg
+            .as_ref()
+            .map(|p| vec![(p.clone(), src.version.clone())])
+            .unwrap_or_default();
         targets.push(PublishTarget {
             package: src.package,
+            packages,
             version: src.version,
             tag,
             title: src.title,
@@ -223,6 +278,7 @@ fn collect_publish_targets(
         seen_tags.insert(tag.clone());
         targets.push(PublishTarget {
             package: Some(pkg_name.clone()),
+            packages: vec![(pkg_name.clone(), version.clone())],
             version,
             tag: tag.clone(),
             title: tag,
@@ -242,6 +298,7 @@ fn collect_publish_targets(
         let mut group_version: Option<String> = None;
         let mut body_parts = Vec::new();
         let mut group_commit: Option<String> = None;
+        let mut group_packages = Vec::new();
         for member in &group_cfg.packages {
             let Some((ver, body, target_commit)) = deterministic_sections.get(member) else {
                 continue;
@@ -255,6 +312,7 @@ fn collect_publish_targets(
             if group_commit.is_none() {
                 group_commit = Some(target_commit.clone());
             }
+            group_packages.push((member.clone(), ver.clone()));
             body_parts.push(format!("### {member} ({ver})\n\n{body}"));
         }
         let Some(version) = group_version else {
@@ -269,6 +327,7 @@ fn collect_publish_targets(
         seen_tags.insert(tag.clone());
         targets.push(PublishTarget {
             package: None,
+            packages: group_packages,
             version,
             tag: tag.clone(),
             title: tag,
@@ -521,6 +580,7 @@ fn sync_release_on_github(
     owner_repo: &str,
     target: &PublishTarget,
     staging: &Option<StagedAssets>,
+    draft: bool,
 ) -> Result<String, Vec<String>> {
     let body = render_release_body(owner_repo, target);
     let notes_dir =
@@ -620,6 +680,12 @@ fn sync_release_on_github(
         "--notes-file".to_owned(),
         notes_str.to_owned(),
     ];
+    if draft {
+        args.push("--draft".to_owned());
+    }
+    if parse_semver(&target.version).is_ok_and(|v| !v.pre.is_empty()) {
+        args.push("--prerelease".to_owned());
+    }
     if let Some(staged) = staging {
         for asset in &staged.files {
             if let Some(p) = asset.path.to_str() {
@@ -630,6 +696,32 @@ fn sync_release_on_github(
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_gh(root, &arg_refs)?;
     Ok("created".to_owned())
+}
+
+fn write_github_release_output(
+    path: Option<&str>,
+    result: &GithubReleaseOutput,
+) -> Result<(), Vec<String>> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let tags_json = serde_json::to_string(&result.tags)
+        .map_err(|e| vec![format!("failed to serialize tags: {e}")])?;
+    let packages_json = serde_json::to_string(&result.packages)
+        .map_err(|e| vec![format!("failed to serialize packages: {e}")])?;
+    let lines = format!(
+        "released={}\ntags={tags_json}\npackages={packages_json}\n",
+        result.released
+    );
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let updated = if existing.is_empty() || existing.ends_with('\n') {
+        format!("{existing}{lines}")
+    } else {
+        format!("{existing}\n{lines}")
+    };
+    std::fs::write(path, updated)
+        .map_err(|e| vec![format!("failed to write GITHUB_OUTPUT {path}: {e}")])?;
+    Ok(())
 }
 
 fn view_existing_release(root: &Path, tag: &str) -> Result<Option<ExistingGhRelease>, Vec<String>> {

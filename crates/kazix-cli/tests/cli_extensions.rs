@@ -128,6 +128,7 @@ fi
 if [ "$cmd" = "release" ] && [ "$sub" = "create" ]; then
   tag="$3"
   printf '%s\n' "$*" >> "$MOCK/release-calls.log"
+  mkdir -p "$(dirname "$MOCK/releases/$tag.json")"
   printf '{{"name":"%s","body":"created","assets":[]}}\n' "$tag" > "$MOCK/releases/$tag.json"
   exit 0
 fi
@@ -887,4 +888,92 @@ release {
         String::from_utf8_lossy(&accept_grad.stdout)
     );
     assert!(env.read("packages/core/package.json").contains("0.3.0"));
+}
+
+#[test]
+fn cli_github_release_supports_draft_and_structured_outputs() {
+    let config = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+
+release {
+  mode = "deterministic"
+  draft = true
+}
+"#;
+    let env = TestEnv::new(config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"@scope/core","version":"1.0.0"}"#,
+    );
+    env.write(
+        "packages/cli/package.json",
+        r#"{"name":"@scope/cli","version":"1.0.0"}"#,
+    );
+    env.write(
+        ".kazix/notes/add-feat.json",
+        r#"{"summary":"Add streaming.","kind":"feature","changes":{"core":"minor"}}"#,
+    );
+    env.commit_all("init");
+
+    let accept = env.kazix(&["release", "accept", "--date", "2026-12-10"]);
+    assert!(
+        accept.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accept.stdout)
+    );
+    env.commit_all("release");
+
+    let gh_output = env.repo.path().join(".git/release-output.txt");
+    let rel = env.kazix(&[
+        "github",
+        "release",
+        "--commit",
+        "main",
+        "--github-output",
+        gh_output.to_str().unwrap(),
+    ]);
+    assert!(
+        rel.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rel.stdout)
+    );
+    let out: serde_json::Value = serde_json::from_slice(&rel.stdout).unwrap();
+    assert_eq!(out["released"], true);
+    assert_eq!(out["tags"], serde_json::json!(["npm/v1.1.0"]));
+    assert_eq!(
+        out["packages"],
+        serde_json::json!([
+            { "package": "core", "version": "1.1.0", "tag": "npm/v1.1.0" },
+            { "package": "cli", "version": "1.1.0", "tag": "npm/v1.1.0" }
+        ])
+    );
+    assert_eq!(out["published"][0]["draft"], true);
+
+    let gh_calls = fs::read_to_string(env.gh_mock.join("release-calls.log")).unwrap();
+    assert!(gh_calls.contains("--draft"), "{gh_calls}");
+
+    let output_text = fs::read_to_string(&gh_output).unwrap();
+    assert!(output_text.contains("released=true"), "{output_text}");
+    assert!(
+        output_text.contains("tags=[\"npm/v1.1.0\"]"),
+        "{output_text}"
+    );
+    assert!(
+        output_text.contains("\"package\":\"core\""),
+        "{output_text}"
+    );
 }

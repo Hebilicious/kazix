@@ -22,7 +22,7 @@ for name in $required_inputs {
     error make { msg: $"action.yml missing input ($name)" }
   }
 }
-let required_outputs = ["has_pending", "bumped_packages", "pr_url", "binary"]
+let required_outputs = ["has_pending", "bumped_packages", "pr_url", "released", "tags", "packages", "binary"]
 for name in $required_outputs {
   if not ($name in ($action.outputs | columns)) {
     error make { msg: $"action.yml missing output ($name)" }
