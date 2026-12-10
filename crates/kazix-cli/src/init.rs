@@ -210,11 +210,19 @@ fn detect_manifest(
     let dir_fallback = root
         .file_name()
         .and_then(|n| n.to_str())
-        .map(sanitize_package_key)
+        .map(|n| sanitize_package_key(n, true))
         .filter(|s| !s.is_empty());
 
-    let pkg_json_name = read_json_manifest_name(&root.join("package.json"), true);
-    let jsr_json_name = read_json_manifest_name(&root.join("jsr.json"), true);
+    let pkg_json_meta = read_json_manifest_name(&root.join("package.json"));
+    let jsr_json_meta = read_json_manifest_name(&root.join("jsr.json"));
+    let pkg_json_name = pkg_json_meta
+        .as_ref()
+        .filter(|(_, has_ver)| *has_ver)
+        .map(|(name, _)| name.clone());
+    let jsr_json_name = jsr_json_meta
+        .as_ref()
+        .filter(|(_, has_ver)| *has_ver)
+        .map(|(name, _)| name.clone());
     let cargo_name = read_cargo_package_name(&root.join("Cargo.toml"));
     let has_cargo_lock = root.join("Cargo.lock").is_file();
 
@@ -226,35 +234,21 @@ fn detect_manifest(
                 } else {
                     ResolvedPreset::Npm
                 };
-                let key = custom_pkg.unwrap_or_else(|| {
-                    let sanitized = sanitize_package_key(&raw_name);
-                    if sanitized.is_empty() {
-                        dir_fallback.unwrap_or_else(|| "app".to_owned())
-                    } else {
-                        sanitized
-                    }
-                });
+                let key = resolve_package_key(custom_pkg, Some(raw_name), dir_fallback, "app");
                 Ok(DetectedManifest {
                     preset: resolved,
                     package_key: key,
                     crate_name: None,
                 })
             } else if let Some(raw_name) = jsr_json_name {
-                let key = custom_pkg.unwrap_or_else(|| {
-                    let sanitized = sanitize_package_key(&raw_name);
-                    if sanitized.is_empty() {
-                        dir_fallback.unwrap_or_else(|| "pkg".to_owned())
-                    } else {
-                        sanitized
-                    }
-                });
+                let key = resolve_package_key(custom_pkg, Some(raw_name), dir_fallback, "pkg");
                 Ok(DetectedManifest {
                     preset: ResolvedPreset::Jsr,
                     package_key: key,
                     crate_name: None,
                 })
             } else if let Some(crate_name) = cargo_name {
-                let key = custom_pkg.unwrap_or_else(|| sanitize_package_key(&crate_name));
+                let key = custom_pkg.unwrap_or_else(|| sanitize_package_key(&crate_name, true));
                 let resolved = if has_cargo_lock {
                     ResolvedPreset::CargoWorkspace
                 } else {
@@ -278,14 +272,8 @@ fn detect_manifest(
             }
         }
         InitPreset::Npm => {
-            let inferred = pkg_json_name
-                .or_else(|| read_json_manifest_name(&root.join("package.json"), false))
-                .map(|n| sanitize_package_key(&n))
-                .filter(|s| !s.is_empty());
-            let key = custom_pkg
-                .or(inferred)
-                .or(dir_fallback)
-                .unwrap_or_else(|| "pkg".to_owned());
+            let inferred = pkg_json_meta.map(|(name, _)| name);
+            let key = resolve_package_key(custom_pkg, inferred, dir_fallback, "pkg");
             Ok(DetectedManifest {
                 preset: ResolvedPreset::Npm,
                 package_key: key,
@@ -293,11 +281,8 @@ fn detect_manifest(
             })
         }
         InitPreset::WebApp => {
-            let inferred = pkg_json_name
-                .or_else(|| read_json_manifest_name(&root.join("package.json"), false))
-                .map(|n| sanitize_package_key(&n))
-                .filter(|s| !s.is_empty());
-            let key = custom_pkg.or(inferred).unwrap_or_else(|| "app".to_owned());
+            let inferred = pkg_json_meta.map(|(name, _)| name);
+            let key = resolve_package_key(custom_pkg, inferred, None, "app");
             Ok(DetectedManifest {
                 preset: ResolvedPreset::WebApp,
                 package_key: key,
@@ -305,14 +290,8 @@ fn detect_manifest(
             })
         }
         InitPreset::Jsr => {
-            let inferred = jsr_json_name
-                .or_else(|| read_json_manifest_name(&root.join("jsr.json"), false))
-                .map(|n| sanitize_package_key(&n))
-                .filter(|s| !s.is_empty());
-            let key = custom_pkg
-                .or(inferred)
-                .or(dir_fallback)
-                .unwrap_or_else(|| "pkg".to_owned());
+            let inferred = jsr_json_meta.map(|(name, _)| name);
+            let key = resolve_package_key(custom_pkg, inferred, dir_fallback, "pkg");
             Ok(DetectedManifest {
                 preset: ResolvedPreset::Jsr,
                 package_key: key,
@@ -324,7 +303,7 @@ fn detect_manifest(
                 .or_else(|| custom_pkg.clone())
                 .or_else(|| dir_fallback.clone())
                 .unwrap_or_else(|| "crate".to_owned());
-            let key = custom_pkg.unwrap_or_else(|| sanitize_package_key(&crate_name));
+            let key = custom_pkg.unwrap_or_else(|| sanitize_package_key(&crate_name, true));
             let resolved = if has_cargo_lock {
                 ResolvedPreset::CargoWorkspace
             } else {
@@ -348,19 +327,32 @@ fn detect_manifest(
     }
 }
 
-fn read_json_manifest_name(path: &Path, require_version: bool) -> Option<String> {
+fn resolve_package_key(
+    custom: Option<String>,
+    inferred: Option<String>,
+    fallback: Option<String>,
+    default: &str,
+) -> String {
+    custom
+        .or_else(|| {
+            inferred
+                .map(|n| sanitize_package_key(&n, true))
+                .filter(|s| !s.is_empty())
+        })
+        .or(fallback)
+        .unwrap_or_else(|| default.to_owned())
+}
+
+fn read_json_manifest_name(path: &Path) -> Option<(String, bool)> {
     let text = std::fs::read_to_string(path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    if require_version && value.get("version").and_then(|v| v.as_str()).is_none() {
-        return None;
-    }
-    Some(
-        value
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_owned(),
-    )
+    let has_version = value.get("version").and_then(|v| v.as_str()).is_some();
+    let name = value
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    Some((name, has_version))
 }
 
 fn read_cargo_package_name(path: &Path) -> Option<String> {
@@ -382,11 +374,15 @@ fn read_cargo_package_name(path: &Path) -> Option<String> {
     Some(name.to_owned())
 }
 
-fn sanitize_package_key(raw: &str) -> String {
-    let unscoped = raw.rsplit_once('/').map_or(raw, |(_, tail)| tail);
-    let mut out = String::with_capacity(unscoped.len());
+pub(crate) fn sanitize_package_key(raw: &str, strip_scope: bool) -> String {
+    let source = if strip_scope {
+        raw.rsplit_once('/').map_or(raw, |(_, tail)| tail)
+    } else {
+        raw.trim_start_matches('@')
+    };
+    let mut out = String::with_capacity(source.len());
     let mut prev_dash = false;
-    for ch in unscoped.chars() {
+    for ch in source.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
             out.push(ch.to_ascii_lowercase());
             prev_dash = false;
