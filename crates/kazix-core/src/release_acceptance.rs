@@ -22,6 +22,7 @@ use crate::release::{
     translation_problems,
 };
 use crate::repository::Repository;
+use crate::versions::manifest_dependency_updates;
 
 fn today_utc() -> String {
     let secs = std::time::SystemTime::now()
@@ -342,6 +343,31 @@ pub fn accept_release_with(
             } else {
                 changes.push(entry);
             }
+        }
+    }
+
+    let dep_manifest_rewrites = match manifest_dependency_updates(&config, &versions, |path| {
+        changes
+            .iter()
+            .find(|c| c.path() == path)
+            .and_then(|c| match c {
+                FileChange::Write { text, .. } => Some(text.clone()),
+                FileChange::Remove { .. } => None,
+            })
+            .or_else(|| repo.file_in_tree(path))
+    }) {
+        Ok(rewrites) => rewrites,
+        Err(errs) => return Refusable::Refused(errs),
+    };
+    for (path, text) in dep_manifest_rewrites {
+        let entry = FileChange::Write {
+            path: path.clone(),
+            text,
+        };
+        if let Some(idx) = changes.iter().position(|c| c.path() == path) {
+            changes[idx] = entry;
+        } else {
+            changes.push(entry);
         }
     }
 

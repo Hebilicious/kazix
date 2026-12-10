@@ -14,7 +14,7 @@ use crate::file_commit::FileChange;
 use crate::notes::{Note, NoteKind, note_path_of};
 use crate::release::{Release, release_path_for};
 use crate::template::{CompiledTemplate, TemplateContext, TemplateSchema};
-use crate::versions::{package_version_owned, write_version};
+use crate::versions::{manifest_dependency_updates, package_version_owned, write_version};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReleasePlanOptions {
@@ -1202,6 +1202,22 @@ where
 
     if !problems.is_empty() {
         return Err(problems);
+    }
+
+    let bumped_versions: IndexMap<String, String> = plan
+        .packages
+        .iter()
+        .map(|p| (p.package.clone(), p.next_version.clone()))
+        .collect();
+    let dep_manifest_rewrites = manifest_dependency_updates(config, &bumped_versions, |path| {
+        match changes_by_path.get(path) {
+            Some(FileChange::Write { text, .. }) => Some(text.clone()),
+            Some(FileChange::Remove { .. }) => None,
+            None => read_file(path),
+        }
+    })?;
+    for (path, text) in dep_manifest_rewrites {
+        changes_by_path.insert(path.clone(), FileChange::Write { path, text });
     }
 
     for note_name in &plan.consumed_notes {

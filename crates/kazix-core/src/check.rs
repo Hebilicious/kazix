@@ -12,7 +12,10 @@ use crate::release::{
     RELEASE_FILE_NAME, Release, media_problems, parse_release, release_dir_of, release_location_of,
     release_problems_with_options, translation_problems,
 };
-use crate::versions::{package_version_owned, read_version, stronger_level, write_version};
+use crate::versions::{
+    manifest_package_names, package_version_owned, read_version, rewrite_manifest_dependencies,
+    stronger_level, write_version,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeStatus {
@@ -109,6 +112,55 @@ where
     touched_packages_inner(config, changed, false, &mut at_base, &mut at_head)
 }
 
+fn changes_only_release_manifest<F1, F2>(
+    config: &Config,
+    path: &str,
+    head_dep_updates: &IndexMap<String, String>,
+    at_base: &mut F1,
+    at_head: &mut F2,
+) -> bool
+where
+    F1: FnMut(&str) -> Option<String>,
+    F2: FnMut(&str) -> Option<String>,
+{
+    let Some(base) = at_base(path) else {
+        return false;
+    };
+    let Some(head) = at_head(path) else {
+        return false;
+    };
+    let mut candidate = base;
+    for file in config.version_files_at(path) {
+        if let Ok(version) = read_version(file, &head)
+            && let Ok(rewritten) = write_version(file, &candidate, &version)
+        {
+            candidate = rewritten;
+        }
+    }
+    if let Ok(Some(rewritten)) = rewrite_manifest_dependencies(path, &candidate, head_dep_updates) {
+        candidate = rewritten;
+    }
+    candidate == head
+}
+
+fn head_dependency_updates<F>(config: &Config, at_head: &mut F) -> IndexMap<String, String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let mut updates = IndexMap::new();
+    for (name, pkg) in &config.packages {
+        if pkg.version.is_none() {
+            continue;
+        }
+        if let Ok(Some(ver)) = package_version_owned(config, name, |p| at_head(p)) {
+            for alias in manifest_package_names(config, name, at_head) {
+                updates.insert(alias, ver.clone());
+            }
+        }
+    }
+    updates
+}
+
 fn touched_packages_inner<F1, F2>(
     config: &Config,
     changed: &[ChangedFile],
@@ -120,12 +172,20 @@ where
     F1: FnMut(&str) -> Option<String>,
     F2: FnMut(&str) -> Option<String>,
 {
+    let head_deps = if allow_changelog_edits {
+        Some(head_dependency_updates(config, at_head))
+    } else {
+        None
+    };
     let mut packages = BTreeSet::new();
     let mut unowned = Vec::new();
     for file in changed {
         if config.is_kazix_file(&file.path)
             || (allow_changelog_edits && is_package_changelog(config, &file.path))
             || changes_only_its_version(config, &file.path, at_base, at_head)
+            || head_deps.as_ref().is_some_and(|deps| {
+                changes_only_release_manifest(config, &file.path, deps, at_base, at_head)
+            })
         {
             continue;
         }

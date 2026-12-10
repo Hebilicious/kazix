@@ -16,6 +16,8 @@ typealias BumpTiming = "branch" | "release"
 
 typealias ReleaseMode = "authored" | "deterministic"
 
+typealias CascadeBump = "patch" | "minor" | "none"
+
 typealias ReleaseSource = "notes" | "commits" | "notes-or-commits"
 
 typealias VersionFile = JsonVersionFile | TomlVersionFile | CargoLockVersionFile | PatternVersionFile
@@ -93,6 +95,7 @@ class Package {
   preMajor: PreMajorConfig?
   prerelease: PrereleaseChannel?
   releaseAs: SemVer?
+  cascadeBump: CascadeBump?
 }
 
 class ReleaseLanguage {
@@ -118,6 +121,7 @@ class ReleaseConfig {
   preMajor: PreMajorConfig = new {}
   prerelease: PrereleaseChannel?
   releaseAs: SemVer?
+  cascadeBump: CascadeBump = "patch"
   templates: ReleaseTemplates?
 }
 

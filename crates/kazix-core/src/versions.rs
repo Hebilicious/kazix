@@ -577,3 +577,383 @@ where
         Err(problems)
     }
 }
+
+pub fn rewrite_version_range(spec: &str, new_version: &str) -> Option<String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("workspace:")
+        || trimmed.starts_with("file:")
+        || trimmed.starts_with("link:")
+        || trimmed.starts_with("portal:")
+        || trimmed.starts_with("patch:")
+        || trimmed.starts_with("catalog:")
+        || trimmed.starts_with("npm:")
+        || trimmed.starts_with("jsr:")
+        || trimmed.starts_with("git+")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.contains(char::is_whitespace)
+        || trimmed.contains("||")
+        || trimmed.contains(',')
+        || trimmed.contains('*')
+    {
+        return None;
+    }
+
+    let (prefix, rest) = if let Some(rest) = trimmed.strip_prefix(">=") {
+        (">=", rest)
+    } else if let Some(rest) = trimmed.strip_prefix('^') {
+        ("^", rest)
+    } else if let Some(rest) = trimmed.strip_prefix('~') {
+        ("~", rest)
+    } else if let Some(rest) = trimmed.strip_prefix('=') {
+        ("=", rest)
+    } else {
+        ("", trimmed)
+    };
+
+    if parse_semver(rest).is_err() {
+        return None;
+    }
+
+    let updated = format!("{prefix}{new_version}");
+    if updated == trimmed {
+        None
+    } else {
+        Some(updated)
+    }
+}
+
+fn rewrite_json_dep_sections(
+    text: &str,
+    sections: &[&str],
+    updates: &IndexMap<String, String>,
+) -> Result<Option<String>, String> {
+    if updates.is_empty() {
+        return Ok(None);
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(text).map_err(|err| format!("invalid JSON manifest: {err}"))?;
+    let mut output = text.to_owned();
+    let mut changed = false;
+
+    for &section in sections {
+        let Some(obj) = parsed.get(section).and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        for (dep_name, val) in obj {
+            let Some(current_spec) = val.as_str() else {
+                continue;
+            };
+            let Some(new_ver) = updates.get(dep_name) else {
+                continue;
+            };
+            let Some(next_spec) = rewrite_version_range(current_spec, new_ver) else {
+                continue;
+            };
+            if let Some((start, end)) = json_string_at(&output, &[section, dep_name.as_str()]) {
+                let encoded = serde_json::to_string(&next_spec)
+                    .map_err(|err| format!("failed to encode dependency specifier: {err}"))?;
+                output.replace_range(start..end, &encoded);
+                changed = true;
+            }
+        }
+    }
+
+    Ok(changed.then_some(output))
+}
+
+pub fn rewrite_package_json_dependencies(
+    text: &str,
+    updates: &IndexMap<String, String>,
+) -> Result<Option<String>, String> {
+    rewrite_json_dep_sections(
+        text,
+        &["dependencies", "peerDependencies", "optionalDependencies"],
+        updates,
+    )
+}
+
+pub fn rewrite_jsr_json_dependencies(
+    text: &str,
+    updates: &IndexMap<String, String>,
+) -> Result<Option<String>, String> {
+    if updates.is_empty() {
+        return Ok(None);
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(text).map_err(|err| format!("invalid jsr.json manifest: {err}"))?;
+    let mut output = text.to_owned();
+    let mut changed = false;
+
+    if let Some(imports) = parsed.get("imports").and_then(serde_json::Value::as_object) {
+        for (import_key, val) in imports {
+            let Some(current_val) = val.as_str() else {
+                continue;
+            };
+            let next_val = if let Some(after_jsr) = current_val.strip_prefix("jsr:") {
+                if let Some((pkg_name, range)) = after_jsr.rsplit_once('@')
+                    && !pkg_name.is_empty()
+                    && let Some(new_ver) = updates.get(pkg_name)
+                    && let Some(next_range) = rewrite_version_range(range, new_ver)
+                {
+                    Some(format!("jsr:{pkg_name}@{next_range}"))
+                } else {
+                    None
+                }
+            } else if let Some(new_ver) = updates.get(import_key) {
+                rewrite_version_range(current_val, new_ver)
+            } else {
+                None
+            };
+            if let Some(updated_spec) = next_val
+                && let Some((start, end)) = json_string_at(&output, &["imports", import_key])
+            {
+                let encoded = serde_json::to_string(&updated_spec)
+                    .map_err(|err| format!("failed to encode import specifier: {err}"))?;
+                output.replace_range(start..end, &encoded);
+                changed = true;
+            }
+        }
+    }
+
+    if let Some(dep_updated) = rewrite_json_dep_sections(
+        &output,
+        &["dependencies", "peerDependencies", "optionalDependencies"],
+        updates,
+    )? {
+        output = dep_updated;
+        changed = true;
+    }
+
+    Ok(changed.then_some(output))
+}
+
+fn rewrite_toml_dep_table(
+    table: &mut toml_edit::Table,
+    updates: &IndexMap<String, String>,
+) -> bool {
+    let mut changed = false;
+    let keys: Vec<String> = table.iter().map(|(k, _)| k.to_owned()).collect();
+    for key in keys {
+        let Some(item) = table.get_mut(&key) else {
+            continue;
+        };
+        let target_name = item
+            .as_table_like()
+            .and_then(|t| t.get("package"))
+            .and_then(toml_edit::Item::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| key.clone());
+        let Some(new_ver) = updates.get(&target_name) else {
+            continue;
+        };
+        if let Some(val) = item.as_value_mut() {
+            match val {
+                toml_edit::Value::String(existing) => {
+                    if let Some(next_spec) = rewrite_version_range(existing.value(), new_ver) {
+                        let mut updated = toml_edit::Formatted::new(next_spec);
+                        *updated.decor_mut() = existing.decor().clone();
+                        *existing = updated;
+                        changed = true;
+                    }
+                }
+                toml_edit::Value::InlineTable(inline) => {
+                    if let Some(toml_edit::Value::String(existing)) = inline.get_mut("version")
+                        && let Some(next_spec) = rewrite_version_range(existing.value(), new_ver)
+                    {
+                        let mut updated = toml_edit::Formatted::new(next_spec);
+                        *updated.decor_mut() = existing.decor().clone();
+                        *existing = updated;
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        } else if let Some(subtable) = item.as_table_mut()
+            && let Some(ver_item) = subtable.get_mut("version")
+            && let Some(toml_edit::Value::String(existing)) = ver_item.as_value_mut()
+            && let Some(next_spec) = rewrite_version_range(existing.value(), new_ver)
+        {
+            let mut updated = toml_edit::Formatted::new(next_spec);
+            *updated.decor_mut() = existing.decor().clone();
+            *existing = updated;
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub fn rewrite_cargo_toml_dependencies(
+    text: &str,
+    updates: &IndexMap<String, String>,
+) -> Result<Option<String>, String> {
+    if updates.is_empty() {
+        return Ok(None);
+    }
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|err| format!("invalid Cargo.toml manifest: {err}"))?;
+    let mut changed = false;
+
+    if let Some(deps) = doc
+        .get_mut("dependencies")
+        .and_then(toml_edit::Item::as_table_mut)
+    {
+        changed |= rewrite_toml_dep_table(deps, updates);
+    }
+    if let Some(ws_deps) = doc
+        .get_mut("workspace")
+        .and_then(toml_edit::Item::as_table_mut)
+        .and_then(|ws| ws.get_mut("dependencies"))
+        .and_then(toml_edit::Item::as_table_mut)
+    {
+        changed |= rewrite_toml_dep_table(ws_deps, updates);
+    }
+
+    if !changed {
+        return Ok(None);
+    }
+    let mut out = doc.to_string();
+    if !text.ends_with('\n')
+        && let Some(stripped) = out.strip_suffix('\n')
+    {
+        out = stripped.to_owned();
+    }
+    Ok(Some(out))
+}
+
+pub fn rewrite_manifest_dependencies(
+    path: &str,
+    text: &str,
+    updates: &IndexMap<String, String>,
+) -> Result<Option<String>, String> {
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    match file_name {
+        "package.json" => rewrite_package_json_dependencies(text, updates),
+        "jsr.json" => rewrite_jsr_json_dependencies(text, updates),
+        "Cargo.toml" => rewrite_cargo_toml_dependencies(text, updates),
+        _ => Ok(None),
+    }
+}
+
+pub fn manifest_package_names<F>(config: &Config, pkg_name: &str, read: &mut F) -> Vec<String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let mut names = vec![pkg_name.to_owned()];
+    let Some(ver_cfg) = config
+        .packages
+        .get(pkg_name)
+        .and_then(|p| p.version.as_ref())
+    else {
+        return names;
+    };
+    for file in &ver_cfg.files {
+        match file {
+            VersionFile::Json { path, .. } => {
+                let file_name = path.rsplit('/').next().unwrap_or(path);
+                if matches!(file_name, "package.json" | "jsr.json")
+                    && let Some(text) = read(path)
+                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+                    && let Some(name) = val.get("name").and_then(serde_json::Value::as_str)
+                    && !name.is_empty()
+                    && !names.iter().any(|n| n == name)
+                {
+                    names.push(name.to_owned());
+                }
+            }
+            VersionFile::Toml { path, table, .. } => {
+                let file_name = path.rsplit('/').next().unwrap_or(path);
+                if file_name == "Cargo.toml"
+                    && table == "package"
+                    && let Some(text) = read(path)
+                    && let Some(name) = read_toml_via_edit("package", "name", &text)
+                    && !name.is_empty()
+                    && !names.iter().any(|n| n == &name)
+                {
+                    names.push(name);
+                }
+            }
+            VersionFile::CargoLock { package, .. } => {
+                if !package.is_empty() && !names.iter().any(|n| n == package) {
+                    names.push(package.clone());
+                }
+            }
+            VersionFile::Pattern { .. } => {}
+        }
+    }
+    names
+}
+
+pub fn manifest_dependency_updates<F>(
+    config: &Config,
+    bumped_versions: &IndexMap<String, String>,
+    mut read: F,
+) -> Result<IndexMap<String, String>, Vec<String>>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    if bumped_versions.is_empty() {
+        return Ok(IndexMap::new());
+    }
+
+    let mut updates_by_name: IndexMap<String, String> = IndexMap::new();
+    let mut has_cargo_package = false;
+    for (pkg_name, next_ver) in bumped_versions {
+        if config
+            .packages
+            .get(pkg_name)
+            .and_then(|p| p.version.as_ref())
+            .is_some_and(|v| {
+                v.files.iter().any(
+                    |f| matches!(f, VersionFile::Toml { path, .. } if path.ends_with("Cargo.toml")),
+                )
+            })
+        {
+            has_cargo_package = true;
+        }
+        for alias in manifest_package_names(config, pkg_name, &mut read) {
+            updates_by_name.insert(alias, next_ver.clone());
+        }
+    }
+
+    let mut candidate_paths: Vec<String> = Vec::new();
+    for pkg in config.packages.values() {
+        if let Some(ver_cfg) = &pkg.version {
+            for file in &ver_cfg.files {
+                let path = file.path();
+                let file_name = path.rsplit('/').next().unwrap_or(path);
+                if matches!(file_name, "package.json" | "jsr.json" | "Cargo.toml")
+                    && !candidate_paths.iter().any(|p| p == path)
+                {
+                    candidate_paths.push(path.to_owned());
+                }
+            }
+        }
+    }
+    if has_cargo_package && !candidate_paths.iter().any(|p| p == "Cargo.toml") {
+        candidate_paths.push("Cargo.toml".to_owned());
+    }
+
+    let mut rewritten = IndexMap::new();
+    let mut problems = Vec::new();
+    for path in candidate_paths {
+        let Some(text) = read(&path) else {
+            continue;
+        };
+        match rewrite_manifest_dependencies(&path, &text, &updates_by_name) {
+            Ok(Some(updated)) => {
+                rewritten.insert(path, updated);
+            }
+            Ok(None) => {}
+            Err(err) => problems.push(format!("{path}: {err}")),
+        }
+    }
+
+    if problems.is_empty() {
+        Ok(rewritten)
+    } else {
+        Err(problems)
+    }
+}

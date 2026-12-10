@@ -396,9 +396,13 @@ async fn handle_push_payload(
     };
 
     let mut needed_paths: Vec<String> = Vec::new();
+    let mut has_cargo = false;
     for pkg in cfg.packages.values() {
         if let Some(ver) = &pkg.version {
             for vf in &ver.files {
+                if vf.path().ends_with("Cargo.toml") {
+                    has_cargo = true;
+                }
                 if !needed_paths.contains(&vf.path().to_owned()) {
                     needed_paths.push(vf.path().to_owned());
                 }
@@ -409,6 +413,9 @@ async fn handle_push_payload(
         {
             needed_paths.push(ch.clone());
         }
+    }
+    if has_cargo && !needed_paths.iter().any(|p| p == "Cargo.toml") {
+        needed_paths.push("Cargo.toml".to_owned());
     }
 
     let mut file_cache: BTreeMap<String, Option<String>> = BTreeMap::new();
