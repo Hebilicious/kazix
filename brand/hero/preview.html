@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kazix — LivingPlate Hero Preview</title>
+    <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        background: #0e1318;
+        color: #e8e6e1;
+        font-family: system-ui, -apple-system, sans-serif;
+        overflow: hidden;
+      }
+      .hero {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        min-height: 480px;
+      }
+      .plate {
+        --plate-position: 50% 50%;
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        background: #0e1318;
+      }
+      .plate-still,
+      .plate-canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      .plate-still {
+        object-fit: cover;
+        object-position: var(--plate-position);
+      }
+      .plate-canvas {
+        opacity: 0;
+        transition: opacity 1.2s ease;
+      }
+      .plate.is-live .plate-canvas {
+        opacity: 1;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="hero">
+      <div class="plate" data-plate>
+        <picture>
+          <source
+            type="image/avif"
+            media="(max-width: 960px)"
+            srcset="./assets/phone-840.avif 840w, ./assets/phone.avif 1560w, ./assets/phone@2x.avif 3120w"
+            sizes="100vw"
+            data-phone
+          />
+          <source
+            type="image/avif"
+            srcset="./assets/plate.avif 2400w, ./assets/plate@2x.avif 4800w"
+            sizes="100vw"
+          />
+          <img
+            class="plate-still"
+            src="./assets/plate.webp"
+            srcset="./assets/plate.webp 2400w, ./assets/plate@2x.webp 4800w"
+            sizes="100vw"
+            width="2400"
+            height="1028"
+            alt="Kazix: a weathered white-ceramic biomechanical Voidborn stalker crouched in a rain-drenched brutalist basalt courtyard with massive curved triple scythe-blades and a glowing chest singularity."
+            fetchpriority="high"
+          />
+        </picture>
+        <canvas class="plate-canvas" aria-hidden="true"></canvas>
+      </div>
+    </main>
+    <script type="module" src="./preview.js"></script>
+  </body>
+</html>

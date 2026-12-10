@@ -1,5 +1,9 @@
 <div align="center">
 
+<p>
+  <img src="docs/assets/kazix-banner.jpg" alt="Kazix: a weathered white-ceramic biomechanical Voidborn stalker crouched in a rain-drenched brutalist basalt courtyard with massive curved triple scythe-blades and a glowing chest singularity." width="100%">
+</p>
+
 <h1>Kazix</h1>
 
 <p><strong>Release notes, semantic versions, changelogs, and CI release automation for single-product repositories and monorepos.</strong></p>
@@ -256,6 +260,7 @@ See [`action/`](action/README.md) for all action inputs and outputs.
 | [`crates/kazix-app`](crates/kazix-app) | Cloudflare Worker GitHub App (`POST /webhook`, `POST /token`, `GET /health`) | [crates/kazix-app/README.md](crates/kazix-app/README.md) |
 | [`pkl/`](pkl) | Typed `Kazix.pkl` schema package and presets (`npmPackage`, `jsrPackage`, `cargoPackage`, `cargoWorkspacePackage`, `webApp`, `toolingPackage`) | [pkl/README.md](pkl/README.md) |
 | [`action/`](action) | Composite GitHub Action (`Hebilicious/kazix@v1`), installer, and `proto` plugin manifest | [action/README.md](action/README.md) |
+| [`brand/`](brand) | Cohesive brand identity: SVGs, favicons, `kazix-release` GitHub App avatars, and WebGPU/WebGL2 `LivingPlate` hero | [brand/README.md](brand/README.md) |
 
 ## Development
 
