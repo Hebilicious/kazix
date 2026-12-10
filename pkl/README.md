@@ -13,6 +13,24 @@ Typed [Pkl](https://pkl-lang.org) configuration package (`Kazix.pkl`) embedded d
 | `webApp` | `(dir: String) -> Package` | `<dir>/**`, release bump on `package.json` without `CHANGELOG.md` |
 | `toolingPackage` | `(globs: Listing<String>) -> Package` | Unversioned package that folds `internal` notes into the next release |
 
+To add extra version files to any versioned preset without duplicating its default file, populate `version.extraFiles` (or assign `version { files = new { ... } }` to replace the list explicitly):
+
+```pkl
+packages {
+  ["sdk"] = (module.npmPackage("packages/sdk")) {
+    version {
+      extraFiles {
+        new JsonVersionFile { path = "packages/sdk/jsr.json"; key = "version" }
+        new PatternVersionFile {
+          path = "packages/sdk/src/version.ts"
+          pattern = #"export const version = "(?<version>[^"]+)""#
+        }
+      }
+    }
+  }
+}
+```
+
 ## Monorepo example
 
 ```pkl

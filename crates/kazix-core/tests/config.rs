@@ -118,6 +118,129 @@ fn rejects_invalid_configs() {
 }
 
 #[test]
+fn rejects_duplicate_version_files_and_allows_distinct_targets_in_same_file() {
+    let dup_json = r#"{
+      "packages": {
+        "cssforge": {
+          "paths": ["packages/cssforge/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "json", "path": "packages/cssforge/package.json", "key": "version" },
+              { "format": "json", "path": "packages/cssforge/package.json", "key": "version" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_json).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("packages/cssforge/package.json"),
+        "{err}"
+    );
+
+    let dup_normalized_path = r#"{
+      "packages": {
+        "cssforge": {
+          "paths": ["packages/cssforge/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "json", "path": "packages/cssforge/package.json", "key": "version" },
+              { "format": "json", "path": "./packages/cssforge/package.json", "key": "version" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_normalized_path).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("packages/cssforge/package.json"),
+        "{err}"
+    );
+
+    let dup_toml = r#"{
+      "packages": {
+        "core": {
+          "paths": ["crates/core/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "toml", "path": "crates/core/Cargo.toml", "table": "package", "key": "version" },
+              { "format": "toml", "path": "crates/core/Cargo.toml", "table": "package", "key": "version" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_toml).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("crates/core/Cargo.toml"),
+        "{err}"
+    );
+
+    let dup_cargo_lock = r#"{
+      "packages": {
+        "core": {
+          "paths": ["crates/core/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "cargo-lock", "path": "Cargo.lock", "package": "core" },
+              { "format": "cargo-lock", "path": "Cargo.lock", "package": "core" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_cargo_lock).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("Cargo.lock"),
+        "{err}"
+    );
+
+    let dup_pattern = r#"{
+      "packages": {
+        "core": {
+          "paths": ["src/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "pattern", "path": "src/version.ts", "pattern": "V = \"(?<version>[^\"]+)\"" },
+              { "format": "pattern", "path": "src/version.ts", "pattern": "V = \"(?<version>[^\"]+)\"" }
+            ]
+          }
+        }
+      }
+    }"#;
+    let err = parse_config(dup_pattern).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("src/version.ts"),
+        "{err}"
+    );
+
+    let distinct_targets = r#"{
+      "packages": {
+        "core": {
+          "paths": ["packages/core/**"],
+          "version": {
+            "bump": "release",
+            "files": [
+              { "format": "json", "path": "packages/core/package.json", "key": "version" },
+              { "format": "json", "path": "packages/core/package.json", "key": "extra.version" },
+              { "format": "cargo-lock", "path": "Cargo.lock", "package": "core-a" },
+              { "format": "cargo-lock", "path": "Cargo.lock", "package": "core-b" },
+              { "format": "pattern", "path": "src/version.ts", "pattern": "A = \"(?<version>[^\"]+)\"" },
+              { "format": "pattern", "path": "src/version.ts", "pattern": "B = \"(?<version>[^\"]+)\"" }
+            ]
+          }
+        }
+      }
+    }"#;
+    assert!(parse_config(distinct_targets).is_ok());
+}
+
+#[test]
 fn loads_kazix_pkl_and_refuses_retired_json_configs() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pkl = r#"

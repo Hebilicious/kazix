@@ -293,8 +293,15 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
                     "{source_name}: packages.{name}.version.files must not be empty"
                 ));
             }
+            let mut seen_files = HashSet::new();
             for file in &version.files {
                 validate_version_file(source_name, name, file)?;
+                if !seen_files.insert(version_file_identity(file)) {
+                    return Err(format!(
+                        "{source_name}: packages.{name}.version.files contains duplicate version file entry for {:?}; omit the preset's default file when amending version.files, use version.extraFiles, or replace with version.files = new {{ ... }}",
+                        file.path()
+                    ));
+                }
             }
         }
     }
@@ -358,6 +365,40 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
     }
 
     Ok(())
+}
+
+fn normalize_version_file_path(path: &str) -> &str {
+    let mut trimmed = path.trim();
+    while let Some(rest) = trimmed.strip_prefix("./") {
+        trimmed = rest;
+    }
+    trimmed
+}
+
+fn version_file_identity(file: &VersionFile) -> (&'static str, &str, &str, &str) {
+    match file {
+        VersionFile::Json { path, key } => {
+            ("json", normalize_version_file_path(path), key.as_str(), "")
+        }
+        VersionFile::Toml { path, table, key } => (
+            "toml",
+            normalize_version_file_path(path),
+            table.as_str(),
+            key.as_str(),
+        ),
+        VersionFile::CargoLock { path, package } => (
+            "cargo-lock",
+            normalize_version_file_path(path),
+            package.as_str(),
+            "",
+        ),
+        VersionFile::Pattern { path, pattern } => (
+            "pattern",
+            normalize_version_file_path(path),
+            pattern.as_str(),
+            "",
+        ),
+    }
 }
 
 fn validate_version_file(

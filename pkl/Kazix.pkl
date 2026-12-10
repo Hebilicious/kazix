@@ -65,7 +65,12 @@ class PatternVersionFile {
 
 class VersionConfig {
   bump: BumpTiming = "release"
-  files: Listing<VersionFile>(!isEmpty)
+  hidden defaultFiles: Listing<VersionFile> = new {}
+  hidden extraFiles: Listing<VersionFile> = new {}
+  files: Listing<VersionFile>(!isEmpty && toList().isDistinct) = new {
+    for (file in defaultFiles) { file }
+    for (file in extraFiles) { file }
+  }
 }
 
 class Package {
@@ -120,7 +125,7 @@ function npmPackage(dir: String): Package =
       }
       version {
         bump = "release"
-        files {
+        defaultFiles {
           new JsonVersionFile {
             path = "\(prefix)package.json"
             key = "version"
@@ -138,7 +143,7 @@ function jsrPackage(dir: String): Package =
       }
       version {
         bump = "release"
-        files {
+        defaultFiles {
           new JsonVersionFile {
             path = "\(prefix)jsr.json"
             key = "version"
@@ -157,7 +162,7 @@ function cargoPackage(dir: String, crateName: String): Package =
       }
       version {
         bump = "release"
-        files {
+        defaultFiles {
           new TomlVersionFile {
             path = "\(prefix)Cargo.toml"
             table = "package"
@@ -179,7 +184,7 @@ function cargoWorkspacePackage(dir: String, crateName: String, lockfile: String)
       }
       version {
         bump = "release"
-        files {
+        defaultFiles {
           new TomlVersionFile {
             path = "\(prefix)Cargo.toml"
             table = "package"
@@ -202,7 +207,7 @@ function webApp(dir: String): Package =
       }
       version {
         bump = "release"
-        files {
+        defaultFiles {
           new JsonVersionFile {
             path = "\(prefix)package.json"
             key = "version"
