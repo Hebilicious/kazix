@@ -5,7 +5,7 @@ Cloudflare Worker GitHub App implementing file-gated Release PR automation and G
 ## Design and security boundaries
 
 - **Zero per-repo secrets.** Install one GitHub App across `All repositories`. Non-Kazix repositories receive an immediate `200 OK` after a read-only contents check; write-scoped tokens are minted only when a repository has releasable packages.
-- **Fail-closed Pkl handling.** `kazix.pkl` cannot be evaluated inside Workers. Repositories using `kazix.pkl` must commit `.kazix/config.json` (`pkl eval -f json kazix.pkl > .kazix/config.json`) so the Worker enforces `app` policy and deterministic release rules accurately. If only `kazix.pkl` is present without `.kazix/config.json`, `POST /token` refuses with `403` and push webhooks return a `skipped` status.
+- **Sandboxed native Pkl evaluation.** `kazix.pkl` and its repo-relative `.pkl` imports are fetched via the GitHub Contents API and evaluated directly inside Workers in pure Rust/WASM using the bundled `Kazix.pkl` schema, with network, environment, and arbitrary resource reads disabled. Retired `kazix.json` and `.kazix/config.json` files are refused with a `400` migration error.
 - **Scoped OIDC brokering.** `POST /token` verifies RS256 GitHub Actions OIDC tokens against GitHub JWKS before reading repo policy, defaults `allowedRefs` to the repository default branch, checks `allowedWorkflows` against `job_workflow_ref`, and mints a single-repository installation token scoped to `contents: write` and `pull_requests: write`.
 
 ## Endpoints
@@ -14,7 +14,7 @@ Cloudflare Worker GitHub App implementing file-gated Release PR automation and G
 | --- | --- | --- |
 | `GET /health` | None | Returns `{ "ok": true, "service": "kazix-app", "version": "..." }` |
 | `POST /webhook` | `X-Hub-Signature-256` HMAC-SHA256 | Evaluates `push` events and updates `kazix-release/<base>` via the Git Data API |
-| `POST /token` | `Authorization: Bearer <oidc-jwt>` | Brokers a repo-scoped installation token matching `.kazix/config.json` / `kazix.json` |
+| `POST /token` | `Authorization: Bearer <oidc-jwt>` | Brokers a repo-scoped installation token matching `kazix.pkl` |
 
 ## GitHub App configuration
 

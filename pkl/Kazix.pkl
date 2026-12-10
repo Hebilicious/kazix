@@ -211,9 +211,9 @@ function webApp(dir: String): Package =
       }
     }
 
-function toolingPackage(globs: Listing<String>): Package =
+function toolingPackage(globs: *Listing<String> | Dynamic): Package =
   new Package {
-    paths = globs
+    paths = if (globs is Listing) globs else globs.toList().toListing()
   }
 
 output {

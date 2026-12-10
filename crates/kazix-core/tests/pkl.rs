@@ -1,7 +1,11 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use kazix_core::config::parse_config;
-use kazix_core::config_loader::{eval_pkl_file, load_config_from_dir};
+use kazix_core::pkl::{
+    PklPrefetchError, eval_pkl_path, eval_pkl_path_in_root, eval_pkl_source,
+    eval_pkl_source_with_files, prefetch_relative_pkl_imports,
+};
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -13,7 +17,7 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
-fn pkl_presets_evaluate_to_identical_configs_as_json() {
+fn pklr_evaluates_all_example_presets_identically_to_canonical_fixtures() {
     let root = workspace_root();
     let cases = [
         (
@@ -35,7 +39,7 @@ fn pkl_presets_evaluate_to_identical_configs_as_json() {
     ];
 
     for (pkl_rel, expected_json) in cases {
-        let pkl_config = eval_pkl_file(&root.join(pkl_rel))
+        let pkl_config = eval_pkl_path_in_root(&root, &root.join(pkl_rel))
             .unwrap_or_else(|err| panic!("failed to evaluate {pkl_rel}: {err}"));
         let json_config = parse_config(expected_json)
             .unwrap_or_else(|err| panic!("failed to parse fixture for {pkl_rel}: {err}"));
@@ -44,15 +48,189 @@ fn pkl_presets_evaluate_to_identical_configs_as_json() {
 }
 
 #[test]
-fn loads_repo_root_kazix_pkl_via_directory_loader() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let schema_path = workspace_root().join("pkl/Kazix.pkl");
-    let pkl_text = format!(
-        "amends \"{}\"\n\npackages {{\n  [\"sdk\"] = module.jsrPackage(\".\")\n}}\n\nrelease {{\n  mode = \"deterministic\"\n  tag = \"v{{version}}\"\n}}\n\napp {{\n  allowedRefs {{\n    \"refs/heads/main\"\n  }}\n}}\n",
-        schema_path.display()
+fn pklr_rejects_invalid_schema_constraints() {
+    let root = workspace_root();
+    for rejected in [
+        "pkl/rejected/missing-version-files.pkl",
+        "pkl/rejected/invalid-language.pkl",
+    ] {
+        let err = eval_pkl_path_in_root(&root, &root.join(rejected))
+            .expect_err(&format!("expected {rejected} to fail Pkl type constraints"));
+        assert!(!err.is_empty(), "empty error for {rejected}");
+    }
+}
+
+#[test]
+fn pklr_evaluates_real_repository_config_in_memory_without_external_pkl() {
+    let bdo_bartering = r##"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+
+base = "origin/bartering"
+
+packages {
+  ["solver"] = (module.cargoWorkspacePackage("packages/rust-wasm-solver", "rust-wasm-solver", "packages/rust-wasm-solver/Cargo.lock")) {
+    changelog = null
+    paths {
+      "packages/rust-wasm-solver/Cargo.lock"
+    }
+    version {
+      bump = "branch"
+      files {
+        new PatternVersionFile {
+          path = "apps/web/src/generated/solver-version.ts"
+          pattern = #"SOLVER_RELEASE_VERSION = "(?<version>[^"]+)""#
+        }
+      }
+    }
+  }
+  ["tooling"] = module.toolingPackage(new Listing { ".github/**"; "docs/**" })
+  ["app"] = (module.webApp("apps/web")) {
+    paths = new { "**" }
+  }
+}
+
+derived {
+  ".moon/tasks/traced-inputs/"
+}
+
+release {
+  `package` = "app"
+  tag = "v{version}"
+  modules = "apps/web/ui/src/whats-new/releases"
+  areas {
+    "Route solver"
+    "Map"
+  }
+}
+"##;
+    let cfg = eval_pkl_source(bdo_bartering).expect("bdo-bartering kazix.pkl");
+    assert_eq!(cfg.base, "origin/bartering");
+    assert_eq!(cfg.release.package.as_deref(), Some("app"));
+    assert!(cfg.packages["solver"].changelog.is_none());
+    assert_eq!(
+        cfg.packages["solver"].version.as_ref().unwrap().files.len(),
+        3
     );
-    std::fs::write(dir.path().join("kazix.pkl"), pkl_text).unwrap();
-    let loaded = load_config_from_dir(dir.path()).expect("loads kazix.pkl via pkl eval");
-    let expected = parse_config(include_str!("fixtures/config/jsr-package.json")).unwrap();
-    assert_eq!(loaded, expected);
+}
+
+#[test]
+fn pklr_resolves_repo_relative_imports_and_kazix_scheme_in_memory() {
+    let entry = r#"
+amends "./config/base.pkl"
+import "config/shared.pkl"
+
+packages {
+  ["core"] = module.npmPackage(shared.coreDir)
+}
+"#;
+    let mut files = BTreeMap::new();
+    files.insert(
+        "config/base.pkl".to_owned(),
+        r#"
+amends "kazix:/Kazix.pkl"
+
+release {
+  mode = "deterministic"
+}
+"#
+        .to_owned(),
+    );
+    files.insert(
+        "config/shared.pkl".to_owned(),
+        "coreDir = \"packages/core\"\n".to_owned(),
+    );
+
+    let cfg = eval_pkl_source_with_files(entry, files).expect("eval relative imports");
+    assert_eq!(cfg.packages["core"].paths, vec!["packages/core/**"]);
+    assert_eq!(
+        cfg.release.mode,
+        Some(kazix_core::config::ReleaseMode::Deterministic)
+    );
+}
+
+#[tokio::test]
+async fn prefetch_relative_imports_collects_transitive_modules() {
+    let entry = r#"
+amends "config/base.pkl"
+packages { ["core"] = module.npmPackage("packages/core") }
+"#;
+    let remote_tree: BTreeMap<String, String> = BTreeMap::from([
+        (
+            "config/base.pkl".to_owned(),
+            r#"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.1.1#/Kazix.pkl"
+import "./defs.pkl"
+base = defs.defaultBase
+"#
+            .to_owned(),
+        ),
+        (
+            "config/defs.pkl".to_owned(),
+            "defaultBase = \"origin/develop\"\n".to_owned(),
+        ),
+    ]);
+
+    let prefetched = prefetch_relative_pkl_imports(entry, |path| {
+        let found = remote_tree.get(&path).cloned();
+        async move { Ok::<_, String>(found) }
+    })
+    .await
+    .unwrap();
+
+    let cfg = eval_pkl_source_with_files(entry, prefetched).expect("eval prefetched");
+    assert_eq!(cfg.base, "origin/develop");
+}
+
+#[test]
+fn pklr_denies_env_and_network_reads() {
+    let env_attempt = r#"
+amends "kazix:/Kazix.pkl"
+base = read("env:PATH")
+packages { ["core"] = module.npmPackage(".") }
+"#;
+    assert!(eval_pkl_source(env_attempt).is_err());
+
+    let net_attempt = r#"
+amends "https://example.com/evil.pkl"
+packages { ["core"] = module.npmPackage(".") }
+"#;
+    assert!(eval_pkl_source(net_attempt).is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("escape.pkl"), "secret = \"nope\"\n").unwrap();
+    let repo_dir = dir.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let escape_entry = repo_dir.join("kazix.pkl");
+    std::fs::write(
+        &escape_entry,
+        "amends \"kazix:/Kazix.pkl\"\nimport \"../escape.pkl\"\nbase = escape.secret\npackages { [\"core\"] = module.npmPackage(\".\") }\n",
+    )
+    .unwrap();
+    assert!(eval_pkl_path(&escape_entry).is_err());
+
+    #[cfg(unix)]
+    {
+        let link_path = repo_dir.join("symlink-escape.pkl");
+        std::os::unix::fs::symlink(outside.path().join("escape.pkl"), &link_path).unwrap();
+        let sym_entry = repo_dir.join("sym.pkl");
+        std::fs::write(
+            &sym_entry,
+            "amends \"kazix:/Kazix.pkl\"\nimport \"./symlink-escape.pkl\"\nbase = symlink.secret\npackages { [\"core\"] = module.npmPackage(\".\") }\n",
+        )
+        .unwrap();
+        assert!(eval_pkl_path(&sym_entry).is_err());
+    }
+
+    let mut too_many = String::from("amends \"kazix:/Kazix.pkl\"\n");
+    for i in 0..65 {
+        too_many.push_str(&format!("import \"mods/m{i}.pkl\"\n"));
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let prefetch_err = runtime
+        .block_on(prefetch_relative_pkl_imports(&too_many, |_| async {
+            Ok::<_, ()>(None)
+        }))
+        .unwrap_err();
+    assert_eq!(prefetch_err, PklPrefetchError::LimitExceeded(64));
 }

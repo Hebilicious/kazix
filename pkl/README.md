@@ -1,6 +1,6 @@
 # Kazix Pkl schema
 
-Typed [Pkl](https://pkl-lang.org) configuration package (`Kazix.pkl`) evaluated into the canonical Kazix JSON schema via `pkl eval -f json`.
+Typed [Pkl](https://pkl-lang.org) configuration package (`Kazix.pkl`) embedded directly in `kazix-core` and evaluated natively in pure Rust and `wasm32-unknown-unknown` via `pklr` (no external `pkl` binary required).
 
 ## Presets
 
@@ -39,12 +39,6 @@ app {
     ".github/workflows/release.yml"
   }
 }
-```
-
-If you also use the hosted [`kazix-app`](../crates/kazix-app/README.md) Worker with a `kazix.pkl` repository, commit the evaluated snapshot alongside `kazix.pkl`:
-
-```sh
-pkl eval -f json kazix.pkl > .kazix/config.json
 ```
 
 More examples live in [`examples/`](examples).
