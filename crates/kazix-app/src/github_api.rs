@@ -337,19 +337,37 @@ impl<T: HttpTransport> GitHubRestClient<T> {
         }
     }
 
-    pub fn with_api_base(api_base: impl Into<String>, transport: T) -> Self {
-        Self {
-            api_base: api_base.into(),
-            transport,
-        }
-    }
-
     fn resolve_url(&self, path: &str) -> String {
         if path.starts_with("http://") || path.starts_with("https://") {
             path.to_owned()
         } else {
             format!("{}{path}", self.api_base)
         }
+    }
+
+    async fn send_checked(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        bearer: Option<&str>,
+        accept: &str,
+        json_body: Option<String>,
+    ) -> Result<Option<String>, AppError> {
+        let url = self.resolve_url(path);
+        let resp = self
+            .transport
+            .send(method, &url, bearer, accept, json_body)
+            .await?;
+        if resp.status == 404 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(AppError::Upstream(format!(
+                "GitHub API {path} returned {}: {}",
+                resp.status, resp.body
+            )));
+        }
+        Ok(Some(resp.body))
     }
 
     async fn github_request<B: Serialize, R: for<'de> Deserialize<'de>>(
@@ -367,24 +385,16 @@ impl<T: HttpTransport> GitHubRestClient<T> {
             ),
             None => None,
         };
-        let url = self.resolve_url(path);
-        let resp = self
-            .transport
-            .send(method, &url, bearer, accept, json_body)
-            .await?;
-        if resp.status == 404 {
-            return Ok((resp.status, None));
-        }
-        if !(200..300).contains(&resp.status) {
-            return Err(AppError::Upstream(format!(
-                "GitHub API {path} returned {}: {}",
-                resp.status, resp.body
-            )));
-        }
-        let parsed: R = serde_json::from_str(&resp.body).map_err(|e| {
+        let Some(raw) = self
+            .send_checked(method, path, bearer, accept, json_body)
+            .await?
+        else {
+            return Ok((404, None));
+        };
+        let parsed: R = serde_json::from_str(&raw).map_err(|e| {
             AppError::Upstream(format!("failed decoding response JSON for {path}: {e}"))
         })?;
-        Ok((resp.status, Some(parsed)))
+        Ok((200, Some(parsed)))
     }
 
     async fn fetch_git_tree(
@@ -617,27 +627,14 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         let encoded_ref = urlencoding::encode(git_ref);
         let path = format!("/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}");
         Box::pin(async move {
-            let url = self.resolve_url(&path);
-            let resp = self
-                .transport
-                .send(
-                    HttpMethod::Get,
-                    &url,
-                    Some(&tok),
-                    "application/vnd.github.raw+json",
-                    None,
-                )
-                .await?;
-            if resp.status == 404 {
-                return Ok(None);
-            }
-            if !(200..300).contains(&resp.status) {
-                return Err(AppError::Upstream(format!(
-                    "GitHub API {path} returned {}: {}",
-                    resp.status, resp.body
-                )));
-            }
-            Ok(Some(resp.body))
+            self.send_checked(
+                HttpMethod::Get,
+                &path,
+                Some(&tok),
+                "application/vnd.github.raw+json",
+                None,
+            )
+            .await
         })
     }
 
