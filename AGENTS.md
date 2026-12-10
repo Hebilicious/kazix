@@ -45,7 +45,7 @@
 - Keep one source of truth for modules and tasks: never enumerate a project's modules or mirror `moon.yml` as a task reference in a `README.md` (name only the entry commands a newcomer needs). Document tasks with `description` in `moon.yml` (`moon project <id>`, `moon task <id>:<task>`), and when a module's role or rationale needs prose, colocate it as a top-level multiline comment in that module.
 
 ## Conventions
-- Check changes against `.agents/skills/` guidance when present (`implement`, `integrate`, `pr`, `gh-stack`, `model-with-state-machines`, `statechart`, `testing`, `no-comments`, `writing-for-agents`, `unslop`).
+- Check changes against `.agents/skills/` guidance when present (`implement`, `integrate`, `pr`, `gh-stack`, `model-with-state-machines`, `statechart`, `testing`, `code-review`, `razor`, `no-comments`, `writing-for-agents`, `unslop`).
 
 ## Temporary files
 - Put scratch files in `.tmp/` at the repository root (git-ignored) and delete only the paths you created when done.
