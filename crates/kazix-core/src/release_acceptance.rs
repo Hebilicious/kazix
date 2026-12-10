@@ -23,7 +23,7 @@ use crate::release::{
 use crate::repository::Repository;
 use crate::versions::manifest_dependency_updates;
 
-fn today_utc() -> String {
+pub fn today_utc() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

@@ -2164,4 +2164,30 @@ Stream large documents incrementally without buffering the whole payload.
         env.read(".kazix/releases/core/1.1.0/release.es.md"),
         format!("---\nversion: 1.1.0\ntitle: \"\"\nsource: \"{core_source}\"\n---\n")
     );
+
+    env.write(
+        ".kazix/releases/cli/0.4.1/release.md",
+        "\
+---
+version: 0.4.1
+date: 2026-10-12
+title: Fix CLI flags
+notes:
+  - fix-cli-flag
+---
+
+Fix CLI flag parsing when values contain equals signs.
+",
+    );
+    let cli_tr_none = env.kazix(&["release", "init", "--translations", "--package", "cli"]);
+    assert!(!cli_tr_none.status.success());
+    let cli_tr_json: serde_json::Value = serde_json::from_slice(&cli_tr_none.stdout).unwrap();
+    assert_eq!(cli_tr_json["_tag"], "refused");
+    assert!(
+        cli_tr_json["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("no release languages are due"),
+        "{cli_tr_json}"
+    );
 }

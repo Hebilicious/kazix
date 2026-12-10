@@ -14,6 +14,7 @@ use kazix_core::release::{
     release_dir_of, release_path_for, render_release_shell, render_translation_shell,
     source_fingerprint_of, translation_file_name_of,
 };
+use kazix_core::release_acceptance::today_utc;
 use kazix_core::repository::Repository;
 use kazix_core::versions::parse_semver;
 use schemars::JsonSchema;
@@ -58,16 +59,6 @@ pub struct InitializedRelease {
 pub struct ReleaseInitOutput {
     pub created: Vec<String>,
     pub releases: Vec<InitializedRelease>,
-}
-
-fn today_utc() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let dt = time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(secs);
-    let d = dt.date();
-    format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
 }
 
 fn resolve_notes(repo: &Repository, config: &Config) -> Result<Vec<Note>, Vec<String>> {
@@ -385,11 +376,19 @@ fn init_translations(
     if !problems.is_empty() {
         return Err(problems);
     }
+    if changes.is_empty() {
+        let described: Vec<String> = releases
+            .iter()
+            .map(|r| format!("{}@{}", r.package, r.version))
+            .collect();
+        return Err(vec![format!(
+            "no release languages are due for {}; configure release.languages in kazix.pkl",
+            described.join(", ")
+        )]);
+    }
 
     ensure_no_overwrites(repo, &changes, options.force)?;
-    if !changes.is_empty() {
-        commit_files(&repo.root, &changes).map_err(|err| vec![err])?;
-    }
+    commit_files(&repo.root, &changes).map_err(|err| vec![err])?;
 
     let created = changes.iter().map(|c| c.path().to_owned()).collect();
     Ok(ReleaseInitOutput { created, releases })

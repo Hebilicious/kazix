@@ -174,10 +174,15 @@ fn yaml_safe_scalar(value: &str) -> String {
     }
 }
 
-pub fn render_release_shell(version: &str, date: &str, notes: &[String]) -> Result<String, String> {
-    if version.trim().is_empty() || version.contains('\n') || version.contains('\r') {
-        return Err("version must be a non-empty single-line string".to_owned());
+fn require_single_line(field: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() || value.contains('\n') || value.contains('\r') {
+        return Err(format!("{field} must be a non-empty single-line string"));
     }
+    Ok(())
+}
+
+pub fn render_release_shell(version: &str, date: &str, notes: &[String]) -> Result<String, String> {
+    require_single_line("version", version)?;
     if !is_valid_release_date(date) {
         return Err("date must be YYYY-MM-DD".to_owned());
     }
@@ -199,15 +204,8 @@ pub fn render_release_shell(version: &str, date: &str, notes: &[String]) -> Resu
 }
 
 pub fn render_translation_shell(version: &str, source_fingerprint: &str) -> Result<String, String> {
-    if version.trim().is_empty() || version.contains('\n') || version.contains('\r') {
-        return Err("version must be a non-empty single-line string".to_owned());
-    }
-    if source_fingerprint.trim().is_empty()
-        || source_fingerprint.contains('\n')
-        || source_fingerprint.contains('\r')
-    {
-        return Err("source fingerprint must be a non-empty single-line string".to_owned());
-    }
+    require_single_line("version", version)?;
+    require_single_line("source fingerprint", source_fingerprint)?;
     let quoted_source = serde_json::to_string(source_fingerprint)
         .unwrap_or_else(|_| format!("\"{source_fingerprint}\""));
     Ok(format!(
