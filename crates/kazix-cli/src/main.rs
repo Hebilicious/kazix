@@ -3,6 +3,7 @@
 mod app;
 mod ci_release_pr;
 mod github_release;
+mod init;
 
 use std::io::Write;
 use std::sync::Arc;

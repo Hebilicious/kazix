@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ci_release_pr::{CiReleasePrOutput, run_ci_release_pr};
 use crate::github_release::{GithubReleaseOutput, publish_github_releases};
+use crate::init::{InitOptions, InitOutput, InitPreset, run_init};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "_tag", rename_all = "camelCase")]
@@ -355,6 +356,24 @@ pub struct CiReleasePrInput {
     pub dry_run: bool,
     #[serde(rename = "github-output", skip_serializing_if = "Option::is_none")]
     pub github_output: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RepoInitInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<InitPreset>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ReleaseModeSchema>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(rename = "skip-workflow")]
+    pub skip_workflow: bool,
+    #[serde(rename = "install-skill")]
+    pub install_skill: bool,
+    pub force: bool,
 }
 
 pub fn build_app() -> Arc<Application<PathBuf>> {
@@ -744,7 +763,33 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         Ok(out)
     });
 
+    let repo_init = Capability::<PathBuf>::new(
+        "repo.init",
+        "Scaffold kazix.pkl, a starter GitHub Actions workflow, and optional repo-local Kazix skill.",
+    )
+    .audience(["cli"])
+    .input::<RepoInitInput>()
+    .output::<InitOutput>()
+    .failures::<KazixFailure>()
+    .run(|input, call| async move {
+        let out = run_init(
+            call.context(),
+            InitOptions {
+                preset: input.preset.unwrap_or_default(),
+                mode: input.mode.map(Into::into).unwrap_or(ReleaseMode::Deterministic),
+                package: input.package,
+                base: input.base,
+                skip_workflow: input.skip_workflow,
+                install_skill: input.install_skill,
+                force: input.force,
+            },
+        )
+        .map_err(refusal)?;
+        Ok(out)
+    });
+
     let aliases = CliAliases::new()
+        .alias("init", &repo_init)
         .alias("check", &branch_check)
         .alias("pending", &notes_pending)
         .alias("drop", &notes_drop)
@@ -756,6 +801,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         .title("Kazix")
         .description("Release management, version choreography, and changelog automation.")
         .target("cli", ["cli"])
+        .capability(repo_init)
         .capability(branch_check)
         .capability(note_add)
         .capability(notes_pending)

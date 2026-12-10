@@ -18,6 +18,7 @@ cargo run -p kazix-cli -- --help
 
 | Capability | Alias | Purpose |
 | --- | --- | --- |
+| `kazix repo init` | `kazix init` | Scaffold `kazix.pkl`, starter GitHub Actions workflow, and optional `.agents/skills/kazix` skill |
 | `kazix branch check` | `kazix check` | Validate branch notes, coverage, and versions against base (`--base`, `--head`, `--strict`) |
 | `kazix note add` | | Create `.kazix/notes/<name>.json` and update touched package versions |
 | `kazix notes pending` | `kazix pending` | List pending release notes in the working tree |
