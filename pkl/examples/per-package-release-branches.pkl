@@ -1,0 +1,20 @@
+amends "../Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = (module.npmPackage("packages/cli")) {
+    dependsOn { "core" }
+  }
+}
+
+release {
+  mode = "deterministic"
+  prStrategy = "per-package"
+}
+
+app {
+  releaseBranches {
+    "main"
+    "release/*"
+  }
+}

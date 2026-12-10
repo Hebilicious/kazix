@@ -6,14 +6,14 @@ use indexmap::IndexMap;
 use kazix_core::blocks::compare_versions;
 use kazix_core::cascade::{CascadePlan, resolve_bumps};
 use kazix_core::changelog::{
-    ChangelogMetadata, ReleasePlanOptions, compute_deterministic_release_full,
-    extract_changelog_section, is_unversioned_only_note, latest_changelog_version,
+    ChangelogMetadata, ReleasePlanOptions, compute_release_prs_full, extract_changelog_section,
+    is_unversioned_only_note, latest_changelog_version,
 };
 use kazix_core::check::{ChangeStatus, ChangedFile, level_for, touched_packages};
 use kazix_core::config::{
     AppConfig, BumpLevel, BumpTiming, CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH,
-    Config, ReleaseSource, directory_of, matches_glob, retired_json_config_error,
-    retired_snapshot_config_error,
+    Config, RELEASE_BRANCH_PREFIX, ReleaseBranchTarget, ReleaseSource, directory_of, matches_glob,
+    parse_release_branch, retired_json_config_error, retired_snapshot_config_error,
 };
 use kazix_core::conventional::{CommitRecord, resolve_notes_from_commits};
 use kazix_core::file_commit::FileChange;
@@ -111,6 +111,16 @@ pub struct ReleasedPackageOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleasePrSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    pub branch: String,
+    pub pr_url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bumped_packages: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookResponse {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,6 +131,8 @@ pub struct WebhookResponse {
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bumped_packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<ReleasePrSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_conclusion: Option<CheckRunConclusion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +172,7 @@ fn skipped_webhook(status: &str, reason: &str) -> WebhookResponse {
         pr_url: None,
         branch: None,
         bumped_packages: Vec::new(),
+        prs: Vec::new(),
         check_conclusion: None,
         comment_action: None,
         released: None,
@@ -259,14 +272,17 @@ async fn handle_push_payload(
         return Ok(skipped_webhook("ignored", "branch deletion ignored"));
     }
 
-    let default_ref = format!("refs/heads/{}", payload.repository.default_branch);
-    if payload.git_ref != default_ref {
+    let Some(pushed_branch) = payload.git_ref.strip_prefix("refs/heads/") else {
         return Ok(skipped_webhook(
             "ignored",
-            &format!(
-                "push to {} is not default branch {}",
-                payload.git_ref, payload.repository.default_branch
-            ),
+            &format!("push to {} is not a branch ref", payload.git_ref),
+        ));
+    };
+
+    if pushed_branch.starts_with(&format!("{RELEASE_BRANCH_PREFIX}/")) {
+        return Ok(skipped_webhook(
+            "ignored",
+            "push to kazix release branch ignored",
         ));
     }
 
@@ -292,33 +308,67 @@ async fn handle_push_payload(
         )
         .await?;
 
-    let cfg = match load_repo_config(rt.github, &read_token, owner, repo, &payload.after).await? {
+    let is_default_branch = pushed_branch == payload.repository.default_branch;
+    let policy_ref = if is_default_branch {
+        payload.after.as_str()
+    } else {
+        payload.repository.default_branch.as_str()
+    };
+    let policy_cfg = match load_repo_config(rt.github, &read_token, owner, repo, policy_ref).await?
+    {
         RepoConfigState::Absent => {
             return Ok(skipped_webhook("ignored", "repository has no kazix config"));
         }
         RepoConfigState::Parsed(c) => c,
     };
-
-    if !cfg.app.enabled || !cfg.app.webhook_release_pr {
+    if !policy_cfg.app.enabled || !policy_cfg.app.webhook_release_pr {
         return Ok(skipped_webhook(
             "ignored",
             "app webhook automation is disabled",
         ));
     }
+    if !policy_cfg
+        .app
+        .is_release_branch(pushed_branch, &payload.repository.default_branch)
+    {
+        return Ok(skipped_webhook(
+            "ignored",
+            &format!(
+                "push to {} is not a configured release branch (default: {})",
+                payload.git_ref, payload.repository.default_branch
+            ),
+        ));
+    }
+    let cfg = if is_default_branch {
+        policy_cfg
+    } else {
+        let branch_cfg =
+            match load_repo_config(rt.github, &read_token, owner, repo, &payload.after).await? {
+                RepoConfigState::Absent => {
+                    return Ok(skipped_webhook(
+                        "ignored",
+                        "release branch has no kazix config",
+                    ));
+                }
+                RepoConfigState::Parsed(c) => c,
+            };
+        if !branch_cfg.app.enabled || !branch_cfg.app.webhook_release_pr {
+            return Ok(skipped_webhook(
+                "ignored",
+                "app webhook automation is disabled",
+            ));
+        }
+        branch_cfg
+    };
 
     let Some(base_commit) = rt
         .github
-        .get_ref_commit(
-            &read_token,
-            owner,
-            repo,
-            &format!("heads/{}", payload.repository.default_branch),
-        )
+        .get_ref_commit(&read_token, owner, repo, &format!("heads/{pushed_branch}"))
         .await?
     else {
-        return Err(AppError::NotFound(
-            "default branch ref not found".to_owned(),
-        ));
+        return Err(AppError::NotFound(format!(
+            "release branch ref heads/{pushed_branch} not found"
+        )));
     };
 
     let mut explicit_notes = Vec::new();
@@ -472,8 +522,9 @@ async fn handle_push_payload(
         tags: repo_tags,
         ..Default::default()
     };
-    let computed = compute_deterministic_release_full(
+    let release_prs = compute_release_prs_full(
         &cfg,
+        pushed_branch,
         |p| file_cache.get(p).cloned().flatten(),
         &notes,
         &today,
@@ -482,7 +533,7 @@ async fn handle_push_payload(
     )
     .map_err(|errs| AppError::BadRequest(errs.join("; ")))?;
 
-    if !computed.plan.has_release {
+    if release_prs.is_empty() {
         return Ok(skipped_webhook("noop", "no versioned package bumps due"));
     }
 
@@ -496,116 +547,125 @@ async fn handle_push_payload(
         )
         .await?;
 
-    let release_branch = format!("kazix-release/{}", payload.repository.default_branch);
-    let existing_release_ref = rt
-        .github
-        .get_ref_commit(&token, owner, repo, &format!("heads/{release_branch}"))
-        .await?;
+    let mut summaries = Vec::with_capacity(release_prs.len());
+    let mut bumped_packages = Vec::new();
+    for pr_plan in release_prs {
+        let release_branch = pr_plan.branch;
+        let computed = pr_plan.release;
+        let existing_release_ref = rt
+            .github
+            .get_ref_commit(&token, owner, repo, &format!("heads/{release_branch}"))
+            .await?;
 
-    let mut tree_updates = Vec::with_capacity(computed.changes.len());
-    for change in &computed.changes {
-        match change {
-            FileChange::Write { path, text } => {
-                let blob_sha = rt.github.create_blob(&token, owner, repo, text).await?;
-                tree_updates.push(TreeUpdateEntry {
-                    path: path.clone(),
-                    mode: "100644".to_owned(),
-                    kind: "blob".to_owned(),
-                    sha: Some(blob_sha),
-                });
-            }
-            FileChange::Remove { path } => {
-                tree_updates.push(TreeUpdateEntry {
-                    path: path.clone(),
-                    mode: "100644".to_owned(),
-                    kind: "blob".to_owned(),
-                    sha: None,
-                });
+        let mut tree_updates = Vec::with_capacity(computed.changes.len());
+        for change in &computed.changes {
+            match change {
+                FileChange::Write { path, text } => {
+                    let blob_sha = rt.github.create_blob(&token, owner, repo, text).await?;
+                    tree_updates.push(TreeUpdateEntry {
+                        path: path.clone(),
+                        mode: "100644".to_owned(),
+                        kind: "blob".to_owned(),
+                        sha: Some(blob_sha),
+                    });
+                }
+                FileChange::Remove { path } => {
+                    tree_updates.push(TreeUpdateEntry {
+                        path: path.clone(),
+                        mode: "100644".to_owned(),
+                        kind: "blob".to_owned(),
+                        sha: None,
+                    });
+                }
             }
         }
+
+        let new_tree = rt
+            .github
+            .create_tree(&token, owner, repo, &base_commit.tree_sha, tree_updates)
+            .await?;
+        let new_commit = rt
+            .github
+            .create_commit(
+                &token,
+                owner,
+                repo,
+                &computed.pr_title,
+                &new_tree,
+                vec![base_commit.sha.clone()],
+            )
+            .await?;
+
+        rt.github
+            .upsert_branch_ref(
+                &token,
+                owner,
+                repo,
+                &release_branch,
+                &new_commit,
+                existing_release_ref.is_some(),
+            )
+            .await?;
+
+        let pr = match rt
+            .github
+            .find_open_pr(&token, owner, repo, owner, &release_branch, pushed_branch)
+            .await?
+        {
+            Some(existing) => {
+                rt.github
+                    .update_pr(
+                        &token,
+                        owner,
+                        repo,
+                        existing.number,
+                        &computed.pr_title,
+                        &computed.pr_body,
+                    )
+                    .await?
+            }
+            None => {
+                rt.github
+                    .create_pr(
+                        &token,
+                        owner,
+                        repo,
+                        CreatePrRequest {
+                            head: &release_branch,
+                            base: pushed_branch,
+                            title: &computed.pr_title,
+                            body: &computed.pr_body,
+                        },
+                    )
+                    .await?
+            }
+        };
+
+        let pr_bumped: Vec<String> = computed
+            .plan
+            .packages
+            .into_iter()
+            .map(|p| p.package)
+            .collect();
+        bumped_packages.extend(pr_bumped.iter().cloned());
+        summaries.push(ReleasePrSummary {
+            package: pr_plan.package,
+            branch: release_branch,
+            pr_url: pr.url,
+            bumped_packages: pr_bumped,
+        });
     }
 
-    let new_tree = rt
-        .github
-        .create_tree(&token, owner, repo, &base_commit.tree_sha, tree_updates)
-        .await?;
-    let new_commit = rt
-        .github
-        .create_commit(
-            &token,
-            owner,
-            repo,
-            &computed.pr_title,
-            &new_tree,
-            vec![base_commit.sha],
-        )
-        .await?;
-
-    rt.github
-        .upsert_branch_ref(
-            &token,
-            owner,
-            repo,
-            &release_branch,
-            &new_commit,
-            existing_release_ref.is_some(),
-        )
-        .await?;
-
-    let pr = match rt
-        .github
-        .find_open_pr(
-            &token,
-            owner,
-            repo,
-            owner,
-            &release_branch,
-            &payload.repository.default_branch,
-        )
-        .await?
-    {
-        Some(existing) => {
-            rt.github
-                .update_pr(
-                    &token,
-                    owner,
-                    repo,
-                    existing.number,
-                    &computed.pr_title,
-                    &computed.pr_body,
-                )
-                .await?
-        }
-        None => {
-            rt.github
-                .create_pr(
-                    &token,
-                    owner,
-                    repo,
-                    CreatePrRequest {
-                        head: &release_branch,
-                        base: &payload.repository.default_branch,
-                        title: &computed.pr_title,
-                        body: &computed.pr_body,
-                    },
-                )
-                .await?
-        }
-    };
-
-    let bumped_packages = computed
-        .plan
-        .packages
-        .into_iter()
-        .map(|p| p.package)
-        .collect();
+    let first_pr_url = summaries.first().map(|p| p.pr_url.clone());
+    let first_branch = summaries.first().map(|p| p.branch.clone());
 
     Ok(WebhookResponse {
         status: "updated".to_owned(),
         reason: None,
-        pr_url: Some(pr.url),
-        branch: Some(release_branch),
+        pr_url: first_pr_url,
+        branch: first_branch,
         bumped_packages,
+        prs: summaries,
         check_conclusion: None,
         comment_action: None,
         released: None,
@@ -632,20 +692,20 @@ async fn handle_pull_request_payload(
 
     if payload.action == "closed" {
         let pr = &payload.pull_request;
-        let expected_branch = format!("kazix-release/{}", pr.base.ref_name);
         if !pr.merged {
             return Ok(skipped_webhook(
                 "ignored",
                 "closed pull request was not merged",
             ));
         }
-        if pr.head.ref_name != expected_branch {
+        let Some(release_target) = parse_release_branch(&pr.head.ref_name, &pr.base.ref_name)
+        else {
             return Ok(skipped_webhook(
                 "ignored",
                 "merged pull request is not a kazix release PR",
             ));
-        }
-        return handle_merged_release_pr(rt, &payload).await;
+        };
+        return handle_merged_release_pr(rt, &payload, release_target).await;
     }
 
     if !matches!(
@@ -776,6 +836,7 @@ async fn handle_pull_request_payload(
         pr_url: pr.html_url.clone(),
         branch: Some(pr.head.ref_name.clone()),
         bumped_packages: eval.bumped_packages,
+        prs: Vec::new(),
         check_conclusion,
         comment_action,
         released: None,
@@ -795,6 +856,7 @@ struct MergedReleaseTarget {
 async fn handle_merged_release_pr(
     rt: &AppRuntime<'_>,
     payload: &PullRequestWebhookPayload,
+    release_target: ReleaseBranchTarget<'_>,
 ) -> Result<WebhookResponse, AppError> {
     let owner = &payload.repository.owner.login;
     let repo = &payload.repository.name;
@@ -839,8 +901,22 @@ async fn handle_merged_release_pr(
         ));
     }
 
+    if let ReleaseBranchTarget::Package(target_pkg) = release_target
+        && !cfg.packages.contains_key(target_pkg)
+    {
+        return Ok(skipped_webhook(
+            "ignored",
+            &format!("merged pull request branch does not match configured package {target_pkg}"),
+        ));
+    }
+
     let mut version_file_paths: BTreeSet<String> = BTreeSet::new();
-    for pkg in cfg.packages.values() {
+    for (name, pkg) in &cfg.packages {
+        if let ReleaseBranchTarget::Package(target_pkg) = release_target
+            && name != target_pkg
+        {
+            continue;
+        }
         if let Some(ver) = &pkg.version {
             for vf in &ver.files {
                 version_file_paths.insert(vf.path().to_owned());
@@ -869,6 +945,11 @@ async fn handle_merged_release_pr(
 
     let mut bumped: IndexMap<String, String> = IndexMap::new();
     for (name, pkg) in &cfg.packages {
+        if let ReleaseBranchTarget::Package(target_pkg) = release_target
+            && name != target_pkg
+        {
+            continue;
+        }
         if pkg.version.is_none() {
             continue;
         }
@@ -1076,6 +1157,7 @@ async fn handle_merged_release_pr(
         pr_url: pr.html_url.clone(),
         branch: Some(pr.head.ref_name.clone()),
         bumped_packages: bumped.keys().cloned().collect(),
+        prs: Vec::new(),
         check_conclusion: None,
         comment_action: None,
         released: Some(!is_noop),
@@ -1192,7 +1274,11 @@ async fn evaluate_pull_request(
     }
 
     let releases_dir = directory_of(&cfg.releases);
-    let is_kazix_release_branch = pr.head.ref_name == format!("kazix-release/{}", pr.base.ref_name);
+    let is_kazix_release_branch = match parse_release_branch(&pr.head.ref_name, &pr.base.ref_name) {
+        Some(ReleaseBranchTarget::Combined) => true,
+        Some(ReleaseBranchTarget::Package(pkg)) => cfg.packages.contains_key(pkg),
+        None => false,
+    };
     let adds_release_file = changed
         .iter()
         .any(|f| f.status != ChangeStatus::Deleted && f.path.starts_with(&releases_dir));

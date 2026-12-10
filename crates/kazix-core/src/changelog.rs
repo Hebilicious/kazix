@@ -9,14 +9,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::blocks::compare_versions;
 use crate::cascade::{DependencyUpdate, ResolveOptions, resolve_bumps_with};
-use crate::config::{BumpLevel, BumpTiming, Config, ReleaseMode, VersionFile, VersionGroupMode};
+use crate::config::{
+    BumpLevel, BumpTiming, Config, PrStrategy, ReleaseMode, VersionFile, VersionGroupMode,
+    combined_release_branch, package_release_branch,
+};
 use crate::conventional::is_virtual_note_name;
 use crate::file_commit::FileChange;
-use crate::notes::{Note, NoteKind, note_path_of};
+use crate::notes::{Note, NoteDocument, NoteKind, note_path_of, serialize_note_doc};
 use crate::release::{Release, release_path_for};
 use crate::template::{CompiledTemplate, TemplateContext, TemplateSchema};
 use crate::versions::{
-    manifest_dependency_updates, package_version_with_tags, parse_semver, write_version,
+    manifest_dependency_updates, manifest_package_names, package_version_with_tags, parse_semver,
+    rewrite_manifest_dependencies, write_version,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -101,6 +105,13 @@ pub struct ComputedRelease {
     pub changes: Vec<FileChange>,
     pub pr_title: String,
     pub pr_body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputedReleasePr {
+    pub package: Option<String>,
+    pub branch: String,
+    pub release: ComputedRelease,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1100,6 +1111,177 @@ where
     )
 }
 
+struct StagePackageContext<'a> {
+    config: &'a Config,
+    display_names: &'a IndexMap<String, String>,
+    note_map: &'a IndexMap<&'a str, &'a Note>,
+    internal_refs: &'a [&'a Note],
+    date: &'a str,
+    repo_url: Option<&'a str>,
+    metadata: &'a ChangelogMetadata,
+    changelog_template: Option<&'a str>,
+}
+
+struct StagedPackageRelease {
+    section: String,
+    dep_updates: Vec<DependencyUpdate>,
+    pr_ctx: TemplateContext,
+}
+
+fn stage_package_release_writes<F>(
+    ctx: &StagePackageContext<'_>,
+    pkg_plan: &PlannedPackageRelease,
+    is_carrier: bool,
+    read_file: &mut F,
+    changes_by_path: &mut IndexMap<String, FileChange>,
+    problems: &mut Vec<String>,
+) -> Option<StagedPackageRelease>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let pkg_cfg = &ctx.config.packages[&pkg_plan.package];
+    let display_name = ctx
+        .display_names
+        .get(&pkg_plan.package)
+        .map(String::as_str)
+        .unwrap_or(&pkg_plan.package);
+
+    if let Some(version_cfg) = &pkg_cfg.version {
+        for vf in &version_cfg.files {
+            let current_text = match changes_by_path.get(vf.path()) {
+                Some(FileChange::Write { text, .. }) => Some(text.clone()),
+                Some(FileChange::Remove { .. }) => None,
+                None => read_file(vf.path()),
+            };
+            let Some(text) = current_text else {
+                problems.push(format!("{} does not exist", vf.path()));
+                continue;
+            };
+            match write_version(vf, &text, &pkg_plan.next_version) {
+                Ok(updated) => {
+                    changes_by_path.insert(
+                        vf.path().to_owned(),
+                        FileChange::Write {
+                            path: vf.path().to_owned(),
+                            text: updated,
+                        },
+                    );
+                }
+                Err(err) => problems.push(err),
+            }
+        }
+    }
+
+    let pkg_notes: Vec<&Note> = pkg_plan
+        .notes
+        .iter()
+        .filter_map(|name| ctx.note_map.get(name.as_str()).copied())
+        .collect();
+    let dep_updates: Vec<DependencyUpdate> = pkg_plan
+        .updated_dependencies
+        .iter()
+        .filter_map(|s| {
+            s.rsplit_once('@').map(|(p, v)| DependencyUpdate {
+                package: p.to_owned(),
+                version: v.to_owned(),
+            })
+        })
+        .collect();
+    let pkg_internals = if is_carrier { ctx.internal_refs } else { &[] };
+
+    let section = match render_deterministic_section_with_options(&DeterministicSectionInput {
+        package: &pkg_plan.package,
+        display_name,
+        version: &pkg_plan.next_version,
+        previous_version: Some(&pkg_plan.current_version),
+        date: ctx.date,
+        tag: Some(&pkg_plan.tag),
+        notes: &pkg_notes,
+        internal_notes: pkg_internals,
+        updated_dependencies: &dep_updates,
+        display_names: ctx.display_names,
+        metadata: ctx.metadata,
+        template: ctx.changelog_template,
+    }) {
+        Ok(rendered) => rendered,
+        Err(err) => {
+            problems.push(format!("release.templates.changelog: {err}"));
+            return None;
+        }
+    };
+
+    if let Some(cl_path) = pkg_plan.changelog_path.as_deref() {
+        let existing = match changes_by_path.get(cl_path) {
+            Some(FileChange::Write { text, .. }) => Some(text.clone()),
+            _ => read_file(cl_path),
+        };
+        let updated_cl = upsert_changelog(
+            existing.as_deref(),
+            display_name,
+            &pkg_plan.next_version,
+            &section,
+        );
+        changes_by_path.insert(
+            cl_path.to_owned(),
+            FileChange::Write {
+                path: cl_path.to_owned(),
+                text: updated_cl,
+            },
+        );
+    }
+
+    let previous_tag = ctx.metadata.previous_tags.get(&pkg_plan.package).cloned();
+    let compare_url = match (ctx.repo_url, previous_tag.as_deref()) {
+        (Some(repo), Some(prev)) if prev != pkg_plan.tag => {
+            Some(format!("{repo}/compare/{prev}...{}", pkg_plan.tag))
+        }
+        _ => None,
+    };
+    let pr_ctx = TemplateContext::new()
+        .text("package", &pkg_plan.package)
+        .text("display_name", display_name)
+        .text("current_version", &pkg_plan.current_version)
+        .text("version", &pkg_plan.next_version)
+        .text("bump", pkg_plan.bump.as_str())
+        .text("tag", &pkg_plan.tag)
+        .opt_text("previous_tag", previous_tag)
+        .opt_text("compare_url", compare_url)
+        .text("section", &section);
+
+    Some(StagedPackageRelease {
+        section,
+        dep_updates,
+        pr_ctx,
+    })
+}
+
+fn render_pr_body_with_template(
+    pr_body_template: Option<&str>,
+    date: &str,
+    repo_url: Option<String>,
+    pr_title: &str,
+    pr_package_ctxs: Vec<TemplateContext>,
+    fallback: String,
+) -> Result<String, Vec<String>> {
+    let Some(tpl_src) = pr_body_template else {
+        return Ok(fallback);
+    };
+    let compiled = validate_pr_body_template(tpl_src)
+        .map_err(|err| vec![format!("release.templates.prBody: {err}")])?;
+    let ctx = TemplateContext::new()
+        .text("date", date)
+        .opt_text("repository_url", repo_url)
+        .text("pr_title", pr_title)
+        .text("package_count", pr_package_ctxs.len().to_string())
+        .list("packages", pr_package_ctxs);
+    let rendered = compiled.render(&ctx);
+    Ok(if rendered.ends_with('\n') {
+        rendered
+    } else {
+        format!("{rendered}\n")
+    })
+}
+
 pub fn compute_deterministic_release_full<F>(
     config: &Config,
     mut read_file: F,
@@ -1166,125 +1348,36 @@ where
     let mut pr_package_ctxs = Vec::new();
     let mut problems = Vec::new();
 
+    let stage_ctx = StagePackageContext {
+        config,
+        display_names: &display_names,
+        note_map: &note_map,
+        internal_refs: &internal_refs,
+        date,
+        repo_url: repo_url.as_deref(),
+        metadata,
+        changelog_template,
+    };
+
     for pkg_plan in &plan.packages {
-        let pkg_cfg = &config.packages[&pkg_plan.package];
         let display_name = display_names
             .get(&pkg_plan.package)
             .map(String::as_str)
             .unwrap_or(&pkg_plan.package);
-
-        if let Some(version_cfg) = &pkg_cfg.version {
-            for vf in &version_cfg.files {
-                let current_text = match changes_by_path.get(vf.path()) {
-                    Some(FileChange::Write { text, .. }) => Some(text.clone()),
-                    Some(FileChange::Remove { .. }) => None,
-                    None => read_file(vf.path()),
-                };
-                let Some(text) = current_text else {
-                    problems.push(format!("{} does not exist", vf.path()));
-                    continue;
-                };
-                match write_version(vf, &text, &pkg_plan.next_version) {
-                    Ok(updated) => {
-                        changes_by_path.insert(
-                            vf.path().to_owned(),
-                            FileChange::Write {
-                                path: vf.path().to_owned(),
-                                text: updated,
-                            },
-                        );
-                    }
-                    Err(err) => problems.push(err),
-                }
-            }
-        }
-
-        let pkg_notes: Vec<&Note> = pkg_plan
-            .notes
-            .iter()
-            .filter_map(|name| note_map.get(name.as_str()).copied())
-            .collect();
-        let dep_updates: Vec<DependencyUpdate> = pkg_plan
-            .updated_dependencies
-            .iter()
-            .filter_map(|s| {
-                s.rsplit_once('@').map(|(p, v)| DependencyUpdate {
-                    package: p.to_owned(),
-                    version: v.to_owned(),
-                })
-            })
-            .collect();
-        let pkg_internals = if carrier == Some(pkg_plan.package.as_str()) {
-            &internal_refs[..]
-        } else {
-            &[]
+        let Some(staged) = stage_package_release_writes(
+            &stage_ctx,
+            pkg_plan,
+            carrier == Some(pkg_plan.package.as_str()),
+            &mut read_file,
+            &mut changes_by_path,
+            &mut problems,
+        ) else {
+            continue;
         };
-
-        let section = match render_deterministic_section_with_options(&DeterministicSectionInput {
-            package: &pkg_plan.package,
-            display_name,
-            version: &pkg_plan.next_version,
-            previous_version: Some(&pkg_plan.current_version),
-            date,
-            tag: Some(&pkg_plan.tag),
-            notes: &pkg_notes,
-            internal_notes: pkg_internals,
-            updated_dependencies: &dep_updates,
-            display_names: &display_names,
-            metadata,
-            template: changelog_template,
-        }) {
-            Ok(rendered) => rendered,
-            Err(err) => {
-                problems.push(format!("release.templates.changelog: {err}"));
-                continue;
-            }
-        };
-
-        let cl_path = pkg_plan.changelog_path.as_deref().unwrap_or("CHANGELOG.md");
-        if pkg_plan.changelog_path.is_some() {
-            let existing = match changes_by_path.get(cl_path) {
-                Some(FileChange::Write { text, .. }) => Some(text.clone()),
-                _ => read_file(cl_path),
-            };
-            let updated_cl = upsert_changelog(
-                existing.as_deref(),
-                display_name,
-                &pkg_plan.next_version,
-                &section,
-            );
-            changes_by_path.insert(
-                cl_path.to_owned(),
-                FileChange::Write {
-                    path: cl_path.to_owned(),
-                    text: updated_cl,
-                },
-            );
-        }
-
-        let previous_tag = metadata.previous_tags.get(&pkg_plan.package).cloned();
-        let compare_url = match (repo_url.as_deref(), previous_tag.as_deref()) {
-            (Some(repo), Some(prev)) if prev != pkg_plan.tag => {
-                Some(format!("{repo}/compare/{prev}...{}", pkg_plan.tag))
-            }
-            _ => None,
-        };
-        pr_package_ctxs.push(
-            TemplateContext::new()
-                .text("package", &pkg_plan.package)
-                .text("display_name", display_name)
-                .text("current_version", &pkg_plan.current_version)
-                .text("version", &pkg_plan.next_version)
-                .text("bump", pkg_plan.bump.as_str())
-                .text("tag", &pkg_plan.tag)
-                .opt_text("previous_tag", previous_tag)
-                .opt_text("compare_url", compare_url)
-                .text("section", &section),
-        );
-
+        pr_package_ctxs.push(staged.pr_ctx);
         pr_sections.push(format!(
             "### {} ({})\n\n{}",
-            display_name, pkg_plan.tag, section
+            display_name, pkg_plan.tag, staged.section
         ));
     }
 
@@ -1335,24 +1428,14 @@ where
         format!("Release {}", summary.join(", "))
     };
 
-    let pr_body = if let Some(tpl_src) = pr_body_template {
-        let compiled = validate_pr_body_template(tpl_src)
-            .map_err(|err| vec![format!("release.templates.prBody: {err}")])?;
-        let ctx = TemplateContext::new()
-            .text("date", date)
-            .opt_text("repository_url", repo_url)
-            .text("pr_title", &pr_title)
-            .text("package_count", plan.packages.len().to_string())
-            .list("packages", pr_package_ctxs);
-        let rendered = compiled.render(&ctx);
-        if rendered.ends_with('\n') {
-            rendered
-        } else {
-            format!("{rendered}\n")
-        }
-    } else {
-        format!("## Releases\n\n{}\n", pr_sections.join("\n\n"))
-    };
+    let pr_body = render_pr_body_with_template(
+        pr_body_template,
+        date,
+        repo_url,
+        &pr_title,
+        pr_package_ctxs,
+        format!("## Releases\n\n{}\n", pr_sections.join("\n\n")),
+    )?;
 
     Ok(ComputedRelease {
         plan,
@@ -1360,6 +1443,315 @@ where
         pr_title,
         pr_body,
     })
+}
+
+pub fn compute_release_prs<F>(
+    config: &Config,
+    base_branch: &str,
+    read_file: F,
+    pending_notes: &[Note],
+    date: &str,
+) -> Result<Vec<ComputedReleasePr>, Vec<String>>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    compute_release_prs_full(
+        config,
+        base_branch,
+        read_file,
+        pending_notes,
+        date,
+        &ReleasePlanOptions::default(),
+        &ChangelogMetadata::default(),
+    )
+}
+
+pub fn compute_release_prs_full<F>(
+    config: &Config,
+    base_branch: &str,
+    mut read_file: F,
+    pending_notes: &[Note],
+    date: &str,
+    options: &ReleasePlanOptions,
+    metadata: &ChangelogMetadata,
+) -> Result<Vec<ComputedReleasePr>, Vec<String>>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    if config.release.pr_strategy == PrStrategy::Combined {
+        let computed = compute_deterministic_release_full(
+            config,
+            read_file,
+            pending_notes,
+            date,
+            options,
+            metadata,
+        )?;
+        if !computed.plan.has_release {
+            return Ok(Vec::new());
+        }
+        return Ok(vec![ComputedReleasePr {
+            package: None,
+            branch: combined_release_branch(base_branch),
+            release: computed,
+        }]);
+    }
+
+    let effective_tags = if !options.tags.is_empty() {
+        options.tags.clone()
+    } else {
+        metadata.previous_tags.values().cloned().collect()
+    };
+    let plan_opts = ReleasePlanOptions {
+        mode_override: Some(ReleaseMode::Deterministic),
+        prerelease: options.prerelease.clone(),
+        graduate: options.graduate,
+        snapshot: options.snapshot.clone(),
+        version_overrides: options.version_overrides.clone(),
+        tags: effective_tags,
+    };
+    let full_plan = plan_release_with(config, &mut read_file, pending_notes, &plan_opts)?;
+    if !full_plan.has_release {
+        return Ok(Vec::new());
+    }
+
+    let display_names = resolve_display_names(config, &mut read_file);
+    let changelog_template = config
+        .release
+        .templates
+        .as_ref()
+        .and_then(|t| t.changelog.as_deref());
+    let pr_body_template = config
+        .release
+        .templates
+        .as_ref()
+        .and_then(|t| t.pr_body.as_deref());
+    let repo_url = metadata
+        .repository_url
+        .as_deref()
+        .and_then(normalize_repository_url);
+
+    let note_map: IndexMap<&str, &Note> =
+        pending_notes.iter().map(|n| (n.name.as_str(), n)).collect();
+    let internal_refs: Vec<&Note> = full_plan
+        .internal_notes
+        .iter()
+        .filter_map(|name| note_map.get(name.as_str()).copied())
+        .collect();
+    let released_set: BTreeSet<&str> = full_plan
+        .packages
+        .iter()
+        .map(|p| p.package.as_str())
+        .collect();
+    let carrier = internal_notes_carrier(config, &released_set);
+
+    let mut prs = Vec::with_capacity(full_plan.packages.len());
+    let mut problems = Vec::new();
+
+    let stage_ctx = StagePackageContext {
+        config,
+        display_names: &display_names,
+        note_map: &note_map,
+        internal_refs: &internal_refs,
+        date,
+        repo_url: repo_url.as_deref(),
+        metadata,
+        changelog_template,
+    };
+
+    for pkg_plan in &full_plan.packages {
+        let pkg_cfg = &config.packages[&pkg_plan.package];
+        let display_name = display_names
+            .get(&pkg_plan.package)
+            .map(String::as_str)
+            .unwrap_or(&pkg_plan.package);
+        let is_carrier = carrier == Some(pkg_plan.package.as_str());
+
+        let mut changes_by_path: IndexMap<String, FileChange> = IndexMap::new();
+        let Some(staged) = stage_package_release_writes(
+            &stage_ctx,
+            pkg_plan,
+            is_carrier,
+            &mut read_file,
+            &mut changes_by_path,
+            &mut problems,
+        ) else {
+            continue;
+        };
+        let StagedPackageRelease {
+            section,
+            dep_updates,
+            pr_ctx: pkg_ctx,
+        } = staged;
+
+        if !dep_updates.is_empty()
+            && let Some(version_cfg) = &pkg_cfg.version
+        {
+            let mut dep_aliases: IndexMap<String, String> = IndexMap::new();
+            for dep in &dep_updates {
+                for alias in manifest_package_names(config, &dep.package, &mut read_file) {
+                    dep_aliases.insert(alias, dep.version.clone());
+                }
+            }
+            for vf in &version_cfg.files {
+                let path = vf.path();
+                let current_text = match changes_by_path.get(path) {
+                    Some(FileChange::Write { text, .. }) => Some(text.clone()),
+                    Some(FileChange::Remove { .. }) => None,
+                    None => read_file(path),
+                };
+                if let Some(text) = current_text {
+                    match rewrite_manifest_dependencies(path, &text, &dep_aliases) {
+                        Ok(Some(updated)) => {
+                            changes_by_path.insert(
+                                path.to_owned(),
+                                FileChange::Write {
+                                    path: path.to_owned(),
+                                    text: updated,
+                                },
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(err) => problems.push(format!("{path}: {err}")),
+                    }
+                }
+            }
+        }
+
+        let mut pkg_consumed_notes = Vec::new();
+        for note in pending_notes {
+            if is_virtual_note_name(&note.name) {
+                continue;
+            }
+            if is_unversioned_only_note(config, note) {
+                if is_carrier {
+                    let path = note_path_of(config, &note.name);
+                    changes_by_path.insert(path.clone(), FileChange::Remove { path });
+                    pkg_consumed_notes.push(note.name.clone());
+                }
+                continue;
+            }
+            let touches_pkg = note.changes.contains_key(&pkg_plan.package)
+                || note.release_as.contains_key(&pkg_plan.package);
+            if !touches_pkg {
+                continue;
+            }
+            let remaining_changes: IndexMap<String, BumpLevel> = note
+                .changes
+                .iter()
+                .filter(|(k, _)| k.as_str() != pkg_plan.package)
+                .map(|(k, v)| (k.clone(), *v))
+                .collect();
+            let remaining_release_as: IndexMap<String, String> = note
+                .release_as
+                .iter()
+                .filter(|(k, _)| k.as_str() != pkg_plan.package)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let other_versioned_remains = remaining_changes
+                .keys()
+                .chain(remaining_release_as.keys())
+                .any(|other| {
+                    config
+                        .packages
+                        .get(other)
+                        .is_some_and(|p| p.version.is_some())
+                });
+            let path = note_path_of(config, &note.name);
+            if other_versioned_remains {
+                let updated_doc = NoteDocument {
+                    summary: note.summary.clone(),
+                    details: note.details.clone(),
+                    kind: note.kind,
+                    changes: remaining_changes,
+                    drops: note.drops.clone(),
+                    release_as: remaining_release_as,
+                };
+                match serialize_note_doc(&updated_doc) {
+                    Ok(text) => {
+                        changes_by_path.insert(path.clone(), FileChange::Write { path, text });
+                    }
+                    Err(err) => problems.push(err),
+                }
+            } else {
+                changes_by_path.insert(path.clone(), FileChange::Remove { path });
+                pkg_consumed_notes.push(note.name.clone());
+            }
+        }
+
+        let pkg_groups: Vec<PlannedGroupRelease> = full_plan
+            .groups
+            .iter()
+            .filter(|g| g.packages.contains(&pkg_plan.package))
+            .map(|g| PlannedGroupRelease {
+                group: g.group.clone(),
+                mode: g.mode,
+                version: pkg_plan.next_version.clone(),
+                tag: config.group_tag_for(&g.group, &pkg_plan.next_version),
+                packages: vec![pkg_plan.package.clone()],
+            })
+            .collect();
+
+        let mut pkg_tags = Vec::new();
+        let suppressed_by_group = pkg_plan
+            .group
+            .as_deref()
+            .and_then(|g| config.groups.get(g))
+            .is_some_and(|grp| grp.replace_package_tags && grp.tag.is_some());
+        if !suppressed_by_group {
+            pkg_tags.push(pkg_plan.tag.clone());
+        }
+        for grp in &pkg_groups {
+            if let Some(tag) = &grp.tag
+                && !pkg_tags.contains(tag)
+            {
+                pkg_tags.push(tag.clone());
+            }
+        }
+
+        let pr_title = format!("Release {display_name} {}", pkg_plan.next_version);
+        let pr_body = render_pr_body_with_template(
+            pr_body_template,
+            date,
+            repo_url.clone(),
+            &pr_title,
+            vec![pkg_ctx],
+            format!(
+                "## Releases\n\n### {} ({})\n\n{}\n",
+                display_name, pkg_plan.tag, section
+            ),
+        )?;
+
+        let pkg_release_plan = ReleasePlan {
+            has_release: true,
+            packages: vec![pkg_plan.clone()],
+            groups: pkg_groups,
+            tags: pkg_tags,
+            internal_notes: if is_carrier {
+                full_plan.internal_notes.clone()
+            } else {
+                Vec::new()
+            },
+            consumed_notes: pkg_consumed_notes,
+        };
+
+        prs.push(ComputedReleasePr {
+            package: Some(pkg_plan.package.clone()),
+            branch: package_release_branch(base_branch, &pkg_plan.package),
+            release: ComputedRelease {
+                plan: pkg_release_plan,
+                changes: changes_by_path.into_values().collect(),
+                pr_title,
+                pr_body,
+            },
+        });
+    }
+
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
+    Ok(prs)
 }
 
 /// Extract the body of a `## [<version>]` or `## <version>` section from a changelog.

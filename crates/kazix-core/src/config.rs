@@ -75,6 +75,46 @@ pub enum ReleaseSource {
     NotesOrCommits,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PrStrategy {
+    #[default]
+    Combined,
+    PerPackage,
+}
+
+impl PrStrategy {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Combined)
+    }
+}
+
+pub const RELEASE_BRANCH_PREFIX: &str = "kazix-release";
+
+pub fn combined_release_branch(base: &str) -> String {
+    format!("{RELEASE_BRANCH_PREFIX}/{base}")
+}
+
+pub fn package_release_branch(base: &str, package: &str) -> String {
+    format!("{RELEASE_BRANCH_PREFIX}/{base}/{package}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseBranchTarget<'a> {
+    Combined,
+    Package(&'a str),
+}
+
+pub fn parse_release_branch<'a>(head: &'a str, base: &str) -> Option<ReleaseBranchTarget<'a>> {
+    let combined = combined_release_branch(base);
+    if head == combined {
+        return Some(ReleaseBranchTarget::Combined);
+    }
+    let prefix = format!("{combined}/");
+    let pkg = head.strip_prefix(&prefix)?;
+    (!pkg.is_empty()).then_some(ReleaseBranchTarget::Package(pkg))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "format", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum VersionFile {
@@ -220,6 +260,8 @@ pub struct ReleaseConfig {
     pub cascade_bump: CascadeBump,
     #[serde(default, skip_serializing_if = "is_false")]
     pub draft: bool,
+    #[serde(default, skip_serializing_if = "PrStrategy::is_default")]
+    pub pr_strategy: PrStrategy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub templates: Option<ReleaseTemplates>,
 }
@@ -249,9 +291,22 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub oidc_token: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub release_branches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_refs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_workflows: Vec<String>,
+}
+
+impl AppConfig {
+    pub fn is_release_branch(&self, branch: &str, default_branch: &str) -> bool {
+        if self.release_branches.is_empty() {
+            return branch == default_branch;
+        }
+        self.release_branches
+            .iter()
+            .any(|pat| pat == branch || matches_glob(branch, pat))
+    }
 }
 
 impl Default for AppConfig {
@@ -260,6 +315,7 @@ impl Default for AppConfig {
             enabled: true,
             webhook_release_pr: true,
             oidc_token: true,
+            release_branches: Vec::new(),
             allowed_refs: Vec::new(),
             allowed_workflows: Vec::new(),
         }
@@ -534,6 +590,17 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
             crate::changelog::validate_pr_body_template(pr_body)
                 .map_err(|err| format!("{source_name}: release.templates.prBody: {err}"))?;
         }
+    }
+
+    if config
+        .app
+        .release_branches
+        .iter()
+        .any(|branch| branch.trim().is_empty())
+    {
+        return Err(format!(
+            "{source_name}: app.releaseBranches must contain non-empty branch names or globs"
+        ));
     }
 
     Ok(())

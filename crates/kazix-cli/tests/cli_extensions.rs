@@ -2191,3 +2191,104 @@ Fix CLI flag parsing when values contain equals signs.
         "{cli_tr_json}"
     );
 }
+
+#[test]
+fn cli_ci_release_pr_supports_per_package_strategy_and_branch_naming() {
+    let config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = (module.npmPackage("packages/cli")) {
+    dependsOn { "core" }
+  }
+}
+
+release {
+  mode = "deterministic"
+  prStrategy = "per-package"
+}
+"#;
+    let env = TestEnv::new(config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"@scope/core","version":"0.1.0"}"#,
+    );
+    env.write(
+        "packages/cli/package.json",
+        r#"{"name":"@scope/cli","version":"0.2.0","dependencies":{"@scope/core":"^0.1.0"}}"#,
+    );
+    env.write(
+        ".kazix/notes/core-feat.json",
+        r#"{"summary":"Add streaming API.","kind":"feature","changes":{"core":"minor"}}"#,
+    );
+    env.write(
+        ".kazix/notes/cli-fix.json",
+        r#"{"summary":"Fix help output.","kind":"fix","changes":{"cli":"patch"}}"#,
+    );
+    env.commit_all("init");
+    env.push_main();
+
+    let dry = env.kazix(&["ci", "release-pr", "--base", "main", "--dry-run"]);
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stdout)
+    );
+    let dry_json: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(dry_json["hasPending"], true);
+    assert_eq!(
+        dry_json["bumpedPackages"],
+        serde_json::json!(["core", "cli"])
+    );
+    assert_eq!(dry_json["prs"].as_array().unwrap().len(), 2);
+    assert_eq!(dry_json["prs"][0]["package"], "core");
+    assert_eq!(dry_json["prs"][0]["branch"], "kazix-release/main/core");
+    assert_eq!(dry_json["prs"][1]["package"], "cli");
+    assert_eq!(dry_json["prs"][1]["branch"], "kazix-release/main/cli");
+
+    let run = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-12-10"]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+    let out: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(out["hasPending"], true);
+    assert_eq!(out["prs"].as_array().unwrap().len(), 2);
+    assert_eq!(out["prs"][0]["branch"], "kazix-release/main/core");
+    assert_eq!(out["prs"][1]["branch"], "kazix-release/main/cli");
+    assert_eq!(env.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+
+    let core_files = env.git(&[
+        "show",
+        "--pretty=",
+        "--name-status",
+        "origin/kazix-release/main/core",
+    ]);
+    assert!(
+        core_files.contains("packages/core/package.json"),
+        "{core_files}"
+    );
+    assert!(
+        !core_files.contains("packages/cli/package.json"),
+        "{core_files}"
+    );
+
+    let cli_files = env.git(&[
+        "show",
+        "--pretty=",
+        "--name-status",
+        "origin/kazix-release/main/cli",
+    ]);
+    assert!(
+        cli_files.contains("packages/cli/package.json"),
+        "{cli_files}"
+    );
+    assert!(
+        !cli_files.contains("packages/core/package.json"),
+        "{cli_files}"
+    );
+}
