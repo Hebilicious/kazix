@@ -525,7 +525,9 @@ impl Repository {
         let output = self
             .git(&["log", "--name-only", "--format=%x1e%H%x1f%B%x1f", &range])
             .map_err(|err| match cutoff {
-                Some(base) => format!("failed reading commits since `{base}`: {err}"),
+                Some(base) => format!(
+                    "failed reading commits since `{base}` (ensure full git history is fetched, e.g. `fetch-depth: 0`, or set `release.bootstrapSha`): {err}"
+                ),
                 None => format!("failed reading commits at `{revision}`: {err}"),
             })?;
         let mut commits = Vec::new();

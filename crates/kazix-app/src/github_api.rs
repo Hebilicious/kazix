@@ -1234,6 +1234,10 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         let base_owned = base_ref.map(str::to_owned);
         let head_owned = head_ref.to_owned();
         Box::pin(async move {
+            const MAX_COMMIT_DETAIL_FETCHES: usize = 50;
+            const COMMIT_LIST_MAX_PAGES: usize = 5;
+            const COMMIT_LIST_PER_PAGE: usize = 100;
+
             #[derive(Deserialize)]
             struct CommitMessage {
                 message: String,
@@ -1247,6 +1251,8 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
             struct CompareCommitsResp {
                 #[serde(default)]
                 commits: Vec<CommitSummary>,
+                #[serde(default)]
+                total_commits: Option<usize>,
             }
             #[derive(Deserialize)]
             struct CommitFile {
@@ -1271,28 +1277,52 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                         None,
                     )
                     .await?;
-                let mut items = parsed
-                    .ok_or_else(|| {
-                        AppError::Upstream(format!(
-                            "GitHub compare {base}...{head_owned} not found"
-                        ))
-                    })?
-                    .commits;
+                let resp = parsed.ok_or_else(|| {
+                    AppError::Upstream(format!("GitHub compare {base}...{head_owned} not found"))
+                })?;
+                if resp
+                    .total_commits
+                    .is_some_and(|total| total > resp.commits.len())
+                {
+                    return Err(AppError::Upstream(format!(
+                        "GitHub compare {base}...{head_owned} truncated ({} of {} commits returned); add explicit release notes or narrow range with release.bootstrapSha",
+                        resp.commits.len(),
+                        resp.total_commits.unwrap_or(resp.commits.len()),
+                    )));
+                }
+                let mut items = resp.commits;
                 items.reverse();
                 items
             } else {
                 let encoded_head = urlencoding::encode(&head_owned);
-                let path = format!("/repos/{owner}/{repo}/commits?sha={encoded_head}&per_page=50");
-                let (_, parsed): (u16, Option<Vec<CommitSummary>>) = self
-                    .github_request::<(), Vec<CommitSummary>>(
-                        HttpMethod::Get,
-                        &path,
-                        Some(&tok),
-                        "application/vnd.github+json",
-                        None,
-                    )
-                    .await?;
-                parsed.unwrap_or_default()
+                let mut all_commits = Vec::new();
+                for page in 1..=COMMIT_LIST_MAX_PAGES {
+                    let path = format!(
+                        "/repos/{owner}/{repo}/commits?sha={encoded_head}&per_page={COMMIT_LIST_PER_PAGE}&page={page}"
+                    );
+                    let (_, parsed): (u16, Option<Vec<CommitSummary>>) = self
+                        .github_request::<(), Vec<CommitSummary>>(
+                            HttpMethod::Get,
+                            &path,
+                            Some(&tok),
+                            "application/vnd.github+json",
+                            None,
+                        )
+                        .await?;
+                    let batch = parsed.unwrap_or_default();
+                    let batch_len = batch.len();
+                    all_commits.extend(batch);
+                    if batch_len < COMMIT_LIST_PER_PAGE {
+                        break;
+                    }
+                    if page == COMMIT_LIST_MAX_PAGES {
+                        return Err(AppError::Upstream(format!(
+                            "commit history at `{head_owned}` exceeds {} commits without a tag or release.bootstrapSha cutoff",
+                            COMMIT_LIST_MAX_PAGES * COMMIT_LIST_PER_PAGE,
+                        )));
+                    }
+                }
+                all_commits
             };
 
             let mut records = Vec::new();
@@ -1300,8 +1330,10 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                 if parse_conventional_commit(&item.commit.message).is_none() {
                     continue;
                 }
-                if records.len() >= 50 {
-                    break;
+                if records.len() >= MAX_COMMIT_DETAIL_FETCHES {
+                    return Err(AppError::Upstream(format!(
+                        "conventional commits exceed {MAX_COMMIT_DETAIL_FETCHES} unreleased commits; create a release or set release.bootstrapSha"
+                    )));
                 }
                 let detail_path = format!("/repos/{owner}/{repo}/commits/{}", item.sha);
                 let (_, detail): (u16, Option<CommitDetailResp>) = self

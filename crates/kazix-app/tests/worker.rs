@@ -1791,3 +1791,58 @@ release {
         "{cl}"
     );
 }
+
+#[tokio::test]
+async fn rest_client_list_commits_since_paginates_and_rejects_over_cap() {
+    let make_commit = |i: usize, conventional: bool| {
+        let msg = if conventional {
+            format!("feat: item {i}")
+        } else {
+            format!("chore: skip {i}")
+        };
+        serde_json::json!({ "sha": format!("sha-{i}"), "commit": { "message": msg } })
+    };
+    let mut responses = BTreeMap::new();
+    let page1: Vec<_> = (0..100).map(|i| make_commit(i, i < 50)).collect();
+    responses.insert(
+        "https://api.github.com/repos/Hebilicious/kazix/commits?sha=main&per_page=100&page=1"
+            .to_owned(),
+        HttpResponse {
+            status: 200,
+            body: serde_json::to_string(&page1).unwrap(),
+        },
+    );
+    responses.insert(
+        "https://api.github.com/repos/Hebilicious/kazix/commits?sha=main&per_page=100&page=2"
+            .to_owned(),
+        HttpResponse {
+            status: 200,
+            body: serde_json::to_string(&[make_commit(100, true)]).unwrap(),
+        },
+    );
+    for i in 0..50 {
+        responses.insert(
+            format!("https://api.github.com/repos/Hebilicious/kazix/commits/sha-{i}"),
+            HttpResponse {
+                status: 200,
+                body: serde_json::json!({ "files": [{ "filename": "packages/core/src/lib.rs" }] })
+                    .to_string(),
+            },
+        );
+    }
+
+    let client = GitHubRestClient::with_transport(MockHttpTransport {
+        state: Arc::new(Mutex::new(MockHttpState {
+            responses,
+            recorded: Vec::new(),
+        })),
+    });
+    let err = client
+        .list_commits_since("tok", "Hebilicious", "kazix", None, "main")
+        .await
+        .unwrap_err();
+    match err {
+        AppError::Upstream(msg) => assert!(msg.contains("50"), "{msg}"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}

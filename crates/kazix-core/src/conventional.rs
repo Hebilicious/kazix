@@ -60,11 +60,7 @@ fn trailing_pr_regex() -> &'static Regex {
 
 fn is_noise_trailer(line: &str) -> bool {
     let lower = line.trim_start().to_ascii_lowercase();
-    lower.starts_with("signed-off-by:")
-        || lower.starts_with("co-authored-by:")
-        || lower.starts_with("reviewed-by:")
-        || lower.starts_with("acked-by:")
-        || lower.starts_with("refs:")
+    lower.starts_with("signed-off-by:") || lower.starts_with("co-authored-by:")
 }
 
 pub fn parse_conventional_commit(message: &str) -> Option<ParsedConventionalCommit> {
@@ -299,7 +295,8 @@ pub fn resolve_notes_from_history(
             .or(config.release.bootstrap_sha.as_deref());
         let slice = slice_commits_since(commits_newest_first, cutoff).ok_or_else(|| {
             format!(
-                "cutoff commit `{}` for package `{pkg_name}` was not found in commit history",
+                "cutoff commit `{}` for package `{pkg_name}` was not found in commit history \
+                 (ensure full git history is fetched, e.g. `fetch-depth: 0`, or set `release.bootstrapSha`)",
                 cutoff.unwrap_or_default()
             )
         })?;
