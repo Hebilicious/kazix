@@ -6,6 +6,9 @@ use std::process::Command;
 
 use indexmap::IndexMap;
 
+use crate::changelog::{
+    ChangelogMetadata, NoteMetadata, extract_pr_number, normalize_repository_url,
+};
 use crate::check::{BranchCheckOutcome, BranchView, ChangeStatus, ChangedFile, check_branch};
 use crate::config::{
     CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH, Config, directory_of,
@@ -444,6 +447,64 @@ impl Repository {
         }
         files.sort();
         Ok(files)
+    }
+
+    pub fn reachable_tags(&self, revision: &str) -> Vec<String> {
+        self.git(&["tag", "--merged", revision])
+            .map(|out| Self::lines(&out))
+            .unwrap_or_default()
+    }
+
+    pub fn origin_repository_url(&self) -> Option<String> {
+        self.git(&["remote", "get-url", "origin"])
+            .ok()
+            .and_then(|url| normalize_repository_url(&url))
+    }
+
+    pub fn changelog_metadata(&self, config: &Config, notes: &[Note]) -> ChangelogMetadata {
+        let repository_url = self.origin_repository_url();
+        let mut note_metadata = IndexMap::new();
+        for note in notes {
+            let path = note_path_of(config, &note.name);
+            if let Ok(out) = self.git(&[
+                "log",
+                "--diff-filter=A",
+                "--format=%H%x1f%s",
+                "-1",
+                "--",
+                &path,
+            ]) {
+                let trimmed = out.trim();
+                if !trimmed.is_empty() {
+                    let (sha, subject) = trimmed.split_once('\x1f').unwrap_or((trimmed, ""));
+                    if !sha.is_empty() {
+                        note_metadata.insert(
+                            note.name.clone(),
+                            NoteMetadata {
+                                commit: Some(sha.to_owned()),
+                                pr: extract_pr_number(subject),
+                                pr_url: None,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        let tags = self.reachable_tags("HEAD");
+        let mut previous_tags = IndexMap::new();
+        for (pkg_name, pkg_cfg) in &config.packages {
+            if pkg_cfg.version.is_none() {
+                continue;
+            }
+            if let Some(tag) = config.find_latest_package_tag(pkg_name, &tags) {
+                previous_tags.insert(pkg_name.clone(), tag.to_owned());
+            }
+        }
+        ChangelogMetadata {
+            repository_url,
+            note_metadata,
+            previous_tags,
+        }
     }
 }
 

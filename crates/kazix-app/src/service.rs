@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;
 use kazix_core::cascade::{CascadePlan, resolve_bumps};
-use kazix_core::changelog::{compute_deterministic_release, is_unversioned_only_note};
+use kazix_core::changelog::{
+    ChangelogMetadata, compute_deterministic_release_with_metadata, is_unversioned_only_note,
+};
 use kazix_core::check::{ChangeStatus, ChangedFile, level_for, touched_packages};
 use kazix_core::config::{
     AppConfig, BumpLevel, BumpTiming, CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH,
@@ -348,11 +350,16 @@ async fn handle_push_payload(
     }
 
     let today = format_utc_date(rt.now_secs);
-    let computed = compute_deterministic_release(
+    let metadata = ChangelogMetadata {
+        repository_url: Some(format!("https://github.com/{owner}/{repo}")),
+        ..Default::default()
+    };
+    let computed = compute_deterministic_release_with_metadata(
         &cfg,
         |p| file_cache.get(p).cloned().flatten(),
         &notes,
         &today,
+        &metadata,
     )
     .map_err(|errs| AppError::BadRequest(errs.join("; ")))?;
 

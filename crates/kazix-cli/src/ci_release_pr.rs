@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 use base64::Engine as _;
-use kazix_core::changelog::{compute_deterministic_release, plan_release};
+use kazix_core::changelog::{compute_deterministic_release_with_metadata, plan_release};
 use kazix_core::config::ReleaseMode;
 use kazix_core::file_commit::{FileChange, commit_files};
 use kazix_core::repository::Repository;
@@ -202,11 +202,13 @@ pub fn run_ci_release_pr(
         )]);
     }
 
-    let computed = compute_deterministic_release(
+    let metadata = repo.changelog_metadata(&config, &readings.items);
+    let computed = compute_deterministic_release_with_metadata(
         &config,
         |p| repo.file_in_tree(p),
         &readings.items,
         &release_date,
+        &metadata,
     )?;
 
     let bumped_packages: Vec<String> = computed
