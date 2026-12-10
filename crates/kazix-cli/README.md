@@ -28,6 +28,7 @@ cargo run -p kazix-cli -- --help
 | `kazix versions check` | | Verify all configured version files for every package agree |
 | `kazix versions write` | `kazix version` | Populate branch notes from touched paths and raise branch-bumped versions |
 | `kazix release plan` | | Preview upcoming package bumps, cascades, tags, modes, and folded internal notes |
+| `kazix release init` | | Write empty-body YAML front matter shells for authored releases and optional translation shells |
 | `kazix release accept` | `kazix release` | Bump release versions, sync changelogs and modules, and consume notes |
 | `kazix release-source show` | | Print the source fingerprint for translating an authored release |
 | `kazix app-modules write` | | Generate TypeScript release modules into `release.modules` |
