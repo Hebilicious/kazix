@@ -13,8 +13,9 @@ use kazix_app::crypto::{
 };
 use kazix_app::error::AppError;
 use kazix_app::github_api::{
-    AppEnvConfig, BoxFuture, CreatePrRequest, GitCommitInfo, GitHubClient, JwksProvider,
-    PullRequestInfo, RepoMetadata, RepoTreeEntry, TreeUpdateEntry,
+    AppEnvConfig, BoxFuture, CreatePrRequest, GitCommitInfo, GitHubClient, GitHubRestClient,
+    HttpMethod, HttpResponse, HttpTransport, JwksProvider, PullRequestInfo, RepoMetadata,
+    RepoTreeEntry, TreeUpdateEntry,
 };
 use kazix_app::service::{AppRuntime, handle_oidc_token_exchange, handle_push_webhook};
 use rsa::pkcs1v15::{SigningKey, VerifyingKey};
@@ -775,4 +776,233 @@ packages {
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Forbidden(_)), "{err}");
+}
+
+#[derive(Default)]
+struct MockHttpState {
+    responses: BTreeMap<String, HttpResponse>,
+    recorded: Vec<(HttpMethod, String, String)>,
+}
+
+struct MockHttpTransport {
+    state: Arc<Mutex<MockHttpState>>,
+}
+
+impl HttpTransport for MockHttpTransport {
+    fn send<'a>(
+        &'a self,
+        method: HttpMethod,
+        url: &'a str,
+        _bearer: Option<&'a str>,
+        accept: &'a str,
+        _json_body: Option<String>,
+    ) -> BoxFuture<'a, HttpResponse> {
+        let mut s = self.state.lock().unwrap();
+        s.recorded.push((method, url.to_owned(), accept.to_owned()));
+        let resp = s.responses.get(url).cloned().unwrap_or(HttpResponse {
+            status: 404,
+            body: String::new(),
+        });
+        Box::pin(async move { Ok(resp) })
+    }
+}
+
+fn tree_resp(truncated: bool, items: &[(&str, &str, &str)]) -> HttpResponse {
+    let tree: Vec<_> = items
+        .iter()
+        .map(|(path, kind, sha)| {
+            let mode = if *kind == "tree" { "040000" } else { "100644" };
+            serde_json::json!({ "path": path, "mode": mode, "type": kind, "sha": sha })
+        })
+        .collect();
+    HttpResponse {
+        status: 200,
+        body: serde_json::json!({ "truncated": truncated, "tree": tree }).to_string(),
+    }
+}
+
+#[tokio::test]
+async fn list_tree_falls_back_to_notes_directory_traversal_when_truncated() {
+    let base = "https://api.github.com/repos/Hebilicious/big-repo/git/trees";
+    let responses = BTreeMap::from([
+        (
+            format!("{base}/root-tree-1?recursive=1"),
+            tree_resp(true, &[("README.md", "blob", "readme-sha")]),
+        ),
+        (
+            format!("{base}/root-tree-1"),
+            tree_resp(
+                false,
+                &[
+                    ("README.md", "blob", "readme-sha"),
+                    (".kazix", "tree", "kazix-tree-1"),
+                ],
+            ),
+        ),
+        (
+            format!("{base}/kazix-tree-1"),
+            tree_resp(false, &[("notes", "tree", "notes-tree-1")]),
+        ),
+        (
+            format!("{base}/notes-tree-1"),
+            tree_resp(
+                false,
+                &[
+                    ("add-cache.json", "blob", "note-sha-1"),
+                    ("fix-race.json", "blob", "note-sha-2"),
+                ],
+            ),
+        ),
+        (
+            format!("{base}/root-tree-2?recursive=1"),
+            tree_resp(
+                true,
+                &[
+                    (".kazix/notes", "tree", "notes-tree-2"),
+                    (".kazix/notes/existing.json", "blob", "note-sha-a"),
+                ],
+            ),
+        ),
+        (
+            format!("{base}/notes-tree-2"),
+            tree_resp(
+                false,
+                &[
+                    ("existing.json", "blob", "note-sha-a"),
+                    ("missed.json", "blob", "note-sha-b"),
+                ],
+            ),
+        ),
+        (
+            format!("{base}/root-tree-3?recursive=1"),
+            tree_resp(true, &[("README.md", "blob", "readme-sha")]),
+        ),
+        (
+            format!("{base}/root-tree-3"),
+            tree_resp(false, &[("README.md", "blob", "readme-sha")]),
+        ),
+    ]);
+
+    let state = Arc::new(Mutex::new(MockHttpState {
+        responses,
+        recorded: Vec::new(),
+    }));
+    let client = GitHubRestClient::with_transport(MockHttpTransport {
+        state: Arc::clone(&state),
+    });
+
+    let entries = client
+        .list_tree("tok", "Hebilicious", "big-repo", "root-tree-1")
+        .await
+        .unwrap();
+    assert_eq!(
+        entries,
+        vec![
+            RepoTreeEntry {
+                path: ".kazix/notes/add-cache.json".to_owned(),
+                mode: "100644".to_owned(),
+                sha: "note-sha-1".to_owned(),
+            },
+            RepoTreeEntry {
+                path: ".kazix/notes/fix-race.json".to_owned(),
+                mode: "100644".to_owned(),
+                sha: "note-sha-2".to_owned(),
+            },
+            RepoTreeEntry {
+                path: "README.md".to_owned(),
+                mode: "100644".to_owned(),
+                sha: "readme-sha".to_owned(),
+            },
+        ]
+    );
+
+    state.lock().unwrap().recorded.clear();
+    let shortcut = client
+        .list_tree("tok", "Hebilicious", "big-repo", "root-tree-2")
+        .await
+        .unwrap();
+    assert_eq!(
+        shortcut,
+        vec![
+            RepoTreeEntry {
+                path: ".kazix/notes/existing.json".to_owned(),
+                mode: "100644".to_owned(),
+                sha: "note-sha-a".to_owned(),
+            },
+            RepoTreeEntry {
+                path: ".kazix/notes/missed.json".to_owned(),
+                mode: "100644".to_owned(),
+                sha: "note-sha-b".to_owned(),
+            },
+        ]
+    );
+    assert_eq!(state.lock().unwrap().recorded.len(), 2);
+
+    let without_kazix = client
+        .list_tree("tok", "Hebilicious", "big-repo", "root-tree-3")
+        .await
+        .unwrap();
+    assert_eq!(
+        without_kazix,
+        vec![RepoTreeEntry {
+            path: "README.md".to_owned(),
+            mode: "100644".to_owned(),
+            sha: "readme-sha".to_owned(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn get_file_percent_encodes_special_chars_in_path_and_ref() {
+    let expected_url = "https://api.github.com/repos/Hebilicious/kazix/contents/docs/notes%20%231/my%20file%3Fv%3D100%25.json?ref=feat%2Ffix%20%2342%3Fdraft%3D100%25%20now";
+    let mut responses = BTreeMap::new();
+    responses.insert(
+        expected_url.to_owned(),
+        HttpResponse {
+            status: 200,
+            body: r#"{"ok":true}"#.to_owned(),
+        },
+    );
+
+    let state = Arc::new(Mutex::new(MockHttpState {
+        responses,
+        recorded: Vec::new(),
+    }));
+    let client = GitHubRestClient::with_transport(MockHttpTransport {
+        state: Arc::clone(&state),
+    });
+
+    let found = client
+        .get_file(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "feat/fix #42?draft=100% now",
+            "docs/notes #1/my file?v=100%.json",
+        )
+        .await
+        .unwrap();
+    assert_eq!(found.as_deref(), Some(r#"{"ok":true}"#));
+
+    let missing = client
+        .get_file(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "branch with space",
+            "missing #1?.json",
+        )
+        .await
+        .unwrap();
+    assert!(missing.is_none());
+
+    let recorded = &state.lock().unwrap().recorded;
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].0, HttpMethod::Get);
+    assert_eq!(recorded[0].1, expected_url);
+    assert_eq!(recorded[0].2, "application/vnd.github.raw+json");
+    assert_eq!(
+        recorded[1].1,
+        "https://api.github.com/repos/Hebilicious/kazix/contents/missing%20%231%3F.json?ref=branch%20with%20space"
+    );
 }
