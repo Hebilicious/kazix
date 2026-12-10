@@ -252,34 +252,34 @@ See [`action/`](action/README.md) for all action inputs and outputs.
 
 Each tool optimizes for a different workflow: `release-please` is commit-driven across many languages, Changesets is built around JS/TS workspaces with interactive prompts and npm publishing, and Kazix is agent-first with explicit config, authored releases, and a zero-secret Cloudflare Worker GitHub App.
 
-**Legend:** ✅ Supported · 🟡 Partial (subset, plugin, or separate step) · 🗓️ Planned in Kazix · ➖ Intentional non-goal · ❌ Not supported
+**Legend:** ✅ Supported · 🟡 Partial (subset, plugin, or separate step) · 🗓️ Planned in Kazix · ➖ Intentional non-goal (Kazix) · ❌ Not supported
 
 | Feature | Kazix | release-please | Changesets |
 | --- | :---: | :---: | :---: |
-| Structured change note files | ✅ | ➖ | ✅ |
-| Conventional Commits as change source | 🗓️ | ✅ | ➖ |
-| Interactive TUI prompt for authoring notes | ➖ | ➖ | ✅ |
-| Strict file-ownership and PR branch checks | ✅ | ❌ | ❌ |
-| PR status comment bot | 🗓️ | ❌ | ✅ |
-| Branch-time version bumping | ✅ | ❌ | ❌ |
-| `0.x` pre-major semver, prereleases, and version overrides | 🗓️ | ✅ | 🟡 |
-| Snapshot / canary releases | 🗓️ | ❌ | ✅ |
-| Multi-ecosystem version updaters (JSON, TOML, YAML, XML, Go, Python) | 🟡 | ✅ | ➖ |
-| Marker-free regex version targets | ✅ | ❌ | ➖ |
-| Linked and fixed version groups | 🗓️ | ✅ | ✅ |
-| Internal dependency cascades and manifest range rewrites | 🟡 | ✅ | ✅ |
-| Runtime workspace auto-discovery (`pnpm`, `npm`, `yarn`) | ➖ | 🟡 | ✅ |
-| Explicit workspace config sync (`kazix workspace sync`) | 🗓️ | ❌ | ➖ |
-| Unversioned packages and `### Internal` note folding | ✅ | ❌ | ❌ |
 | Automated release PRs | ✅ | ✅ | ✅ |
-| Separate per-package release PRs and non-default release branches | 🗓️ | ✅ | ❌ |
-| Automatic tags and (draft) GitHub Releases on release PR merge | 🗓️ | ✅ | 🟡 |
-| Built-in package-manager registry publishing | ➖ | ➖ | ✅ |
-| Rich Markdown changelogs, commit/PR links, and custom templates | 🟡 | ✅ | ✅ |
+| Structured change note files | ✅ | ❌ | ✅ |
+| Strict file-ownership and PR branch checks | ✅ | ❌ | ❌ |
+| Branch-time version bumping | ✅ | ❌ | ❌ |
+| Marker-free regex version targets | ✅ | ❌ | ❌ |
+| Unversioned packages and `### Internal` note folding | ✅ | ❌ | ❌ |
 | Authored narrative releases (media, translations, fingerprints) and TS app modules | ✅ | ❌ | ❌ |
 | Zero-secret hosted GitHub App and Actions OIDC token broker | ✅ | ❌ | ❌ |
 | Single static native binary with uniform JSON verdicts (no Node.js) | ✅ | ❌ | ❌ |
 | Typed config schema with presets (`kazix.pkl` + `kazix.json`) | ✅ | ❌ | ❌ |
+| Multi-ecosystem version updaters (JSON, TOML, YAML, XML, Go, Python) | 🟡 | ✅ | ❌ |
+| Internal dependency cascades and manifest range rewrites | 🟡 | ✅ | ✅ |
+| Rich Markdown changelogs, commit/PR links, and custom templates | 🟡 | ✅ | ✅ |
+| Conventional Commits as change source | 🗓️ | ✅ | ❌ |
+| `0.x` pre-major semver, prereleases, and version overrides | 🗓️ | ✅ | 🟡 |
+| Snapshot / canary releases | 🗓️ | ❌ | ✅ |
+| Linked and fixed version groups | 🗓️ | ✅ | ✅ |
+| Automatic tags and (draft) GitHub Releases on release PR merge | 🗓️ | ✅ | 🟡 |
+| Separate per-package release PRs and non-default release branches | 🗓️ | ✅ | ❌ |
+| PR status comment bot | 🗓️ | ❌ | ✅ |
+| Explicit workspace config sync (`kazix workspace sync`) | 🗓️ | ❌ | ❌ |
+| Interactive TUI prompt for authoring notes | ➖ | ❌ | ✅ |
+| Runtime workspace auto-discovery (`pnpm`, `npm`, `yarn`) | ➖ | 🟡 | ✅ |
+| Built-in package-manager registry publishing | ➖ | ❌ | ✅ |
 
 **Intentional non-goals in Kazix (➖):**
 
