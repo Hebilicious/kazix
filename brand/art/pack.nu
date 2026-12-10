@@ -1,5 +1,5 @@
 #!/usr/bin/env nu
-# Pack derived depth/matte/cut textures and responsive AVIF/WebP hero plates for Kazix LivingPlate.
+# Pack derived depth/matte/cut textures, native RGBA multi-plane layers, and responsive AVIF/WebP hero plates.
 # Usage: nu brand/art/pack.nu <workdir> [outdir]
 
 def encode-avif [quality: int, input: string, output: string] {
@@ -21,6 +21,8 @@ def main [workdir: string, outdir: string = "brand/hero/assets"] {
   let depth = ($src | path join "depth.png")
   let matte = ($src | path join "matte.png")
   let cut = ($src | path join "cut-mask.png")
+  let z_mid = ($src | path join "z-mid.png")
+  let z_near = ($src | path join "z-near.png")
 
   ^magick $depth $matte $cut -colorspace gray -combine -strip -define webp:lossless=true -define webp:exact=true -define webp:method=6 ($out | path join "data.webp")
 
@@ -48,6 +50,13 @@ def main [workdir: string, outdir: string = "brand/hero/assets"] {
 
   ^magick $clean -strip -quality 84 -define webp:method=6 ($out | path join "clean.webp")
   encode-avif 55 $clean ($out | path join "clean.avif")
+
+  if ($z_mid | path exists) {
+    ^magick $z_mid -strip -quality 90 -define webp:method=6 -define webp:alpha-quality=100 ($out | path join "z-mid.webp")
+  }
+  if ($z_near | path exists) {
+    ^magick $z_near -strip -quality 86 -define webp:method=6 -define webp:alpha-quality=100 ($out | path join "z-near.webp")
+  }
 
   ls $out | select name size
 }

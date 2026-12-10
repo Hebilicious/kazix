@@ -1,28 +1,32 @@
 # Kazix Brand & Artwork
 
-Visual identity assets and the WebGPU/WebGL2 `LivingPlate` moving hero for Kazix.
+Visual identity assets and the hybrid multi-plane + WebGPU/WebGL2 `LivingPlate` moving hero for Kazix.
 
 ## Palette
 
 | Role | Hex | Usage |
 | --- | --- | --- |
-| Storm basalt ground | `#0e1318` | Favicon tile, dark UI backdrop, GitHub App mark background |
+| Atelier basalt ground | `#0e1318` | Favicon tile, dark UI backdrop, GitHub App mark background |
 | Visor and outlines | `#12161c` | Visor socket, light-background stroke definition |
-| Ceramic lit | `#e8e6e1` | Primary helm and armor facets |
+| Porcelain ceramic lit | `#e8e6e1` | Primary helm and armor facets |
 | Ceramic shadow / bevel | `#b8b6b0` / `#8c8b87` | Secondary helm shading and jaw bevel |
-| Violet optic / core | `#a855f7` / `#c084fc` | Visor slit, crest stripe, singularity accent |
-| Forged obsidian blades | `#1f262e` / `#334155` | Scythe blades (`#94a3b8` edge highlight) |
+| Violet optic / core | `#a855f7` / `#c084fc` | Visor slit, crest stripe, singularity and prism accents |
+| Forged obsidian blades | `#1f262e` / `#334155` | Triple scythe claws (`#94a3b8` / `#cbd5e1` edge highlights) |
 
 ## Assets
 
 - **README banner:** [`docs/assets/kazix-banner.jpg`](../docs/assets/kazix-banner.jpg) (`1600×600`, `8:3` progressive JPEG)
 - **Brand mark & favicons:** [`mark.svg`](mark.svg) (`64×64`), [`favicon.svg`](favicon.svg) (`32×32` on `#0e1318` tile), [`favicon.ico`](favicon.ico) (16/32/48), [`favicon-32.png`](favicon-32.png), [`favicon-16.png`](favicon-16.png), [`apple-touch-icon.png`](apple-touch-icon.png) (`180×180`)
 - **GitHub App (`kazix-release`) avatars:** [`github-app/kazix-release-avatar.png`](github-app/kazix-release-avatar.png) (`1024×1024`), [`github-app/kazix-release-avatar-512.png`](github-app/kazix-release-avatar-512.png) (`512×512`), and geometric emblem [`github-app/kazix-release-mark.png`](github-app/kazix-release-mark.png) (`512×512`)
-- **Moving hero (`LivingPlate`):** responsive AVIF/WebP plates and lossless RGB `data.webp` (R = depth, G = matte, B = cut mask) under [`hero/assets/`](hero/assets/), paired with the WebGPU-first / WebGL2-fallback runtime in [`hero/src/`](hero/src/) and standalone preview in [`hero/preview.html`](hero/preview.html)
+- **Hybrid moving hero (`LivingPlate` + native RGBA multi-plane parallax):** responsive AVIF/WebP plates, lossless RGB `data.webp` (R = depth, G = matte, B = cut mask), and bleed-protected native transparent RGBA layers (`z-mid.webp`, `z-near.webp`) under [`hero/assets/`](hero/assets/), paired with the WebGPU-first / WebGL2-fallback runtime in [`hero/src/`](hero/src/) and standalone preview in [`hero/preview.html`](hero/preview.html)
 
-## LivingPlate hero
+## Hybrid LivingPlate hero
 
-`mountPlate` frames the still `<picture>` immediately so the page renders without a GPU, skips GPU work entirely under `prefers-reduced-motion: reduce`, checks for a hardware WebGPU or WebGL2 renderer before fetching textures, pauses off-screen via `IntersectionObserver` and `visibilitychange`, and adapts resolution scale to maintain frame budget.
+`mountPlate` combines native multi-plane 2.5D parallax (`z-scene` + Z-sandwiched `KAZIX` display typography + native transparent RGBA `z-mid` mascot + `z-near` foreground framing) with AcidCat-style hardware-GPU shading (4-step depth parallax, rotating chest Einstein-ring singularity, violet prism cascade wave, warm tungsten lamp glow, depth-normal porcelain and brass speculars, and floating atelier dust motes).
+
+- Frames the still `<picture>` immediately with zero GPU requirement.
+- Disables motion and skips GPU downloads entirely under `prefers-reduced-motion: reduce` (or `?reducedMotion=1`).
+- Probes hardware WebGPU / WebGL2 before fetching GPU textures, pauses off-screen via `IntersectionObserver` and `visibilitychange`, and adapts resolution scale to preserve frame budget.
 
 Preview locally from the repository root:
 
@@ -37,7 +41,7 @@ Rebuild the preview bundle after editing [`hero/src/`](hero/src/):
 bun build brand/hero/src/preview-entry.ts --outfile brand/hero/preview.js --target browser --minify
 ```
 
-Regenerate depth/matte/cut maps and packed AVIF/WebP textures from a wide master plate (`2400×1028` + `4800×2056` + `clean-plate-wide.png` in `<workdir>`):
+Regenerate depth/matte/cut maps and packed AVIF/WebP + RGBA layers from `<workdir>` (`key-art-wide.png`, `plate-wide@2x.png`, `clean-plate-wide.png`, `z-mid.png`, `z-near.png`):
 
 ```sh
 uv run brand/art/derive.py <workdir>/key-art-wide.png <workdir>

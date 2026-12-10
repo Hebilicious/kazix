@@ -28,7 +28,7 @@ export interface PlateHandle {
   readonly setPlate: (plate: string, plateRect: readonly [number, number]) => Promise<void>;
 }
 
-const FOCUS_DEPTH = 0.58;
+const FOCUS_DEPTH = 0.53;
 
 const loadImage = async (source: string): Promise<ImageBitmap> => {
   const response = await fetch(source);

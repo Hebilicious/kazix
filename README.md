@@ -1,7 +1,7 @@
 <div align="center">
 
 <p>
-  <img src="docs/assets/kazix-banner.jpg" alt="Kazix: a weathered white-ceramic biomechanical Voidborn stalker crouched in a rain-drenched brutalist basalt courtyard with massive curved triple scythe-blades and a glowing chest singularity." width="100%">
+  <img src="docs/assets/kazix-banner.jpg" alt="Kazix: a matte white-ceramic biomechanical stalker with massive dark curved triple scythe-blades crouched on a calibrated release build plate inside a vast precision atelier lined with library volumes, hanging change notes, brass semver counters, and violet dependency prisms." width="100%">
 </p>
 
 <h1>Kazix</h1>
