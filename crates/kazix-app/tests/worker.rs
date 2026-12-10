@@ -2292,3 +2292,165 @@ release {
     assert_eq!(merge_res.status, "released");
     assert_eq!(merge_res.tags, vec!["sdk/client/v0.5.0"]);
 }
+
+#[tokio::test]
+async fn push_and_merged_pr_webhooks_support_release_branches_and_per_package_strategy() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 95,
+        ..Default::default()
+    };
+    state.branches.insert(
+        "heads/release/1.x".to_owned(),
+        GitCommitInfo {
+            sha: "rel-1x-sha".to_owned(),
+            tree_sha: "rel-1x-tree".to_owned(),
+        },
+    );
+    state.files.insert(
+        "kazix.pkl".to_owned(),
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = (module.npmPackage("packages/cli")) {
+    dependsOn { "core" }
+  }
+}
+
+release {
+  mode = "deterministic"
+  prStrategy = "per-package"
+}
+
+app {
+  releaseBranches {
+    "main"
+    "release/*"
+  }
+}
+"#
+        .to_owned(),
+    );
+    state.files.insert(
+        "packages/core/package.json".to_owned(),
+        r#"{"name":"@scope/core","version":"1.0.0"}"#.to_owned(),
+    );
+    state.files.insert(
+        "packages/cli/package.json".to_owned(),
+        r#"{"name":"@scope/cli","version":"1.0.0","dependencies":{"@scope/core":"^1.0.0"}}"#
+            .to_owned(),
+    );
+    state.files.insert(
+        ".kazix/notes/backport-fix.json".to_owned(),
+        r#"{"summary":"Backport parser fix.","kind":"fix","changes":{"core":"patch"}}"#.to_owned(),
+    );
+
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+
+    // Unconfigured non-default branch remains ignored.
+    let ignored_payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/feature/unrelated",
+        "after": "feat-sha",
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 95 }
+    }))
+    .unwrap();
+    let ignored_sig = sign_webhook_body(&rt.env.webhook_secret, &ignored_payload);
+    let ignored_res = handle_webhook(&rt, "push", &ignored_sig, &ignored_payload)
+        .await
+        .unwrap();
+    assert_eq!(ignored_res.status, "ignored");
+    assert!(
+        ignored_res
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("not a configured release branch")),
+        "{:?}",
+        ignored_res.reason
+    );
+
+    // Configured glob release branch `release/1.x` is processed with per-package PRs.
+    let rel_payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/release/1.x",
+        "after": "rel-1x-sha",
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 95 }
+    }))
+    .unwrap();
+    let rel_sig = sign_webhook_body(&rt.env.webhook_secret, &rel_payload);
+    let rel_res = handle_webhook(&rt, "push", &rel_sig, &rel_payload)
+        .await
+        .unwrap();
+    assert_eq!(rel_res.status, "updated");
+    assert_eq!(rel_res.bumped_packages, vec!["core", "cli"]);
+    assert_eq!(rel_res.prs.len(), 2);
+    assert_eq!(rel_res.prs[0].package.as_deref(), Some("core"));
+    assert_eq!(rel_res.prs[0].branch, "kazix-release/release/1.x/core");
+    assert_eq!(rel_res.prs[1].package.as_deref(), Some("cli"));
+    assert_eq!(rel_res.prs[1].branch, "kazix-release/release/1.x/cli");
+
+    {
+        let s = mock.state.lock().unwrap();
+        assert_eq!(s.created_pr_count, 2);
+        assert!(s.open_prs.iter().any(|(head, base, _)| {
+            head == "kazix-release/release/1.x/core" && base == "release/1.x"
+        }));
+        assert!(s.open_prs.iter().any(|(head, base, _)| {
+            head == "kazix-release/release/1.x/cli" && base == "release/1.x"
+        }));
+    }
+
+    // Merging the per-package `core` release PR tags only `core@1.0.1`.
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.files_by_ref.insert(
+            (
+                "merge-core-sha".to_owned(),
+                "packages/core/package.json".to_owned(),
+            ),
+            r#"{"name":"@scope/core","version":"1.0.1"}"#.to_owned(),
+        );
+        s.files_by_ref.insert(
+            (
+                "merge-core-sha".to_owned(),
+                "packages/core/CHANGELOG.md".to_owned(),
+            ),
+            "# @scope/core\n\n## 1.0.1 (2026-10-08)\n\n### Fixes\n\n- Backport parser fix.\n"
+                .to_owned(),
+        );
+    }
+
+    let merge_payload = serde_json::to_vec(&serde_json::json!({
+        "action": "closed",
+        "pull_request": {
+            "number": 12,
+            "html_url": "https://github.com/Hebilicious/kazix-demo/pull/12",
+            "merged": true,
+            "merge_commit_sha": "merge-core-sha",
+            "head": { "ref": "kazix-release/release/1.x/core", "sha": "core-pr-head" },
+            "base": { "ref": "release/1.x", "sha": "rel-1x-sha" }
+        },
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 95 }
+    }))
+    .unwrap();
+    let merge_sig = sign_webhook_body(&rt.env.webhook_secret, &merge_payload);
+    let merge_res = handle_webhook(&rt, "pull_request", &merge_sig, &merge_payload)
+        .await
+        .unwrap();
+    assert_eq!(merge_res.status, "released");
+    assert_eq!(merge_res.tags, vec!["core@1.0.1"]);
+    assert_eq!(merge_res.bumped_packages, vec!["core"]);
+}

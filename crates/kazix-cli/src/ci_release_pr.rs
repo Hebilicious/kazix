@@ -1,17 +1,26 @@
-//! Create or update a `kazix-release/<base>` pull request from pending notes.
+//! Create or update Kazix release pull requests (`kazix-release/<base>` or `kazix-release/<base>/<package>`) from pending notes.
 
 use std::path::Path;
 use std::process::Command;
 
 use base64::Engine as _;
-use kazix_core::changelog::{
-    ReleasePlanOptions, compute_deterministic_release_full, plan_release_with,
-};
+use kazix_core::changelog::{ReleasePlanOptions, compute_release_prs_full, plan_release_with};
 use kazix_core::config::ReleaseMode;
 use kazix_core::file_commit::{FileChange, commit_files};
 use kazix_core::repository::Repository;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CiReleasePrEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    pub branch: String,
+    pub bumped_packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +34,8 @@ pub struct CiReleasePrOutput {
     pub base: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<CiReleasePrEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,16 +66,11 @@ struct ReleaseBranchTransaction<'a> {
 impl<'a> ReleaseBranchTransaction<'a> {
     fn begin(
         repo: &'a Repository,
+        original_branch: Option<String>,
+        original_head_sha: String,
         release_branch: &str,
         changes: &[FileChange],
     ) -> Result<Self, Vec<String>> {
-        let original_head_sha = repo
-            .git(&["rev-parse", "--verify", "HEAD"])
-            .map_err(|e| vec![e])?
-            .trim()
-            .to_owned();
-        let original_branch = repo.current_branch();
-
         let created_paths: Vec<String> = changes
             .iter()
             .filter_map(|change| match change {
@@ -77,7 +83,7 @@ impl<'a> ReleaseBranchTransaction<'a> {
             })
             .collect();
 
-        repo.git(&["checkout", "-B", release_branch])
+        repo.git(&["checkout", "-B", release_branch, &original_head_sha])
             .map_err(|e| vec![e])?;
 
         Ok(Self {
@@ -191,6 +197,7 @@ pub fn run_ci_release_pr(
             branch: None,
             base: Some(base_branch),
             pr_url: None,
+            prs: Vec::new(),
         };
         write_github_output(output_target.as_deref(), &result)?;
         return Ok(result);
@@ -210,8 +217,9 @@ pub fn run_ci_release_pr(
         )]);
     }
 
-    let computed = compute_deterministic_release_full(
+    let release_prs = compute_release_prs_full(
         &config,
+        &base_branch,
         |p| repo.file_in_tree(p),
         &resolved.notes,
         &release_date,
@@ -219,84 +227,145 @@ pub fn run_ci_release_pr(
         &metadata,
     )?;
 
-    let bumped_packages: Vec<String> = computed
-        .plan
-        .packages
+    let bumped_packages: Vec<String> = release_prs
         .iter()
-        .map(|p| p.package.clone())
+        .flat_map(|pr| pr.release.plan.packages.iter().map(|p| p.package.clone()))
         .collect();
-    let release_branch = format!("kazix-release/{base_branch}");
+    let first_branch = release_prs.first().map(|pr| pr.branch.clone());
 
     if dry_run {
+        let prs = release_prs
+            .iter()
+            .map(|pr| CiReleasePrEntry {
+                package: pr.package.clone(),
+                branch: pr.branch.clone(),
+                bumped_packages: pr
+                    .release
+                    .plan
+                    .packages
+                    .iter()
+                    .map(|p| p.package.clone())
+                    .collect(),
+                pr_url: None,
+            })
+            .collect();
         let result = CiReleasePrOutput {
             has_pending: true,
             bumped_packages,
             dry_run: true,
-            branch: Some(release_branch),
+            branch: first_branch,
             base: Some(base_branch),
             pr_url: None,
+            prs,
         };
         write_github_output(output_target.as_deref(), &result)?;
         return Ok(result);
     }
 
     let hook = post_version_command.or(config.release.post_version_command.as_deref());
-    let mut tx = ReleaseBranchTransaction::begin(&repo, &release_branch, &computed.changes)?;
+    let original_head_sha = repo
+        .git(&["rev-parse", "--verify", "HEAD"])
+        .map_err(|e| vec![e])?
+        .trim()
+        .to_owned();
+    let original_branch = repo.current_branch();
+    let multiple_prs = release_prs.len() > 1;
+    let mut published_prs = Vec::with_capacity(release_prs.len());
 
-    let publish_result = (|| -> Result<String, Vec<String>> {
-        commit_files(&repo.root, &computed.changes).map_err(|e| vec![e])?;
+    for pr_plan in &release_prs {
+        let mut tx = ReleaseBranchTransaction::begin(
+            &repo,
+            original_branch.clone(),
+            original_head_sha.clone(),
+            &pr_plan.branch,
+            &pr_plan.release.changes,
+        )?;
 
-        if let Some(cmd) = hook {
-            let status = Command::new("sh")
-                .args(["-c", cmd])
-                .current_dir(&repo.root)
-                .output()
-                .map_err(|e| vec![format!("failed to run post-version command `{cmd}`: {e}")])?;
-            if !status.status.success() {
-                let stderr = String::from_utf8_lossy(&status.stderr).trim().to_owned();
-                return Err(vec![format!(
-                    "post-version command `{cmd}` failed: {stderr}"
-                )]);
+        let publish_result = (|| -> Result<String, Vec<String>> {
+            commit_files(&repo.root, &pr_plan.release.changes).map_err(|e| vec![e])?;
+
+            if let Some(cmd) = hook {
+                let status = Command::new("sh")
+                    .args(["-c", cmd])
+                    .current_dir(&repo.root)
+                    .output()
+                    .map_err(|e| {
+                        vec![format!("failed to run post-version command `{cmd}`: {e}")]
+                    })?;
+                if !status.status.success() {
+                    let stderr = String::from_utf8_lossy(&status.stderr).trim().to_owned();
+                    return Err(vec![format!(
+                        "post-version command `{cmd}` failed: {stderr}"
+                    )]);
+                }
+            }
+
+            if stage_release_changes(&repo, &pr_plan.release.changes, hook.is_some())? {
+                commit_with_identity(&repo.root, &pr_plan.release.pr_title)?;
+            }
+
+            push_release_branch(&repo, &pr_plan.branch)?;
+
+            upsert_pull_request(
+                &repo.root,
+                &base_branch,
+                &pr_plan.branch,
+                &pr_plan.release.pr_title,
+                &pr_plan.release.pr_body,
+            )
+        })();
+
+        let pr_url = match publish_result {
+            Ok(url) => {
+                tx.finish();
+                url
+            }
+            Err(mut errs) => {
+                if let Err(rollback_err) = tx.rollback() {
+                    errs.push(format!(
+                        "failed to restore original git state: {rollback_err}"
+                    ));
+                }
+                return Err(errs);
+            }
+        };
+
+        published_prs.push(CiReleasePrEntry {
+            package: pr_plan.package.clone(),
+            branch: pr_plan.branch.clone(),
+            bumped_packages: pr_plan
+                .release
+                .plan
+                .packages
+                .iter()
+                .map(|p| p.package.clone())
+                .collect(),
+            pr_url: Some(pr_url),
+        });
+    }
+
+    if multiple_prs {
+        match &original_branch {
+            Some(branch) => {
+                repo.git(&["checkout", "--force", branch])
+                    .map_err(|e| vec![e])?;
+            }
+            None => {
+                repo.git(&["checkout", "--force", "--detach", &original_head_sha])
+                    .map_err(|e| vec![e])?;
             }
         }
+    }
 
-        if stage_release_changes(&repo, &computed.changes, hook.is_some())? {
-            commit_with_identity(&repo.root, &computed.pr_title)?;
-        }
-
-        push_release_branch(&repo, &release_branch)?;
-
-        upsert_pull_request(
-            &repo.root,
-            &base_branch,
-            &release_branch,
-            &computed.pr_title,
-            &computed.pr_body,
-        )
-    })();
-
-    let pr_url = match publish_result {
-        Ok(url) => {
-            tx.finish();
-            url
-        }
-        Err(mut errs) => {
-            if let Err(rollback_err) = tx.rollback() {
-                errs.push(format!(
-                    "failed to restore original git state: {rollback_err}"
-                ));
-            }
-            return Err(errs);
-        }
-    };
-
+    let first_pr_url = published_prs.first().and_then(|pr| pr.pr_url.clone());
     let result = CiReleasePrOutput {
         has_pending: true,
         bumped_packages,
         dry_run: false,
-        branch: Some(release_branch),
+        branch: first_branch,
         base: Some(base_branch),
-        pr_url: Some(pr_url),
+        pr_url: first_pr_url,
+        prs: published_prs,
     };
     write_github_output(output_target.as_deref(), &result)?;
     Ok(result)

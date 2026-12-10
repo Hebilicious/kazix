@@ -110,6 +110,20 @@ fn pklr_evaluates_python_go_yaml_and_xml_examples() {
             xpath: "project/version".into(),
         }]
     );
+
+    let strategy_cfg = eval_pkl_path_in_root(
+        &root,
+        &root.join("pkl/examples/per-package-release-branches.pkl"),
+    )
+    .expect("evaluate per-package-release-branches.pkl");
+    assert_eq!(
+        strategy_cfg.release.pr_strategy,
+        kazix_core::config::PrStrategy::PerPackage
+    );
+    assert_eq!(strategy_cfg.app.release_branches, vec!["main", "release/*"]);
+    assert!(strategy_cfg.app.is_release_branch("main", "main"));
+    assert!(strategy_cfg.app.is_release_branch("release/1.x", "main"));
+    assert!(!strategy_cfg.app.is_release_branch("feat/topic", "main"));
 }
 
 #[test]

@@ -1,9 +1,13 @@
 use std::path::Path;
 use std::process::Command;
 
-use kazix_core::changelog::{compute_deterministic_release, plan_release};
+use kazix_core::changelog::{compute_deterministic_release, compute_release_prs, plan_release};
 use kazix_core::check::BranchCheckOutcome;
-use kazix_core::config::{BumpLevel, ReleaseMode, VersionGroupMode, parse_config};
+use kazix_core::config::{
+    BumpLevel, PrStrategy, ReleaseBranchTarget, ReleaseMode, VersionGroupMode,
+    combined_release_branch, package_release_branch, parse_config, parse_release_branch,
+};
+use kazix_core::file_commit::FileChange;
 use kazix_core::notes::{Note, NoteKind};
 use kazix_core::pkl::eval_pkl_source;
 use kazix_core::refusals::Refusable;
@@ -498,4 +502,208 @@ release {
     };
     let plan_replace = plan_release(&replace_cfg, read_all, &[note_both], None).unwrap();
     assert_eq!(plan_replace.tags, vec!["extra@0.2.1", "npm/v1.1.0"]);
+}
+
+#[test]
+fn multi_package_pr_strategy_plans_combined_and_per_package_release_prs() {
+    assert_eq!(combined_release_branch("main"), "kazix-release/main");
+    assert_eq!(
+        package_release_branch("main", "core"),
+        "kazix-release/main/core"
+    );
+    assert_eq!(
+        package_release_branch("release/1.x", "cli"),
+        "kazix-release/release/1.x/cli"
+    );
+    assert_eq!(
+        parse_release_branch("kazix-release/main", "main"),
+        Some(ReleaseBranchTarget::Combined)
+    );
+    assert_eq!(
+        parse_release_branch("kazix-release/main/core", "main"),
+        Some(ReleaseBranchTarget::Package("core"))
+    );
+    assert_eq!(
+        parse_release_branch("kazix-release/release/1.x/cli", "release/1.x"),
+        Some(ReleaseBranchTarget::Package("cli"))
+    );
+    assert_eq!(
+        parse_release_branch("kazix-release/release/1.x", "main"),
+        None
+    );
+
+    let combined_cfg = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = (module.npmPackage("packages/cli")) {
+    dependsOn { "core" }
+  }
+  ["tooling"] = module.toolingPackage(new Listing { "scripts/**" })
+}
+
+release {
+  mode = "deterministic"
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(combined_cfg.release.pr_strategy, PrStrategy::Combined);
+
+    let per_pkg_cfg = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = (module.npmPackage("packages/cli")) {
+    dependsOn { "core" }
+  }
+  ["tooling"] = module.toolingPackage(new Listing { "scripts/**" })
+}
+
+release {
+  mode = "deterministic"
+  prStrategy = "per-package"
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(per_pkg_cfg.release.pr_strategy, PrStrategy::PerPackage);
+
+    let notes = vec![
+        Note {
+            name: "core-feat".into(),
+            summary: "Add streaming API.".into(),
+            details: None,
+            kind: NoteKind::Feature,
+            changes: [("core".to_owned(), BumpLevel::Minor)]
+                .into_iter()
+                .collect(),
+            drops: vec![],
+            release_as: Default::default(),
+        },
+        Note {
+            name: "shared-fix".into(),
+            summary: "Tighten error messages.".into(),
+            details: None,
+            kind: NoteKind::Fix,
+            changes: [
+                ("core".to_owned(), BumpLevel::Patch),
+                ("cli".to_owned(), BumpLevel::Patch),
+            ]
+            .into_iter()
+            .collect(),
+            drops: vec![],
+            release_as: Default::default(),
+        },
+        Note {
+            name: "ci-tweak".into(),
+            summary: "Cache build artifacts.".into(),
+            details: None,
+            kind: NoteKind::Internal,
+            changes: [("tooling".to_owned(), BumpLevel::Patch)]
+                .into_iter()
+                .collect(),
+            drops: vec![],
+            release_as: Default::default(),
+        },
+    ];
+
+    let read_files = |p: &str| {
+        match p {
+        "packages/core/package.json" => {
+            Some("{\n  \"name\": \"@scope/core\",\n  \"version\": \"1.0.0\"\n}\n".to_owned())
+        }
+        "packages/cli/package.json" => Some(
+            "{\n  \"name\": \"@scope/cli\",\n  \"version\": \"2.0.0\",\n  \"dependencies\": {\n    \"@scope/core\": \"^1.0.0\"\n  }\n}\n"
+                .to_owned(),
+        ),
+        _ => None,
+    }
+    };
+
+    let combined =
+        compute_release_prs(&combined_cfg, "main", read_files, &notes, "2026-12-10").unwrap();
+    assert_eq!(combined.len(), 1);
+    assert_eq!(combined[0].package, None);
+    assert_eq!(combined[0].branch, "kazix-release/main");
+    assert_eq!(combined[0].release.plan.packages.len(), 2);
+
+    let per_pkg = compute_release_prs(
+        &per_pkg_cfg,
+        "release/1.x",
+        read_files,
+        &notes,
+        "2026-12-10",
+    )
+    .unwrap();
+    assert_eq!(per_pkg.len(), 2);
+
+    let core_pr = &per_pkg[0];
+    assert_eq!(core_pr.package.as_deref(), Some("core"));
+    assert_eq!(core_pr.branch, "kazix-release/release/1.x/core");
+    assert_eq!(core_pr.release.pr_title, "Release @scope/core 1.1.0");
+    assert!(core_pr.release.changes.iter().any(|c| matches!(
+        c,
+        FileChange::Write { path, text }
+            if path == "packages/core/package.json" && text.contains("1.1.0")
+    )));
+    assert!(
+        !core_pr
+            .release
+            .changes
+            .iter()
+            .any(|c| c.path() == "packages/cli/package.json")
+    );
+    assert!(core_pr.release.changes.iter().any(|c| matches!(
+        c,
+        FileChange::Remove { path } if path == ".kazix/notes/core-feat.json"
+    )));
+    assert!(core_pr.release.changes.iter().any(|c| matches!(
+        c,
+        FileChange::Remove { path } if path == ".kazix/notes/ci-tweak.json"
+    )));
+    let rewritten_shared = core_pr
+        .release
+        .changes
+        .iter()
+        .find_map(|c| match c {
+            FileChange::Write { path, text } if path == ".kazix/notes/shared-fix.json" => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .expect("shared note rewritten to retain cli");
+    assert!(!rewritten_shared.contains("\"core\""), "{rewritten_shared}");
+    assert!(rewritten_shared.contains("\"cli\""), "{rewritten_shared}");
+
+    let cli_pr = &per_pkg[1];
+    assert_eq!(cli_pr.package.as_deref(), Some("cli"));
+    assert_eq!(cli_pr.branch, "kazix-release/release/1.x/cli");
+    assert_eq!(cli_pr.release.pr_title, "Release @scope/cli 2.0.1");
+    let cli_pkg_json = cli_pr
+        .release
+        .changes
+        .iter()
+        .find_map(|c| match c {
+            FileChange::Write { path, text } if path == "packages/cli/package.json" => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .expect("cli package.json updated");
+    assert!(
+        cli_pkg_json.contains("\"version\": \"2.0.1\""),
+        "{cli_pkg_json}"
+    );
+    assert!(
+        cli_pkg_json.contains("\"@scope/core\": \"^1.1.0\""),
+        "{cli_pkg_json}"
+    );
+    assert!(!cli_pr.release.changes.iter().any(|c| {
+        c.path() == "packages/core/package.json" || c.path() == ".kazix/notes/ci-tweak.json"
+    }));
 }
