@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" fill="none" role="img" aria-label="KAZIX">
+  <defs>
+    <linearGradient id="porcelainLit" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#faf8f5"/>
+      <stop offset="55%" stop-color="#edeae2"/>
+      <stop offset="100%" stop-color="#d4d0c7"/>
+    </linearGradient>
+    <linearGradient id="porcelainShade" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#c9c5bc"/>
+      <stop offset="100%" stop-color="#9e9a91"/>
+    </linearGradient>
+    <linearGradient id="obsidianBlade" x1="0%" y1="0%" x2="100%" y2="40%">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="50%" stop-color="#2b3746"/>
+      <stop offset="100%" stop-color="#17202a"/>
+    </linearGradient>
+    <linearGradient id="steelEdge" x1="0%" y1="0%" x2="100%" y2="25%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="65%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
+    </linearGradient>
+    <linearGradient id="brassAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ebd099"/>
+      <stop offset="55%" stop-color="#c9a66b"/>
+      <stop offset="100%" stop-color="#876b3b"/>
+    </linearGradient>
+  </defs>
+
+  <!-- ==================== LETTER K (x: 14..126) ==================== -->
+  <g id="letter-k">
+    <g stroke="#0b0f14" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round">
+      <!-- Faceted bone-white porcelain left blade-spine -->
+      <path d="M16 14 L38 20 L38 100 L16 106 Z" fill="url(#porcelainLit)"/>
+      <!-- Upper sweeping porcelain crest-blade -->
+      <path d="M40 52 C58 31 79 18 106 13 C86 32 69 48 48 64 Z" fill="url(#porcelainLit)"/>
+      <!-- Mid sweeping dark-obsidian scythe -->
+      <path d="M46 53 C69 55 91 57 115 53 C93 67 69 69 45 65 Z" fill="url(#obsidianBlade)"/>
+      <!-- Primary lower sweeping dark-obsidian scythe -->
+      <path d="M43 59 C67 70 91 86 113 105 C85 100 61 86 39 69 Z" fill="url(#obsidianBlade)"/>
+      <!-- Third lower curved obsidian scythe blade -->
+      <path d="M40 72 C58 88 76 100 94 110 C71 108 53 96 36 81 Z" fill="#1e2733"/>
+    </g>
+    <!-- Inner facets & brand trims -->
+    <path d="M16 14 L26 24 L26 96 L16 106 Z" fill="url(#porcelainShade)"/>
+    <path d="M49 47 C65 32 82 22 99 17" stroke="#c084fc" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M50 55 C71 57 91 58 111 54.5" stroke="url(#steelEdge)" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M46 61.5 C68 72.5 89 87 109 102.5" stroke="url(#steelEdge)" stroke-width="2.3" stroke-linecap="round"/>
+    <path d="M42 74 C59 88.5 75 99 90 107.5" stroke="#94a3b8" stroke-width="1.9" stroke-linecap="round"/>
+    <!-- Singularity fulcrum -->
+    <circle cx="40" cy="60" r="13.5" fill="#0e1318" stroke="url(#brassAccent)" stroke-width="2.6"/>
+    <circle cx="40" cy="60" r="8.4" fill="#08050d" stroke="#c084fc" stroke-width="2.8"/>
+    <circle cx="40" cy="60" r="3.4" fill="#f5ebff"/>
+  </g>
+
+  <!-- ==================== LETTER A (x: 136..252) ==================== -->
+  <g id="letter-a">
+    <g stroke="#0b0f14" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round">
+      <!-- Unified faceted porcelain twin-spire chevron (clean seamless apex) -->
+      <path d="M138 106 L186 14 L206 14 L250 106 L225 106 L196 38 L163 106 Z" fill="url(#porcelainLit)"/>
+      <!-- Curved dark-obsidian scythe slicing horizontally as the A crossbar -->
+      <path d="M150 68 C184 62 216 62 252 72 C220 79 184 80 146 76 Z" fill="url(#obsidianBlade)"/>
+    </g>
+    <!-- Inner facets & trims -->
+    <path d="M138 106 L186 14 L194 28 L152 106 Z" fill="url(#porcelainShade)"/>
+    <path d="M206 14 L250 106 L236 106 L200 28 Z" fill="url(#porcelainShade)"/>
+    <!-- Violet razor trim along right crest slope -->
+    <path d="M202 22 L224 72" stroke="#c084fc" stroke-width="2.8" stroke-linecap="round"/>
+    <!-- Honed steel top edge on curved crossbar scythe -->
+    <path d="M154 69 C185 63.8 215 64 247 72" stroke="url(#steelEdge)" stroke-width="2.3" stroke-linecap="round"/>
+    <!-- Brass calibration pin at left crossbar hinge -->
+    <circle cx="163" cy="72" r="4.5" fill="url(#brassAccent)" stroke="#0b0f14" stroke-width="1.6"/>
+  </g>
+
+  <!-- ==================== LETTER Z (x: 268..372) ==================== -->
+  <g id="letter-z">
+    <g stroke="#0b0f14" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round">
+      <!-- Top chamfered porcelain bar -->
+      <path d="M276 14 L370 14 L362 32 L270 32 Z" fill="url(#porcelainLit)"/>
+      <!-- Bottom chamfered porcelain bar -->
+      <path d="M276 88 L372 88 L366 106 L268 106 Z" fill="url(#porcelainLit)"/>
+      <!-- Colossal sweeping curved dark-obsidian scythe slashing top-right to bottom-left -->
+      <path d="M370 16 C350 48 320 76 268 104 C308 92 342 64 374 28 Z" fill="url(#obsidianBlade)"/>
+      <!-- Secondary parallel inner curved scythe edge -->
+      <path d="M352 24 C332 52 306 76 268 96 C296 76 322 50 340 24 Z" fill="#1e2733"/>
+    </g>
+    <!-- Inner facets & trims -->
+    <path d="M270 32 L362 32 L366 24 L273 24 Z" fill="url(#porcelainShade)"/>
+    <path d="M268 106 L366 106 L369 98 L272 98 Z" fill="url(#porcelainShade)"/>
+    <!-- Violet accent along upper porcelain bevel -->
+    <path d="M282 18.5 L344 18.5" stroke="#c084fc" stroke-width="2.6" stroke-linecap="round"/>
+    <!-- Gleaming steel edge along the colossal Z scythe slash -->
+    <path d="M368 19 C348 50 318 76 274 101" stroke="url(#steelEdge)" stroke-width="2.6" stroke-linecap="round"/>
+    <!-- Satin brass anchor studs -->
+    <circle cx="358" cy="24" r="4.2" fill="url(#brassAccent)" stroke="#0b0f14" stroke-width="1.5"/>
+    <circle cx="282" cy="96" r="4.2" fill="url(#brassAccent)" stroke="#0b0f14" stroke-width="1.5"/>
+  </g>
+
+  <!-- ==================== LETTER I (x: 396..442) ==================== -->
+  <g id="letter-i">
+    <g stroke="#0b0f14" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round">
+      <!-- Upper chamfered porcelain monolith half -->
+      <path d="M406 14 L432 20 L432 50 L406 50 Z" fill="url(#porcelainLit)"/>
+      <!-- Lower chamfered porcelain monolith half -->
+      <path d="M406 70 L432 70 L432 100 L406 106 Z" fill="url(#porcelainLit)"/>
+      <!-- Recessed dark-obsidian center calibration core -->
+      <path d="M402 49 L436 49 L436 71 L402 71 Z" fill="#131920"/>
+    </g>
+    <!-- Inner facets -->
+    <path d="M406 14 L417 22 L417 50 L406 50 Z" fill="url(#porcelainShade)"/>
+    <path d="M406 70 L417 70 L417 98 L406 106 Z" fill="url(#porcelainShade)"/>
+    <!-- Glowing violet optic calibration slit inside I core -->
+    <rect x="407" y="56.5" width="24" height="7" rx="1.5" fill="#a855f7"/>
+    <rect x="411" y="58.5" width="16" height="3" rx="1" fill="#f5ebff"/>
+    <!-- Brass calibration frame ticks -->
+    <line x1="406" y1="51" x2="432" y2="51" stroke="url(#brassAccent)" stroke-width="2"/>
+    <line x1="406" y1="69" x2="432" y2="69" stroke="url(#brassAccent)" stroke-width="2"/>
+  </g>
+
+  <!-- ==================== LETTER X (x: 462..584) ==================== -->
+  <g id="letter-x">
+    <g stroke="#0b0f14" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round">
+      <!-- Primary diagonal bone-white porcelain blade beam (top-left to bottom-right) -->
+      <path d="M466 14 L492 14 L580 106 L552 106 Z" fill="url(#porcelainLit)"/>
+      <!-- Crossing colossal curved dark-obsidian scythe #1 (top-right to bottom-left) -->
+      <path d="M582 14 C554 46 518 76 464 106 C508 92 548 64 584 28 Z" fill="url(#obsidianBlade)"/>
+      <!-- Crossing parallel curved obsidian scythe #2 (twin-blade X cut) -->
+      <path d="M558 14 C534 42 504 68 462 94 C496 74 526 48 546 14 Z" fill="#1e2733"/>
+    </g>
+    <!-- Inner porcelain shadow plane -->
+    <path d="M466 14 L478 14 L566 106 L552 106 Z" fill="url(#porcelainShade)"/>
+    <!-- Violet edge trim along upper-left porcelain slope -->
+    <path d="M476 22 L512 60" stroke="#c084fc" stroke-width="2.8" stroke-linecap="round"/>
+    <!-- Honed silver steel edges on both crossing scythe blades -->
+    <path d="M580 17 C552 48 516 77 470 103" stroke="url(#steelEdge)" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M555 17 C532 43 504 68 468 91" stroke="#94a3b8" stroke-width="1.9" stroke-linecap="round"/>
+    <!-- Central precision brass-and-violet nexus ring -->
+    <circle cx="523" cy="60" r="10.5" fill="#0e1318" stroke="url(#brassAccent)" stroke-width="2.4"/>
+    <circle cx="523" cy="60" r="5.5" fill="#08050d" stroke="#c084fc" stroke-width="2.2"/>
+    <circle cx="523" cy="60" r="2.2" fill="#f5ebff"/>
+  </g>
+</svg>

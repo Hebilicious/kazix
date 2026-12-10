@@ -15,8 +15,8 @@ Visual identity assets and the hybrid multi-plane + WebGPU/WebGL2 `LivingPlate` 
 
 ## Assets
 
-- **README banner:** [`docs/assets/kazix-banner.jpg`](../docs/assets/kazix-banner.jpg) (`1600×600`, `8:3` progressive JPEG)
-- **Brand mark & favicons:** [`mark.svg`](mark.svg) (`64×64`), [`favicon.svg`](favicon.svg) (`32×32` on `#0e1318` tile), [`favicon.ico`](favicon.ico) (16/32/48), [`favicon-32.png`](favicon-32.png), [`favicon-16.png`](favicon-16.png), [`apple-touch-icon.png`](apple-touch-icon.png) (`180×180`)
+- **README banner:** [`docs/assets/kazix-banner.jpg`](../docs/assets/kazix-banner.jpg) (`1600×600`, `8:3` progressive JPEG with embedded custom `KAZIX` wordmark)
+- **Wordmark, brand mark & favicons:** [`wordmark.svg`](wordmark.svg) (`600×120`, 5-letter custom porcelain/obsidian-scythe wordmark for web headers), [`mark.svg`](mark.svg) (`64×64`), [`favicon.svg`](favicon.svg) (`32×32` on `#0e1318` tile), [`favicon.ico`](favicon.ico) (16/32/48), [`favicon-32.png`](favicon-32.png), [`favicon-16.png`](favicon-16.png), [`apple-touch-icon.png`](apple-touch-icon.png) (`180×180`)
 - **GitHub App (`kazix-release`) avatar:** canonical vector [`github-app/kazix-release-avatar.svg`](github-app/kazix-release-avatar.svg) (`512×512`, circular-safe) with raster exports [`github-app/kazix-release-avatar.png`](github-app/kazix-release-avatar.png) (`1024×1024`) and [`github-app/kazix-release-avatar-512.png`](github-app/kazix-release-avatar-512.png) (`512×512`)
 - **Hybrid moving hero (`LivingPlate` + native RGBA multi-plane parallax):** responsive AVIF/WebP plates, lossless RGB `data.webp` (R = depth, G = matte, B = cut mask), and bleed-protected native transparent RGBA layers (`z-mid.webp`, `z-near.webp`) under [`hero/assets/`](hero/assets/), paired with the WebGPU-first / WebGL2-fallback runtime in [`hero/src/`](hero/src/) and standalone preview in [`hero/preview.html`](hero/preview.html)
 

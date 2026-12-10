@@ -25,7 +25,6 @@ export const mountPlate = (root: HTMLElement, signal: AbortSignal, assets: Plate
   const phoneSource = root.querySelector<HTMLSourceElement>("source[data-phone]");
   if (canvas === null || still === null || phoneSource === null) return;
 
-  const titlePlane = root.querySelector<HTMLElement>("[data-plane='title']");
   const midPlane = root.querySelector<HTMLElement>("[data-plane='mid']");
   const nearPlane = root.querySelector<HTMLElement>("[data-plane='near']");
 
@@ -67,17 +66,14 @@ export const mountPlate = (root: HTMLElement, signal: AbortSignal, assets: Plate
     new URLSearchParams(window.location.search).get("reducedMotion") === "1";
   if (reducedMotion) return;
 
-  // Multi-plane CSS pointer parallax for Z-sandwiched title and native RGBA z-near foreground framing.
-  if (window.matchMedia("(pointer: fine)").matches && (titlePlane !== null || nearPlane !== null || midPlane !== null)) {
+  // Multi-plane CSS pointer parallax for native RGBA z-mid and z-near foreground framing (header text stays stationary).
+  if (window.matchMedia("(pointer: fine)").matches && (nearPlane !== null || midPlane !== null)) {
     const target = { x: 0, y: 0 };
     const current = { x: 0, y: 0 };
     let raf = 0;
     const step = () => {
       current.x += (target.x - current.x) * 0.07;
       current.y += (target.y - current.y) * 0.07;
-      if (titlePlane !== null) {
-        titlePlane.style.transform = `translate3d(${(-current.x * 10).toFixed(2)}px, ${(-current.y * 6).toFixed(2)}px, 0)`;
-      }
       if (midPlane !== null) {
         midPlane.style.transform = `translate3d(${(-current.x * 6).toFixed(2)}px, ${(-current.y * 4).toFixed(2)}px, 0)`;
       }
