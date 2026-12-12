@@ -187,6 +187,7 @@ impl CliWorld {
             .current_dir(self.root())
             .env("PATH", combined_path)
             .env("GH_MOCK_DIR", self.gh_mock())
+            .env_remove("GITHUB_OUTPUT")
             .output()
             .expect("failed to execute kazix binary");
         self.exit = Some(out.status.code().unwrap_or(-1));

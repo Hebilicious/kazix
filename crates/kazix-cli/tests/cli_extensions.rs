@@ -79,6 +79,7 @@ impl TestEnv {
             .current_dir(self.repo.path())
             .env("PATH", format!("{}:{path_env}", self.gh_bin.display()))
             .env("GH_MOCK_DIR", &self.gh_mock)
+            .env_remove("GITHUB_OUTPUT")
             .output()
             .expect("run kazix")
     }
