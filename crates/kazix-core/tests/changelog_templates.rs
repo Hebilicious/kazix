@@ -372,35 +372,24 @@ release {
         computed.pr_body
     );
 
-    let bad_cl_tpl = r#"
+    for (field, template) in [
+        ("changelog", "{{nope}}"),
+        ("prTitle", "{{nope}}"),
+        ("prBody", "{{#packages}}{{nonexistent}}{{/packages}}"),
+    ] {
+        let source = format!(
+            r#"
 amends "kazix:/Kazix.pkl"
-packages { ["core"] = module.npmPackage("packages/core") }
-release {
+packages {{ ["core"] = module.npmPackage("packages/core") }}
+release {{
   mode = "deterministic"
-  templates {
-    changelog = "{{nope}}"
-  }
-}
-"#;
-    let err = eval_pkl_source(bad_cl_tpl).expect_err("expected invalid changelog template to fail");
-    assert!(err.contains("release.templates.changelog"), "{err}");
-
-    let bad_title = bad_cl_tpl.replace("changelog =", "prTitle =");
-    let err = eval_pkl_source(&bad_title).expect_err("unknown title variable");
-    assert!(err.contains("release.templates.prTitle"), "{err}");
-
-    let bad_pr_tpl = r#"
-amends "kazix:/Kazix.pkl"
-packages { ["core"] = module.npmPackage("packages/core") }
-release {
-  mode = "deterministic"
-  templates {
-    prBody = "{{#packages}}{{nonexistent}}{{/packages}}"
-  }
-}
-"#;
-    let err = eval_pkl_source(bad_pr_tpl).expect_err("expected invalid prBody template to fail");
-    assert!(err.contains("release.templates.prBody"), "{err}");
+  templates {{ {field} = "{template}" }}
+}}
+"#
+        );
+        let err = eval_pkl_source(&source).expect_err("unknown template variable");
+        assert!(err.contains(&format!("release.templates.{field}")), "{err}");
+    }
 }
 
 #[test]
