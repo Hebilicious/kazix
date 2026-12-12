@@ -1,8 +1,0 @@
-{
-  "summary": "Follow the migration guide to hand off tagged releases to an independent publisher.",
-  "kind": "improvement",
-  "changes": {
-    "kazix": "patch",
-    "tooling": "patch"
-  }
-}

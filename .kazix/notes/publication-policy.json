@@ -1,8 +1,0 @@
-{
-  "summary": "Configure the default publication policy and override it per package or tagged group.",
-  "kind": "feature",
-  "changes": {
-    "kazix": "minor",
-    "tooling": "patch"
-  }
-}

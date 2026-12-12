@@ -1,8 +1,0 @@
-{
-  "summary": "Reject conflicting package and group tag names before writing to GitHub.",
-  "kind": "fix",
-  "changes": {
-    "kazix": "patch",
-    "tooling": "patch"
-  }
-}
