@@ -1,5 +1,11 @@
 # kazix
 
+## 0.3.0 (2026-12-12)
+
+### Features
+
+- Customize release PR titles and release commit messages with `release.templates.prTitle`. Use `{{package_summary}}` for package keys and next versions.
+
 ## 0.2.1 (2026-12-12)
 
 ### Improvements

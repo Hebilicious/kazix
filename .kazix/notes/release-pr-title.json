@@ -1,8 +1,0 @@
-{
-  "summary": "Customize release PR titles and release commit messages with `release.templates.prTitle`. Use `{{package_summary}}` for package keys and next versions.",
-  "kind": "feature",
-  "changes": {
-    "kazix": "minor",
-    "tooling": "patch"
-  }
-}
