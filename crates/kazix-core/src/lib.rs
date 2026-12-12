@@ -11,6 +11,7 @@ pub mod file_commit;
 pub mod media_size;
 pub mod notes;
 pub mod pkl;
+pub mod publication;
 pub mod refusals;
 pub mod release;
 pub mod template;

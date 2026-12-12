@@ -1687,6 +1687,12 @@ release {
     );
     env.commit_all("init");
 
+    let preview = env.kazix(&["release", "plan"]);
+    let plan: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(plan["publications"][0]["policy"], "draft");
+    assert_eq!(plan["publications"][0]["target"], "npm");
+    assert_eq!(plan["publications"][0]["kind"], "group");
+    assert_eq!(plan["publications"].as_array().unwrap().len(), 1);
     let accept = env.kazix(&["release", "accept", "--date", "2026-12-10"]);
     assert!(
         accept.status.success(),

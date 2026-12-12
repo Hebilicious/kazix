@@ -610,24 +610,11 @@ where
         });
     }
 
-    let mut tags = Vec::new();
-    for pkg_plan in &packages {
-        let suppressed_by_group = pkg_plan
-            .group
-            .as_deref()
-            .and_then(|g| config.groups.get(g))
-            .is_some_and(|grp| grp.replace_package_tags && grp.tag.is_some());
-        if !suppressed_by_group && !tags.contains(&pkg_plan.tag) {
-            tags.push(pkg_plan.tag.clone());
-        }
-    }
-    for grp_plan in &groups {
-        if let Some(tag) = &grp_plan.tag
-            && !tags.contains(tag)
-        {
-            tags.push(tag.clone());
-        }
-    }
+    let tags = crate::publication::preview(config, &packages)?
+        .into_iter()
+        .filter(|p| p.policy != crate::config::Publish::None)
+        .map(|p| p.tag)
+        .collect();
 
     let consumed_notes: Vec<String> = pending_notes
         .iter()
@@ -1724,22 +1711,11 @@ where
             })
             .collect();
 
-        let mut pkg_tags = Vec::new();
-        let suppressed_by_group = pkg_plan
-            .group
-            .as_deref()
-            .and_then(|g| config.groups.get(g))
-            .is_some_and(|grp| grp.replace_package_tags && grp.tag.is_some());
-        if !suppressed_by_group {
-            pkg_tags.push(pkg_plan.tag.clone());
-        }
-        for grp in &pkg_groups {
-            if let Some(tag) = &grp.tag
-                && !pkg_tags.contains(tag)
-            {
-                pkg_tags.push(tag.clone());
-            }
-        }
+        let pkg_tags = crate::publication::preview(config, std::slice::from_ref(pkg_plan))?
+            .into_iter()
+            .filter(|p| p.policy != crate::config::Publish::None)
+            .map(|p| p.tag)
+            .collect();
 
         let pr_title = render_pr_title(config, std::slice::from_ref(pkg_plan), &display_names)?;
         let pr_body = render_pr_body_with_template(

@@ -313,6 +313,7 @@ pub struct PlannedGroupReleaseSchema {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleasePlanOutput {
+    pub publications: Vec<kazix_core::publication::Publication>,
     pub has_release: bool,
     pub packages: Vec<PlannedPackageReleaseSchema>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -657,6 +658,8 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         let plan = plan_release_with(&config, |p| repo.file_in_tree(p), &resolved.notes, &options)
             .map_err(refusal)?;
         Ok(ReleasePlanOutput {
+            publications: kazix_core::publication::preview(&config, &plan.packages)
+                .map_err(refusal)?,
             has_release: plan.has_release,
             packages: plan
                 .packages
