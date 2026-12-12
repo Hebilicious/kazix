@@ -267,7 +267,7 @@ fn collect_publish_targets(
         let Some(section_body) = extract_changelog_section(&changelog_text, &version) else {
             continue;
         };
-        let target_commit = added_commit_for(repo, commit, &changelog_path);
+        let target_commit = section_commit(repo, commit, &changelog_path, &version)?;
         deterministic_sections.insert(
             pkg_name.clone(),
             (version.clone(), section_body.clone(), target_commit.clone()),
@@ -420,6 +420,41 @@ fn release_tag_for_authored(config: &Config, package: Option<&str>, version: &st
         return tag.replace("{version}", version);
     }
     format!("v{version}")
+}
+
+fn section_commit(
+    repo: &Repository,
+    commit: &str,
+    path: &str,
+    version: &str,
+) -> Result<String, Vec<String>> {
+    let history = repo
+        .git(&["log", "--first-parent", "--format=%H", commit, "--", path])
+        .map_err(|e| vec![e])?;
+    for sha in history.lines() {
+        if !repo
+            .file_at(&format!("{sha}^1"), path)
+            .is_some_and(|text| extract_changelog_section(&text, version).is_some())
+        {
+            if repo
+                .git(&["rev-parse", "--is-shallow-repository"])
+                .map_err(|e| vec![e])?
+                .trim()
+                == "true"
+                && repo
+                    .git(&["rev-parse", "--verify", &format!("{sha}^1")])
+                    .is_err()
+            {
+                return Err(vec![format!(
+                    "Fetch full history to resolve {path} {version}"
+                )]);
+            }
+            return Ok(sha.to_owned());
+        }
+    }
+    Err(vec![format!(
+        "Cannot resolve release commit for {path} {version}"
+    )])
 }
 
 fn added_commit_for(repo: &Repository, commit: &str, path: &str) -> String {
