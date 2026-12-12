@@ -209,7 +209,9 @@ fn collect_publish_targets(
         let rel_dir = release_dir_of(config, src.package.as_deref(), &src.version);
         let target_commit = added_commit_for(repo, commit, &release_path);
         let asset_files = src.media.clone();
-        seen_tags.insert(tag.clone());
+        if !seen_tags.insert(tag.clone()) {
+            problems.push(format!("publication tag collision: {tag}"));
+        }
         let resolved_pkg = src
             .package
             .clone()
@@ -280,10 +282,9 @@ fn collect_publish_targets(
             continue;
         }
         let tag = config.release_tag_for(pkg_name, &version);
-        if seen_tags.contains(&tag) {
-            continue;
+        if !seen_tags.insert(tag.clone()) {
+            problems.push(format!("publication tag collision: {tag}"));
         }
-        seen_tags.insert(tag.clone());
         targets.push(PublishTarget {
             package: Some(pkg_name.clone()),
             packages: vec![(pkg_name.clone(), version.clone())],
@@ -329,10 +330,9 @@ fn collect_publish_targets(
         let Some(tag) = config.group_tag_for(group_name, &version) else {
             continue;
         };
-        if seen_tags.contains(&tag) {
-            continue;
+        if !seen_tags.insert(tag.clone()) {
+            problems.push(format!("publication tag collision: {tag}"));
         }
-        seen_tags.insert(tag.clone());
         targets.push(PublishTarget {
             package: None,
             packages: group_packages,

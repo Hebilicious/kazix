@@ -1034,7 +1034,9 @@ async fn handle_merged_release_pr(
         }
         let tag = cfg.release_tag_for(pkg_name, next_ver);
         if !seen_tags.insert(tag.clone()) {
-            continue;
+            return Err(AppError::BadRequest(format!(
+                "publication tag collision: {tag}"
+            )));
         }
         let (title, body) = pkg_notes
             .get(pkg_name)
@@ -1080,7 +1082,9 @@ async fn handle_merged_release_pr(
             continue;
         };
         if !seen_tags.insert(tag.clone()) {
-            continue;
+            return Err(AppError::BadRequest(format!(
+                "publication tag collision: {tag}"
+            )));
         }
         targets.push(MergedReleaseTarget {
             tag: tag.clone(),
