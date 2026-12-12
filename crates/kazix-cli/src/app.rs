@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use acid_cat_core::cli::CliAliases;
-use acid_cat_core::{App, Application, Capability, RunError};
+use acid_cat_core::cli::Aliased;
+use acid_cat_core::{App, Application, Capability, RunError, Target};
 use indexmap::IndexMap;
 use kazix_core::app_module::build_holds_release;
 use kazix_core::app_module_files::{
@@ -27,7 +27,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ci_release_pr::{CiReleasePrOutput, run_ci_release_pr};
-use crate::github_release::{GithubReleaseOutput, publish_github_releases};
+use crate::github_release::{
+    GithubReleaseOutput, ReleaseNotes, notes_at_tag, publish_github_releases,
+};
 use crate::init::{InitOptions, InitOutput, InitPreset, run_init};
 use crate::release_init::{ReleaseInitOptions, ReleaseInitOutput, run_release_init};
 use crate::workspace::{
@@ -408,22 +410,7 @@ pub struct AppModulesCheckOutput {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ReleaseNotesInput {
     pub tag: String,
-    #[serde(default)]
-    pub format: NotesFormat,
 }
-
-#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum NotesFormat {
-    #[default]
-    Markdown,
-    Json,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(transparent)]
-#[schemars(extend("contentMediaType" = "text/plain"))]
-pub struct NotesDocument(String);
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct BuildCheckInput {
@@ -912,22 +899,19 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
 
     let release_notes = Capability::<PathBuf>::new(
         "release.notes",
-        "Read notes at a local tag as Markdown (default) or JSON.",
+        "Read notes at a local tag as Markdown (default) or use --json for the full release.",
     )
     .audience(["cli"])
     .read_only()
     .input::<ReleaseNotesInput>()
-    .output::<NotesDocument>()
+    .output::<ReleaseNotes>()
+    .views(serde_json::json!({
+        "markdown": {"select": "/markdown", "contentMediaType": "text/markdown"}
+    }))
     .failures::<KazixFailure>()
     .run(|input, call| async move {
         let repo = open_repo(call.context())?;
-        let document = crate::github_release::notes_at_tag(
-            &repo,
-            &input.tag,
-            matches!(input.format, NotesFormat::Json),
-        )
-        .map_err(refusal)?;
-        Ok(NotesDocument(document))
+        notes_at_tag(&repo, &input.tag).map_err(refusal)
     });
 
     let github_release = Capability::<PathBuf>::new(
@@ -1029,19 +1013,30 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         Ok(out)
     });
 
-    let aliases = CliAliases::new()
-        .alias("init", &repo_init)
-        .alias("check", &branch_check)
-        .alias("pending", &notes_pending)
-        .alias("drop", &notes_drop)
-        .alias("version", &versions_write)
-        .alias("release", &release_accept)
-        .alias("github-release", &github_release);
+    let cli = serde_json::json!({
+        "aliases": {
+            "init": {"capability": repo_init.alias_of().1},
+            "check": {"capability": branch_check.alias_of().1},
+            "pending": {"capability": notes_pending.alias_of().1},
+            "drop": {"capability": notes_drop.alias_of().1},
+            "version": {"capability": versions_write.alias_of().1},
+            "release": {"capability": release_accept.alias_of().1},
+            "github-release": {"capability": github_release.alias_of().1}
+        },
+        "preferredViews": {"release.notes": ["markdown"]}
+    });
 
     App::new()
         .title("Kazix")
         .description("Release management, version choreography, and changelog automation.")
-        .target("cli", ["cli"])
+        .target_with(
+            "cli",
+            Target {
+                surfaces: vec!["cli".into()],
+                options: Some(serde_json::json!({"cli": cli})),
+                ..Target::default()
+            },
+        )
         .capability(repo_init)
         .capability(workspace_sync)
         .capability(workspace_check)
@@ -1061,7 +1056,6 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         .capability(build_check)
         .capability(github_release)
         .capability(ci_release_pr)
-        .cli_aliases("cli", aliases)
         .build()
         .expect("valid Kazix AcidCat application")
 }
