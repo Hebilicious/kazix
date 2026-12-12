@@ -2210,6 +2210,7 @@ packages {
 release {
   mode = "deterministic"
   prStrategy = "per-package"
+  templates { prTitle = "publish {{package_summary}}" }
 }
 "#;
     let env = TestEnv::new(config);
@@ -2262,6 +2263,16 @@ release {
     assert_eq!(out["prs"][0]["branch"], "kazix-release/main/core");
     assert_eq!(out["prs"][1]["branch"], "kazix-release/main/cli");
     assert_eq!(env.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+
+    let calls = fs::read_to_string(env.gh_mock.join("pr-calls.log")).unwrap();
+    for (key, title) in [("core", "publish core 0.2.0"), ("cli", "publish cli 0.2.1")] {
+        let branch = format!("origin/kazix-release/main/{key}");
+        assert_eq!(env.git(&["log", "-1", "--format=%s", &branch]), title);
+        assert!(
+            calls.contains(&format!("--title {title} --body")),
+            "{calls}"
+        );
+    }
 
     let core_files = env.git(&[
         "show",

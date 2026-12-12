@@ -226,6 +226,8 @@ pub struct ReleaseTemplates {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changelog: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_body: Option<String>,
 }
 
@@ -585,6 +587,10 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
         if let Some(changelog) = &templates.changelog {
             crate::changelog::validate_changelog_template(changelog)
                 .map_err(|err| format!("{source_name}: release.templates.changelog: {err}"))?;
+        }
+        if let Some(pr_title) = &templates.pr_title {
+            crate::changelog::validate_pr_title_template(pr_title)
+                .map_err(|err| format!("{source_name}: release.templates.prTitle: {err}"))?;
         }
         if let Some(pr_body) = &templates.pr_body {
             crate::changelog::validate_pr_body_template(pr_body)

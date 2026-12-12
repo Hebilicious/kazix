@@ -130,6 +130,8 @@ struct MockGitHubState {
     files: BTreeMap<String, String>,
     files_by_ref: BTreeMap<(String, String), String>,
     branches: BTreeMap<String, GitCommitInfo>,
+    commit_messages: Vec<String>,
+    pr_titles: Vec<String>,
     open_prs: Vec<(String, String, PullRequestInfo)>,
     blobs: BTreeMap<String, String>,
     last_tree_updates: Vec<TreeUpdateEntry>,
@@ -276,10 +278,15 @@ impl GitHubClient for MockGitHub {
         _token: &str,
         _owner: &str,
         _repo: &str,
-        _message: &str,
+        message: &str,
         _tree_sha: &str,
         _parents: Vec<String>,
     ) -> BoxFuture<'_, String> {
+        self.state
+            .lock()
+            .unwrap()
+            .commit_messages
+            .push(message.to_owned());
         Box::pin(async move { Ok("new-commit-sha".to_owned()) })
     }
 
@@ -329,6 +336,7 @@ impl GitHubClient for MockGitHub {
         req: CreatePrRequest<'_>,
     ) -> BoxFuture<'_, PullRequestInfo> {
         let mut s = self.state.lock().unwrap();
+        s.pr_titles.push(req.title.to_owned());
         s.created_pr_count += 1;
         let num = s.created_pr_count as u64 + 10;
         let pr = PullRequestInfo {
@@ -346,10 +354,11 @@ impl GitHubClient for MockGitHub {
         _owner: &str,
         _repo: &str,
         number: u64,
-        _title: &str,
+        title: &str,
         _body: &str,
     ) -> BoxFuture<'_, PullRequestInfo> {
         let mut s = self.state.lock().unwrap();
+        s.pr_titles.push(title.to_owned());
         s.updated_pr_count += 1;
         let pr = s
             .open_prs
@@ -706,6 +715,7 @@ packages {
 
 release {
   mode = "deterministic"
+  templates { prTitle = "publish {{package_summary}}" }
 }
 "#
         .to_owned(),
@@ -780,7 +790,10 @@ release {
 
     let res2 = handle_webhook(&rt, "push", &sig, &payload).await.unwrap();
     assert_eq!(res2.pr_url, res1.pr_url);
-    assert_eq!(mock.state.lock().unwrap().updated_pr_count, 1);
+    let state = mock.state.lock().unwrap();
+    assert_eq!(state.updated_pr_count, 1);
+    assert_eq!(state.pr_titles, ["publish core 0.2.0"; 2]);
+    assert_eq!(state.commit_messages, state.pr_titles);
 }
 
 #[tokio::test]

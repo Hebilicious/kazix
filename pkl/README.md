@@ -61,6 +61,29 @@ app {
 
 More examples live in [`examples/`](examples).
 
+## Release PR titles
+
+For deterministic releases, set `release.templates.prTitle` to a single line.
+The CLI and GitHub App use the result for the PR title and release commit.
+A custom `prBody` can reference it as `{{pr_title}}`.
+
+```pkl
+release {
+  mode = "deterministic"
+  templates {
+    prTitle = "chore(release): publish {{package_summary}}"
+  }
+}
+```
+
+`{{package_summary}}` lists the package keys and next versions in release order.
+For example, a combined PR gets `chore(release): publish cssforge 0.13.0 and unplugin 0.1.6`.
+With `prStrategy = "per-package"`, the second PR gets `chore(release): publish unplugin 0.1.6`.
+
+Omit `prTitle` to keep the default display names and formatting, such as
+`Release @hebilicious/cssforge 0.13.0` or
+`Release @hebilicious/cssforge@0.13.0, @hebilicious/cssforge-unplugin@0.1.6`.
+
 ## Entry commands
 
 ```sh
