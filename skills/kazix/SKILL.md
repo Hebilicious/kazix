@@ -70,3 +70,8 @@ Read the `problems` array from `kazix check` stdout and fix the exact cause:
 - In `pnpm`, `npm`, `yarn`, or `Cargo` monorepos, synchronize explicit `packages` and internal `dependsOn` entries with `kazix workspace sync` and verify against drift with `kazix workspace check`.
 - Before editing `kazix.pkl` presets, version file targets, `release`, `branchCheck`, or `app` blocks, read [`references/config-reference.md`](references/config-reference.md).
 - After any `kazix.pkl` edit, verify evaluation and manifest parity with `kazix versions check` and `kazix release plan`.
+- If a migration sets the optional `post-version-command` action input or `release.postVersionCommand` in Pkl, first run that exact command from the repository root with `CI=true`. Before handoff, confirm in the output that every intended task ran successfully.
+  For example, if `CI=true moon run :format-write` reports `No tasks found` because the formatters set `runInCI: false`, configure `moon exec --ignore-ci-checks --force :format-write` to include those tasks and bypass the cache. Verify the updated command in CI mode using your repository's task name.
+  ```sh
+  CI=true moon exec --ignore-ci-checks --force :format-write
+  ```
