@@ -379,3 +379,35 @@ packages {
         "{err}"
     );
 }
+
+#[test]
+fn publication_policies_and_baselines() {
+    use kazix_core::config::Publish::*;
+    let source = r#"amends "kazix:/Kazix.pkl"
+packages { ["lib"] = (module.npmPackage("lib")) { publish = "tag" } }
+groups { ["all"] { packages { "lib" }; tag = "all-{version}"; publish = "draft" } }
+release { publish = "none" }
+"#;
+    let cfg = eval_pkl_source(source).unwrap();
+    assert_eq!(cfg.default_publish(), None);
+    assert_eq!(cfg.package_publish("lib").with_draft(true), Tag);
+    assert_eq!(cfg.group_publish("all"), Draft);
+    assert_eq!(None.with_draft(true), None);
+    let legacy = source.replace("publish = \"none\"", "draft = true");
+    assert_eq!(eval_pkl_source(&legacy).unwrap().default_publish(), Draft);
+    assert_eq!(
+        eval_pkl_source(&legacy.replace("true", "false"))
+            .unwrap()
+            .default_publish(),
+        Release
+    );
+    assert!(eval_pkl_source(&source.replace("release {", "release { draft = false;")).is_err());
+    assert!(eval_pkl_source(&source.replace("tag = \"all-{version}\";", "")).is_err());
+    let missing = source
+        .replace("\"tag\"", "\"none\"")
+        .replace("\"draft\"", "\"none\"");
+    assert!(eval_pkl_source(&missing.replace("npmPackage", "goModule")).is_err());
+    assert!(
+        eval_pkl_source(&missing.replace("release {", "release { source = \"commits\";")).is_err()
+    );
+}
