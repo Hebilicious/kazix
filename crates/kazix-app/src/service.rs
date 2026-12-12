@@ -1107,17 +1107,44 @@ async fn handle_merged_release_pr(
 
     let mut created_tags = Vec::new();
     let mut released_packages = Vec::new();
+    let mut missing = BTreeSet::new();
     for target in &targets {
-        let mut created = false;
-        let existing_tag = rt
+        let existing = rt
             .github
             .get_ref_commit(&write_token, owner, repo, &format!("tags/{}", target.tag))
             .await?;
-        if existing_tag.is_none() {
-            created |= rt
+        match existing {
+            Some(c) if c.sha != target_sha => {
+                return Err(AppError::BadRequest(format!(
+                    "tag {} points to {}, expected {target_sha}",
+                    target.tag, c.sha
+                )));
+            }
+            None => {
+                missing.insert(&target.tag);
+            }
+            _ => {}
+        }
+    }
+    for target in &targets {
+        let mut created = false;
+        if missing.contains(&target.tag) {
+            created = rt
                 .github
                 .create_tag_ref(&write_token, owner, repo, &target.tag, target_sha)
                 .await?;
+            if !created
+                && !rt
+                    .github
+                    .get_ref_commit(&write_token, owner, repo, &format!("tags/{}", target.tag))
+                    .await?
+                    .is_some_and(|c| c.sha == target_sha)
+            {
+                return Err(AppError::Upstream(format!(
+                    "cannot verify concurrent creation of {}",
+                    target.tag
+                )));
+            }
         }
         let existing_release = rt
             .github

@@ -113,6 +113,12 @@ MOCK="{}"
 mkdir -p "$MOCK/releases" "$MOCK/prs"
 cmd="${{1:-}}"
 sub="${{2:-}}"
+if [ "$cmd" = "api" ]; then
+  case "$sub" in
+    */releases*) echo '[]' ;;
+  esac
+  exit 0
+fi
 if [ "$cmd" = "repo" ] && [ "$sub" = "view" ]; then
   echo "owner/repo"
   exit 0
@@ -471,7 +477,7 @@ release {
         det_env.gh_mock.join("releases/v0.2.0.json"),
         serde_json::json!({
             "name": "v0.2.0",
-            "body": "### Features\n\n- Added binary.",
+            "body": "Written by an external publisher",
             "assets": [{ "name": "kazix-v0.2.0-linux-x86_64.tar.gz", "digest": "sha256:abc" }]
         })
         .to_string(),
@@ -487,7 +493,7 @@ release {
     let release_calls =
         fs::read_to_string(det_env.gh_mock.join("release-calls.log")).unwrap_or_default();
     assert!(
-        !release_calls.contains("delete-asset"),
+        release_calls.is_empty(),
         "deterministic release unexpectedly pruned external asset: {release_calls}"
     );
 
@@ -549,7 +555,7 @@ release {
         auth_env.gh_mock.join("releases/v0.2.0.json"),
         serde_json::json!({
             "name": "Video Release",
-            "body": "Walkthrough.\n\n[▶ Demo clip](https://github.com/owner/repo/releases/download/v0.2.0/clip.mp4)",
+            "body": format!("Walkthrough.\n\n[▶ Demo clip](https://github.com/owner/repo/releases/download/v0.2.0/clip.mp4)\n\n<!-- kazix:{} -->",auth_env.git(&["rev-parse","HEAD"])),
             "assets": [
                 { "name": "clip.webm", "digest": "sha256:stale_digest" },
                 { "name": "clip.mp4", "digest": "sha256:stale_mp4_digest" }

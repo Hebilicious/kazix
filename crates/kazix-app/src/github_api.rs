@@ -1295,6 +1295,8 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         tag: &str,
     ) -> BoxFuture<'_, Option<GitHubReleaseInfo>> {
         let tok = token.to_owned();
+        let wanted = tag.to_owned();
+        let list = format!("/repos/{owner}/{repo}/releases?per_page=100");
         let encoded_tag = urlencoding::encode(tag);
         let path = format!("/repos/{owner}/{repo}/releases/tags/{encoded_tag}");
         Box::pin(async move {
@@ -1307,7 +1309,30 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                     None,
                 )
                 .await?;
-            Ok(parsed)
+            if parsed.is_some() {
+                return Ok(parsed);
+            }
+            for page in 1.. {
+                let (_, items) = self
+                    .github_request::<(), Vec<GitHubReleaseInfo>>(
+                        HttpMethod::Get,
+                        &format!("{list}&page={page}"),
+                        Some(&tok),
+                        "application/vnd.github+json",
+                        None,
+                    )
+                    .await?;
+                let items =
+                    items.ok_or_else(|| AppError::Upstream("cannot list draft releases".into()))?;
+                let last = items.len() < 100;
+                if let Some(found) = items.into_iter().find(|r| r.tag_name == wanted) {
+                    return Ok(Some(found));
+                }
+                if last {
+                    break;
+                }
+            }
+            Ok(None)
         })
     }
 
