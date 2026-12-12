@@ -18,6 +18,7 @@ typealias ReleaseMode = "authored" | "deterministic"
 
 typealias CascadeBump = "patch" | "minor" | "none"
 
+typealias Publish = "none" | "tag" | "draft" | "release"
 typealias VersionGroupMode = "fixed" | "linked"
 
 typealias ReleaseSource = "notes" | "commits" | "notes-or-commits"
@@ -109,6 +110,7 @@ class Package {
   dependsOn: Listing<String> = new {}
   changelog: String?
   tag: String?
+  publish: Publish?
   releaseMode: ReleaseMode?
   preMajor: PreMajorConfig?
   prerelease: PrereleaseChannel?
@@ -120,6 +122,7 @@ class VersionGroup {
   mode: VersionGroupMode = "fixed"
   packages: Listing<String>(!isEmpty)
   tag: String?
+  publish: Publish?
   replacePackageTags: Boolean = false
 }
 
@@ -137,6 +140,7 @@ class ReleaseTemplates {
 class ReleaseConfig {
   `package`: String?
   tag: String?
+  publish: Publish?
   mode: ReleaseMode?
   source: ReleaseSource = "notes"
   bootstrapSha: String(matches(Regex(#"^[0-9a-fA-F]{7,40}$"#)))?
@@ -148,7 +152,7 @@ class ReleaseConfig {
   prerelease: PrereleaseChannel?
   releaseAs: SemVer?
   cascadeBump: CascadeBump = "patch"
-  draft: Boolean = false
+  draft: Boolean?
   prStrategy: PrStrategy = "combined"
   templates: ReleaseTemplates?
 }

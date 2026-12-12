@@ -93,7 +93,8 @@ pub fn publish_github_releases(
     let repo = Repository::open(root).map_err(|e| vec![e])?;
     let commit_ref = commit.unwrap_or("HEAD").to_owned();
     let config = repo.config_at_revision(&commit_ref).map_err(|e| vec![e])?;
-    let is_draft = draft_override || config.release.draft;
+    let is_draft =
+        config.default_publish().with_draft(draft_override) == kazix_core::config::Publish::Draft;
 
     let output_target = github_output.map(str::to_owned).or_else(|| {
         std::env::var("GITHUB_OUTPUT")

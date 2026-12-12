@@ -1172,7 +1172,7 @@ async fn handle_merged_release_pr(
                         target_commitish: target_sha,
                         name: &target.title,
                         body: &target.body,
-                        draft: cfg.release.draft,
+                        draft: cfg.default_publish() == kazix_core::config::Publish::Draft,
                         prerelease: target.prerelease,
                     },
                 )

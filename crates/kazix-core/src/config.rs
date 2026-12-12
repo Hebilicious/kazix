@@ -196,6 +196,8 @@ pub struct PackageConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish: Option<Publish>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_mode: Option<ReleaseMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_major: Option<PreMajorConfig>,
@@ -239,6 +241,8 @@ pub struct ReleaseConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish: Option<Publish>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ReleaseMode>,
     #[serde(default)]
     pub source: ReleaseSource,
@@ -260,8 +264,8 @@ pub struct ReleaseConfig {
     pub release_as: Option<String>,
     #[serde(default, skip_serializing_if = "CascadeBump::is_default")]
     pub cascade_bump: CascadeBump,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<bool>,
     #[serde(default, skip_serializing_if = "PrStrategy::is_default")]
     pub pr_strategy: PrStrategy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -340,6 +344,8 @@ pub struct VersionGroupConfig {
     pub packages: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish: Option<Publish>,
     #[serde(default)]
     pub replace_package_tags: bool,
 }
@@ -370,8 +376,56 @@ fn default_true() -> bool {
     true
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Publish {
+    None,
+    Tag,
+    Draft,
+    Release,
+}
+
+impl Publish {
+    pub fn with_draft(self, draft: bool) -> Self {
+        if draft && self == Self::Release {
+            Self::Draft
+        } else {
+            self
+        }
+    }
+    pub fn writes_release(self) -> bool {
+        matches!(self, Self::Draft | Self::Release)
+    }
+}
+
+impl Config {
+    pub fn default_publish(&self) -> Publish {
+        self.release
+            .publish
+            .unwrap_or_else(|| Publish::Release.with_draft(self.release.draft.unwrap_or_default()))
+    }
+    pub fn package_publish(&self, name: &str) -> Publish {
+        self.packages[name]
+            .publish
+            .unwrap_or_else(|| self.default_publish())
+    }
+    pub fn group_publish(&self, name: &str) -> Publish {
+        let g = &self.groups[name];
+        if g.tag.is_none() {
+            Publish::None
+        } else {
+            g.publish.unwrap_or_else(|| self.default_publish())
+        }
+    }
+    pub fn baseline_group(&self, name: &str) -> Option<&str> {
+        self.group_of(name).and_then(|(key, g)| {
+            (g.replace_package_tags
+                || (g.mode == VersionGroupMode::Fixed
+                    && self.package_publish(name) == Publish::None
+                    && self.group_publish(key) != Publish::None))
+                .then_some(key)
+        })
+    }
 }
 
 fn default_base() -> String {
@@ -507,6 +561,27 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
     }
 
     validate_groups(source_name, config)?;
+    if config.release.publish.is_some() && config.release.draft.is_some() {
+        return Err(format!(
+            "{source_name}: choose release.publish or legacy release.draft"
+        ));
+    }
+    for (name, pkg) in &config.packages {
+        if pkg.version.is_none() {
+            continue;
+        }
+        let policy = config.baseline_group(name).map_or_else(
+            || config.package_publish(name),
+            |key| config.group_publish(key),
+        );
+        if policy == Publish::None
+            && (pkg.is_tag_only() || config.release.source != ReleaseSource::Notes)
+        {
+            return Err(format!(
+                "{source_name}: {name} needs a published tag for version discovery or commit cutoff"
+            ));
+        }
+    }
 
     if let Some(release_pkg_name) = &config.release.package {
         let Some(release_pkg) = config.packages.get(release_pkg_name) else {
@@ -650,6 +725,11 @@ pub fn validate_groups(source_name: &str, config: &Config) -> Result<(), String>
                     "{source_name}: package {member} belongs to more than one version group"
                 ));
             }
+        }
+        if group.tag.is_none() && group.publish.is_some_and(|p| p != Publish::None) {
+            return Err(format!(
+                "{source_name}: groups.{group_name}.publish requires a tag"
+            ));
         }
         if let Some(tag) = &group.tag {
             if config.release.pr_strategy == PrStrategy::PerPackage {
@@ -983,9 +1063,7 @@ impl Config {
     }
 
     pub fn parse_release_tag(&self, package: &str, tag: &str) -> Option<semver::Version> {
-        if let Some((name, group)) = self.group_of(package)
-            && group.replace_package_tags
-        {
+        if let Some(name) = self.baseline_group(package) {
             return self.parse_group_tag(name, tag);
         }
         let resolved_template = self
