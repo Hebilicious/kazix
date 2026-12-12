@@ -1714,14 +1714,7 @@ release {
     env.commit_all("release");
 
     env.git(&["tag", "npm/v1.1.0"]);
-    let notes = env.kazix(&[
-        "release",
-        "notes",
-        "--tag",
-        "npm/v1.1.0",
-        "--format",
-        "json",
-    ]);
+    let notes = env.kazix(&["release", "notes", "--tag", "npm/v1.1.0", "--json"]);
     let grouped: serde_json::Value = serde_json::from_slice(&notes.stdout).unwrap();
     assert_eq!(grouped["kind"], "group", "{notes:?}");
     assert!(
@@ -2433,6 +2426,20 @@ packages { ["lib"] = module.npmPackage("lib") }
         "First release.\n",
         "{out:?}"
     );
+    let explicit = env.kazix(&[
+        "release",
+        "notes",
+        "--tag",
+        "lib@1.0.0",
+        "--view",
+        "markdown",
+    ]);
+    assert_eq!(explicit.stdout, out.stdout);
+    let json = env.kazix(&["release", "notes", "--tag", "lib@1.0.0", "--json"]);
+    let notes: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(notes["markdown"], "First release.\n");
+    assert_eq!(notes["sha"], env.git(&["rev-parse", "lib@1.0.0^{}"]));
+    assert_eq!(notes["tag"], "lib@1.0.0");
     for (tag, reason) in [
         ("absent", "missing local tag"),
         ("unrelated", "no release notes"),

@@ -227,7 +227,16 @@ pub fn publish_github_releases(
     Ok(out)
 }
 
-pub fn notes_at_tag(repo: &Repository, tag: &str, json: bool) -> Result<String, Vec<String>> {
+#[derive(Serialize, JsonSchema)]
+pub struct ReleaseNotes {
+    #[serde(flatten)]
+    publication: Publication,
+    sha: String,
+    title: String,
+    markdown: String,
+}
+
+pub fn notes_at_tag(repo: &Repository, tag: &str) -> Result<ReleaseNotes, Vec<String>> {
     let reference = format!("refs/tags/{tag}");
     repo.git(&["check-ref-format", &reference])
         .map_err(|_| vec![format!("invalid tag {tag}")])?;
@@ -250,14 +259,12 @@ pub fn notes_at_tag(repo: &Repository, tag: &str, json: bool) -> Result<String, 
         return Err(vec![format!("empty release notes for tag {tag}")]);
     }
     let markdown = format!("{}\n", target.body.trim_end());
-    if !json {
-        return Ok(markdown);
-    }
-    let mut output = serde_json::to_value(publication).map_err(|e| vec![e.to_string()])?;
-    output["sha"] = sha.into();
-    output["title"] = target.title.into();
-    output["markdown"] = markdown.into();
-    Ok(format!("{output}\n"))
+    Ok(ReleaseNotes {
+        publication,
+        sha,
+        title: target.title,
+        markdown,
+    })
 }
 
 fn collect_publish_targets(

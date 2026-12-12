@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "acid-cat-catalog"
-version = "0.6.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "912b9c56fedc7f4feb296417906786d8dab4dc502a3aa244be8986d5a0fcbe9f"
+checksum = "81495af0e9a15635fe33cbc84e87f016d0f88397b9c283b21305b27d0dcc7c0f"
 dependencies = [
  "regex",
  "serde_json",
@@ -14,9 +14,9 @@ dependencies = [
 
 [[package]]
 name = "acid-cat-core"
-version = "0.19.1"
+version = "0.31.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cffe6db789acccc8262730606ac350bcde5c091553f06bc01ca5c6f7dbaaea2"
+checksum = "8611a6461016a9c932cd61962d27ecdc0521b88d672c987bdf032306f63ef006"
 dependencies = [
  "acid-cat-catalog",
  "base64 0.22.1",
@@ -2823,6 +2823,7 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
+ "futures-io",
  "futures-sink",
  "futures-util",
  "libc",
