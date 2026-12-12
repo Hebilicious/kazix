@@ -2331,3 +2331,29 @@ release { mode = "deterministic" }
         assert!(calls.contains(&format!("--target {sha}")), "{calls}");
     }
 }
+
+#[test]
+fn cli_github_release_rejects_collisions_before_writes() {
+    for tag in ["lib", "suite"] {
+        let env = TestEnv::new(
+            &r#"amends "kazix:/Kazix.pkl"
+packages {
+ ["a"] = (module.npmPackage("a")) { tag = "lib-{version}" }
+ ["b"] = (module.npmPackage("b")) { tag = "OTHER-{version}" }
+}
+groups { ["both"] { mode = "fixed"; packages { "a"; "b" }; tag = "suite-{version}" } }
+release { mode = "deterministic" }
+"#
+            .replace("OTHER", tag),
+        );
+        for pkg in ["a", "b"] {
+            env.write(&format!("{pkg}/CHANGELOG.md"), "## 1.0.0\nChanges");
+            env.write(&format!("{pkg}/package.json"), r#"{"version":"1.0.0"}"#);
+        }
+        env.commit_all("release");
+        let out = env.kazix(&["github-release"]);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(format!("{out:?}").contains("collision"), "{out:?}");
+        assert!(!env.gh_mock.join("release-calls.log").exists());
+    }
+}
