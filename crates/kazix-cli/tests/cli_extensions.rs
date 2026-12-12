@@ -2510,7 +2510,7 @@ release { mode = "deterministic"; publish = "none" }
             items.iter().find(|p| p["target"] == "sdk").unwrap()["policy"],
             "draft"
         );
-        let output = env.kazix(&["release", "notes", "--tag", tag, "--format", "json"]);
+        let output = env.kazix(&["release", "notes", "--tag", tag, "--json"]);
         let notes: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(notes["sha"], item["sha"]);
         assert!(
