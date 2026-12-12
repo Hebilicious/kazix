@@ -555,6 +555,7 @@ release {
         auth_env.gh_mock.join("releases/v0.2.0.json"),
         serde_json::json!({
             "name": "Video Release",
+            "isDraft": true,
             "body": format!("Walkthrough.\n\n[▶ Demo clip](https://github.com/owner/repo/releases/download/v0.2.0/clip.mp4)\n\n<!-- kazix:{} -->",auth_env.git(&["rev-parse","HEAD"])),
             "assets": [
                 { "name": "clip.webm", "digest": "sha256:stale_digest" },
@@ -577,6 +578,10 @@ release {
     );
     assert!(all_calls.contains("clip.mp4"), "{all_calls}");
     assert!(all_calls.contains("clip.webm"), "{all_calls}");
+    assert!(
+        all_calls.contains("release edit v0.2.0 --draft=false"),
+        "{all_calls}"
+    );
 }
 
 #[test]
@@ -1726,6 +1731,16 @@ release {
         ])
     );
     assert_eq!(out["published"][0]["draft"], true);
+    let item = &out["publications"][0];
+    assert_eq!(item["sha"], env.git(&["rev-parse", "HEAD"]));
+    assert_eq!(item["policy"], "draft");
+    assert_eq!(item["previousVersion"], "1.0.0");
+    assert_eq!(item["result"], "created");
+    assert!(
+        fs::read_to_string(&gh_output)
+            .unwrap()
+            .contains("publications=[")
+    );
 
     let gh_calls = fs::read_to_string(env.gh_mock.join("release-calls.log")).unwrap();
     assert!(gh_calls.contains("--draft"), "{gh_calls}");

@@ -123,6 +123,8 @@ pub struct ReleasePrSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookResponse {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub publications: Vec<publication::PublicationResult>,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -178,6 +180,7 @@ fn skipped_webhook(status: &str, reason: &str) -> WebhookResponse {
         comment_action: None,
         released: None,
         tags: Vec::new(),
+        publications: Vec::new(),
         packages: Vec::new(),
     }
 }
@@ -671,6 +674,7 @@ async fn handle_push_payload(
         comment_action: None,
         released: None,
         tags: Vec::new(),
+        publications: Vec::new(),
         packages: Vec::new(),
     })
 }
@@ -842,6 +846,7 @@ async fn handle_pull_request_payload(
         comment_action,
         released: None,
         tags: Vec::new(),
+        publications: Vec::new(),
         packages: Vec::new(),
     })
 }
@@ -1032,6 +1037,19 @@ async fn handle_merged_release_pr(
         })
         .collect::<Vec<_>>();
     let targets = publication::plan(&cfg, &changes).map_err(AppError::BadRequest)?;
+    if targets
+        .iter()
+        .all(|t| t.publication.policy == Publish::None)
+    {
+        let mut response = skipped_webhook("noop", "publication disabled");
+        response.publications = targets
+            .iter()
+            .map(|t| t.publication.outcome(target_sha, "skipped"))
+            .collect();
+        response.released = Some(false);
+        response.bumped_packages = bumped.keys().cloned().collect();
+        return Ok(response);
+    }
 
     let (write_token, _) = rt
         .github
@@ -1043,6 +1061,7 @@ async fn handle_merged_release_pr(
         )
         .await?;
 
+    let mut publications = Vec::new();
     let mut created_tags = Vec::new();
     let mut released_packages = Vec::new();
     let mut missing = BTreeSet::new();
@@ -1071,6 +1090,7 @@ async fn handle_merged_release_pr(
     for plan in &targets {
         let target = &plan.publication;
         if target.policy == Publish::None {
+            publications.push(target.outcome(target_sha, "skipped"));
             continue;
         }
         let mut created = false;
@@ -1092,37 +1112,53 @@ async fn handle_merged_release_pr(
                 )));
             }
         }
-        if target.policy.writes_release()
-            && rt
+        let mut outcome = target.outcome(target_sha, if created { "tagged" } else { "unchanged" });
+        if target.policy.writes_release() {
+            let mut release = rt
                 .github
                 .get_release_by_tag(&write_token, owner, repo, &target.tag)
-                .await?
-                .is_none()
-        {
-            let title = if target.kind == Kind::Group {
-                &target.tag
-            } else {
-                &pkg_notes[&target.target].0
-            };
-            let body = plan.body(|i| &pkg_notes[&changes[i].package].1);
-            created |= rt
-                .github
-                .create_release(
-                    &write_token,
-                    owner,
-                    repo,
-                    CreateReleaseRequest {
-                        tag_name: &target.tag,
-                        target_commitish: target_sha,
-                        name: title,
-                        body: &body,
-                        draft: target.policy == Publish::Draft,
-                        prerelease: parse_semver(&target.version).is_ok_and(|v| !v.pre.is_empty()),
-                    },
-                )
-                .await?
-                .is_some();
+                .await?;
+            if release.is_none() {
+                let title = if target.kind == Kind::Group {
+                    &target.tag
+                } else {
+                    &pkg_notes[&target.target].0
+                };
+                let body = plan.body(|i| &pkg_notes[&changes[i].package].1);
+                release = rt
+                    .github
+                    .create_release(
+                        &write_token,
+                        owner,
+                        repo,
+                        CreateReleaseRequest {
+                            tag_name: &target.tag,
+                            target_commitish: target_sha,
+                            name: title,
+                            body: &body,
+                            draft: target.policy == Publish::Draft,
+                            prerelease: parse_semver(&target.version)
+                                .is_ok_and(|v| !v.pre.is_empty()),
+                        },
+                    )
+                    .await?;
+                if release.is_some() {
+                    created = true;
+                    outcome.result = "created".into();
+                } else {
+                    release = rt
+                        .github
+                        .get_release_by_tag(&write_token, owner, repo, &target.tag)
+                        .await?;
+                }
+            }
+            let info = release.ok_or_else(|| {
+                AppError::Upstream(format!("cannot verify release {}", target.tag))
+            })?;
+            outcome.release_id = Some(info.id);
+            outcome.release_url = info.html_url;
         }
+        publications.push(outcome);
         if created {
             created_tags.push(target.tag.clone());
             for (pkg, ver) in &target.packages {
@@ -1147,6 +1183,7 @@ async fn handle_merged_release_pr(
         comment_action: None,
         released: Some(!is_noop),
         tags: created_tags,
+        publications,
         packages: released_packages,
     })
 }

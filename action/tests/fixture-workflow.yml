@@ -41,8 +41,9 @@ jobs:
           HAS_PENDING: ${{ steps.kazix.outputs.has_pending }}
           BUMPED: ${{ steps.kazix.outputs.bumped_packages }}
           PR_URL: ${{ steps.kazix.outputs.pr_url }}
+          PUBLICATIONS: ${{ steps.kazix.outputs.publications }}
           RELEASED: ${{ steps.kazix.outputs.released }}
           TAGS: ${{ steps.kazix.outputs.tags }}
           PACKAGES: ${{ steps.kazix.outputs.packages }}
           BINARY: ${{ steps.kazix.outputs.binary }}
-        run: echo "$HAS_PENDING $BUMPED $PR_URL $RELEASED $TAGS $PACKAGES $BINARY"
+        run: echo "$HAS_PENDING $BUMPED $PR_URL $RELEASED $TAGS $PUBLICATIONS $PACKAGES $BINARY"

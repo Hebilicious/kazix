@@ -1931,6 +1931,12 @@ release {
         .await
         .unwrap();
     assert_eq!(res_again.status, "noop");
+    assert_eq!(res_again.publications.len(), 3);
+    let group = &res_again.publications[2];
+    assert_eq!(group.result, "unchanged");
+    assert_eq!(group.sha, "merge-sha");
+    assert_eq!(group.publication.previous_version.as_deref(), Some("1.0.0"));
+    assert!(group.release_id.is_some());
     assert_eq!(res_again.released, Some(false));
     assert!(res_again.tags.is_empty());
     assert!(res_again.packages.is_empty());
@@ -1957,6 +1963,30 @@ release {
         .await
         .unwrap();
     assert_eq!(repaired.tags, ["core@1.1.0"]);
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.files.insert(
+            "kazix.pkl".into(),
+            config_pkl
+                .replace("draft = true", "publish = \"none\"")
+                .replace("mode = \"fixed\"", "mode = \"fixed\"; publish = \"tag\""),
+        );
+        s.branches.remove("tags/npm/v1.1.0");
+        s.releases.clear();
+    }
+    let mixed = handle_webhook(&rt, "pull_request", &sig_merged, &merged_payload)
+        .await
+        .unwrap();
+    assert_eq!(mixed.tags, ["npm/v1.1.0"]);
+    assert_eq!(
+        mixed
+            .publications
+            .iter()
+            .map(|r| r.result.as_str())
+            .collect::<Vec<_>>(),
+        ["skipped", "skipped", "tagged"]
+    );
+    assert!(mock.state.lock().unwrap().releases.is_empty());
 }
 
 #[tokio::test]
