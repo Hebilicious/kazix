@@ -70,3 +70,4 @@ Read the `problems` array from `kazix check` stdout and fix the exact cause:
 - In `pnpm`, `npm`, `yarn`, or `Cargo` monorepos, synchronize explicit `packages` and internal `dependsOn` entries with `kazix workspace sync` and verify against drift with `kazix workspace check`.
 - Before editing `kazix.pkl` presets, version file targets, `release`, `branchCheck`, or `app` blocks, read [`references/config-reference.md`](references/config-reference.md).
 - After any `kazix.pkl` edit, verify evaluation and manifest parity with `kazix versions check` and `kazix release plan`.
+- If a migration configures a post-version command, run it from the repository root with `CI=true` before handoff. Check the output or resulting changes to confirm it completed the intended work.

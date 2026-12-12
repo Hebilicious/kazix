@@ -1,0 +1,8 @@
+{
+  "summary": "Preserve external dependencies whose names match a Kazix package key by resolving internal dependencies from manifest names.",
+  "kind": "fix",
+  "changes": {
+    "kazix": "patch",
+    "tooling": "patch"
+  }
+}

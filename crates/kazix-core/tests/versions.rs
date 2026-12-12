@@ -13,9 +13,10 @@ use kazix_core::pkl::eval_pkl_source;
 use kazix_core::repository::Repository;
 use kazix_core::versions::{
     BumpOptions, VersionTarget, bumped_version, bumped_version_with, check_versions,
-    check_versions_with_tags, format_snapshot_version, graduate_version, parse_semver,
-    read_version, rewrite_cargo_toml_dependencies, rewrite_jsr_json_dependencies,
-    rewrite_package_json_dependencies, rewrite_version_range, write_version,
+    check_versions_with_tags, format_snapshot_version, graduate_version,
+    manifest_dependency_updates, parse_semver, read_version, rewrite_cargo_toml_dependencies,
+    rewrite_jsr_json_dependencies, rewrite_package_json_dependencies, rewrite_version_range,
+    write_version,
 };
 use proptest::prelude::*;
 
@@ -387,6 +388,53 @@ release {
     )
     .unwrap();
     assert_eq!(cli_override.packages[0].next_version, "2.0.0-rc.0");
+}
+
+#[test]
+fn dependency_rewrites_use_the_config_key_only_for_unnamed_packages() {
+    let config = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["unplugin"] = module.npmPackage("plugin")
+  ["utils"] = module.npmPackage("utils")
+}
+"#,
+    )
+    .unwrap();
+    let bumped = IndexMap::from([
+        ("unplugin".to_owned(), "0.1.5".to_owned()),
+        ("utils".to_owned(), "1.0.1".to_owned()),
+    ]);
+    let rewrites = manifest_dependency_updates(&config, &bumped, |path| match path {
+        "plugin/package.json" => Some(
+            r#"{
+  "name": "@hebilicious/cssforge-unplugin",
+  "version": "0.1.5",
+  "dependencies": { "unplugin": "3.4.0", "utils": "1.0.0" }
+}"#
+            .into(),
+        ),
+        "utils/package.json" => Some(
+            r#"{
+  "version": "1.0.1",
+  "dependencies": { "@hebilicious/cssforge-unplugin": "^0.1.4" }
+}"#
+            .into(),
+        ),
+        _ => None,
+    })
+    .unwrap();
+
+    let plugin: serde_json::Value = serde_json::from_str(&rewrites["plugin/package.json"]).unwrap();
+    assert_eq!(plugin["dependencies"]["unplugin"], "3.4.0");
+    assert_eq!(plugin["dependencies"]["utils"], "1.0.1");
+    let utils: serde_json::Value = serde_json::from_str(&rewrites["utils/package.json"]).unwrap();
+    assert_eq!(
+        utils["dependencies"]["@hebilicious/cssforge-unplugin"],
+        "^0.1.5"
+    );
 }
 
 #[test]
