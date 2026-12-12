@@ -1,8 +1,0 @@
-{
-  "summary": "Use replacement group tags for version discovery and commit cutoffs. Refuse split publication of a fixed group.",
-  "kind": "fix",
-  "changes": {
-    "kazix": "patch",
-    "tooling": "patch"
-  }
-}

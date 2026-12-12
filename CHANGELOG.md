@@ -1,5 +1,25 @@
 # kazix
 
+## 0.4.0 (2026-12-12)
+
+### Features
+
+- Render Markdown or JSON notes from the tagged revision with `kazix release notes --tag`.
+- Preview package and group publication targets with `kazix release plan`.
+- Configure the default publication policy and override it per package or tagged group.
+- Read the exact SHA and outcome for each publication from CLI, Action and webhook results.
+
+### Improvements
+
+- Follow the migration guide to hand off tagged releases to an independent publisher.
+
+### Fixes
+
+- Reject conflicting package and group tag names before writing to GitHub.
+- Tag deterministic releases at the commit that introduced each changelog version, even after later edits.
+- Use replacement group tags for version discovery and commit cutoffs. Refuse split publication of a fixed group.
+- Check existing tag SHAs, discover drafts on replay and preserve GitHub Releases created by other publishers.
+
 ## 0.3.0 (2026-12-12)
 
 ### Features
