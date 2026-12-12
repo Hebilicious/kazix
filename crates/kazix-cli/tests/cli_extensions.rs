@@ -562,6 +562,7 @@ release {
         auth_env.gh_mock.join("releases/v0.2.0.json"),
         serde_json::json!({
             "name": "Video Release",
+            "isDraft": true,
             "body": format!("Walkthrough.\n\n[▶ Demo clip](https://github.com/owner/repo/releases/download/v0.2.0/clip.mp4)\n\n<!-- kazix:{} -->",auth_env.git(&["rev-parse","HEAD"])),
             "assets": [
                 { "name": "clip.webm", "digest": "sha256:stale_digest" },
@@ -584,6 +585,10 @@ release {
     );
     assert!(all_calls.contains("clip.mp4"), "{all_calls}");
     assert!(all_calls.contains("clip.webm"), "{all_calls}");
+    assert!(
+        all_calls.contains("release edit v0.2.0 --draft=false"),
+        "{all_calls}"
+    );
 }
 
 #[test]

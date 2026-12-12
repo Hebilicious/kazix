@@ -1963,6 +1963,30 @@ release {
         .await
         .unwrap();
     assert_eq!(repaired.tags, ["core@1.1.0"]);
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.files.insert(
+            "kazix.pkl".into(),
+            config_pkl
+                .replace("draft = true", "publish = \"none\"")
+                .replace("mode = \"fixed\"", "mode = \"fixed\"; publish = \"tag\""),
+        );
+        s.branches.remove("tags/npm/v1.1.0");
+        s.releases.clear();
+    }
+    let mixed = handle_webhook(&rt, "pull_request", &sig_merged, &merged_payload)
+        .await
+        .unwrap();
+    assert_eq!(mixed.tags, ["npm/v1.1.0"]);
+    assert_eq!(
+        mixed
+            .publications
+            .iter()
+            .map(|r| r.result.as_str())
+            .collect::<Vec<_>>(),
+        ["skipped", "skipped", "tagged"]
+    );
+    assert!(mock.state.lock().unwrap().releases.is_empty());
 }
 
 #[tokio::test]

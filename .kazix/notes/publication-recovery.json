@@ -1,0 +1,8 @@
+{
+  "summary": "Check existing tag SHAs, discover drafts on replay and preserve GitHub Releases created by other publishers.",
+  "kind": "fix",
+  "changes": {
+    "kazix": "patch",
+    "tooling": "patch"
+  }
+}
