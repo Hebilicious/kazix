@@ -2304,3 +2304,30 @@ release {
         "{cli_files}"
     );
 }
+
+#[test]
+fn cli_github_release_targets_the_commit_introducing_each_version() {
+    let env = TestEnv::new(
+        r#"amends "kazix:/Kazix.pkl"
+packages { ["lib"] = module.npmPackage("lib") }
+release { mode = "deterministic" }
+"#,
+    );
+    let mut log = String::new();
+    let mut revisions = Vec::new();
+    for version in ["1.0.0", "1.0.1"] {
+        log = format!("## [{version}]\n\nChanges\n\n{log}");
+        env.write("lib/CHANGELOG.md", &log);
+        env.write("lib/package.json", &format!(r#"{{"version":"{version}"}}"#));
+        env.commit_all(version);
+        revisions.push(env.git(&["rev-parse", "HEAD"]));
+    }
+    env.write("lib/CHANGELOG.md", &format!("# Changes\n{log}"));
+    env.commit_all("edit heading");
+    for (revision, sha) in ["HEAD~2", "HEAD"].into_iter().zip(revisions) {
+        let out = env.kazix(&["github-release", "--commit", revision]);
+        assert!(out.status.success(), "{out:?}");
+        let calls = fs::read_to_string(env.gh_mock.join("release-calls.log")).unwrap();
+        assert!(calls.contains(&format!("--target {sha}")), "{calls}");
+    }
+}
