@@ -1726,6 +1726,16 @@ release {
         ])
     );
     assert_eq!(out["published"][0]["draft"], true);
+    let item = &out["publications"][0];
+    assert_eq!(item["sha"], env.git(&["rev-parse", "HEAD"]));
+    assert_eq!(item["policy"], "draft");
+    assert_eq!(item["previousVersion"], "1.0.0");
+    assert_eq!(item["result"], "created");
+    assert!(
+        fs::read_to_string(&gh_output)
+            .unwrap()
+            .contains("publications=[")
+    );
 
     let gh_calls = fs::read_to_string(env.gh_mock.join("release-calls.log")).unwrap();
     assert!(gh_calls.contains("--draft"), "{gh_calls}");

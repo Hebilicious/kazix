@@ -1931,6 +1931,12 @@ release {
         .await
         .unwrap();
     assert_eq!(res_again.status, "noop");
+    assert_eq!(res_again.publications.len(), 3);
+    let group = &res_again.publications[2];
+    assert_eq!(group.result, "unchanged");
+    assert_eq!(group.sha, "merge-sha");
+    assert_eq!(group.publication.previous_version.as_deref(), Some("1.0.0"));
+    assert!(group.release_id.is_some());
     assert_eq!(res_again.released, Some(false));
     assert!(res_again.tags.is_empty());
     assert!(res_again.packages.is_empty());

@@ -20,10 +20,36 @@ pub struct Publication {
     pub target: String,
     pub kind: Kind,
     pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_version: Option<String>,
     pub tag: String,
     pub policy: Publish,
     pub packages: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicationResult {
+    #[serde(flatten)]
+    pub publication: Publication,
+    pub sha: String,
+    pub result: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_url: Option<String>,
+}
+
+impl Publication {
+    pub fn outcome(&self, sha: &str, result: &str) -> PublicationResult {
+        PublicationResult {
+            publication: self.clone(),
+            sha: sha.to_owned(),
+            result: result.to_owned(),
+            release_id: None,
+            release_url: None,
+        }
+    }
 }
 
 pub struct Change {
