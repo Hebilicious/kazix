@@ -1313,15 +1313,13 @@ pub fn manifest_package_names<F>(config: &Config, pkg_name: &str, read: &mut F) 
 where
     F: FnMut(&str) -> Option<String>,
 {
-    let mut names = vec![pkg_name.to_owned()];
-    let Some(ver_cfg) = config
+    let mut names = Vec::new();
+    let files = config
         .packages
         .get(pkg_name)
         .and_then(|p| p.version.as_ref())
-    else {
-        return names;
-    };
-    for file in &ver_cfg.files {
+        .map_or(&[][..], |version| version.files.as_slice());
+    for file in files {
         match file {
             VersionFile::Json { path, .. } => {
                 let file_name = path.rsplit('/').next().unwrap_or(path);
@@ -1354,6 +1352,9 @@ where
             }
             VersionFile::Yaml { .. } | VersionFile::Xml { .. } | VersionFile::Pattern { .. } => {}
         }
+    }
+    if names.is_empty() {
+        names.push(pkg_name.to_owned());
     }
     names
 }
