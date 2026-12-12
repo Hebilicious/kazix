@@ -1,7 +1,0 @@
-{
-  "summary": "Explain how to verify optional post-version commands in CI when migrating to Kazix.",
-  "kind": "improvement",
-  "changes": {
-    "kazix": "patch"
-  }
-}

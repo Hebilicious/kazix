@@ -1,7 +1,0 @@
-{
-  "summary": "Isolate CLI test output from the surrounding GitHub Actions step.",
-  "kind": "internal",
-  "changes": {
-    "tooling": "patch"
-  }
-}

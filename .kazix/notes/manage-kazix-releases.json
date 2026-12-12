@@ -1,7 +1,0 @@
-{
-  "summary": "Use Kazix to prepare release pull requests for its own workspace.",
-  "kind": "internal",
-  "changes": {
-    "tooling": "patch"
-  }
-}
