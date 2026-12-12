@@ -211,6 +211,7 @@ fn cli_help_and_list_expose_all_capabilities() {
         "versions.check",
         "versions.write",
         "release.plan",
+        "release.notes",
         "release.init",
         "release.accept",
         "release-source.show",
@@ -540,6 +541,12 @@ release {
     )
     .unwrap();
     auth_env.commit_all("authored 0.2.0");
+    auth_env.git(&["tag", "v0.2.0"]);
+    let notes = auth_env.kazix(&["release", "notes", "--tag", "v0.2.0"]);
+    assert!(
+        String::from_utf8_lossy(&notes.stdout).starts_with("Walkthrough."),
+        "{notes:?}"
+    );
 
     let first_create = auth_env.kazix(&["github-release", "--commit", "main"]);
     assert!(
@@ -1706,6 +1713,16 @@ release {
     );
     env.commit_all("release");
 
+    env.git(&["tag", "npm/v1.1.0"]);
+    let notes = env.kazix(&["release", "notes", "--tag", "npm/v1.1.0", "--json"]);
+    let grouped: serde_json::Value = serde_json::from_slice(&notes.stdout).unwrap();
+    assert_eq!(grouped["kind"], "group", "{notes:?}");
+    assert!(
+        grouped["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("### cli (1.1.0)")
+    );
     let gh_output = env.repo.path().join(".git/release-output.txt");
     let rel = env.kazix(&[
         "github",
@@ -2383,4 +2400,57 @@ release { mode = "deterministic" }
         assert!(format!("{out:?}").contains("collision"), "{out:?}");
         assert!(!env.gh_mock.join("release-calls.log").exists());
     }
+}
+
+#[test]
+fn cli_github_release_reads_only_tagged_notes() {
+    let env = TestEnv::new(
+        r#"amends "kazix:/Kazix.pkl"
+packages { ["lib"] = module.npmPackage("lib") }
+"#,
+    );
+    env.write("lib/package.json", r#"{"version":"1.0.0"}"#);
+    env.write("lib/CHANGELOG.md", "## 1.0.0\n\nFirst release.");
+    env.commit_all("release");
+    env.git(&["tag", "-a", "lib@1.0.0", "-m", "annotated"]);
+    env.git(&["tag", "unrelated"]);
+    env.write("lib/CHANGELOG.md", "## 1.0.0\nLater\n## 1.0.0\nDuplicate");
+    env.commit_all("ambiguous");
+    env.git(&["tag", "duplicate"]);
+    env.write("kazix.pkl", "invalid");
+    env.commit_all("later");
+    let read = |tag: &str| env.kazix(&["release", "notes", "--tag", tag]);
+    let out = read("lib@1.0.0");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "First release.\n",
+        "{out:?}"
+    );
+    let explicit = env.kazix(&[
+        "release",
+        "notes",
+        "--tag",
+        "lib@1.0.0",
+        "--view",
+        "markdown",
+    ]);
+    assert_eq!(explicit.stdout, out.stdout);
+    let json = env.kazix(&["release", "notes", "--tag", "lib@1.0.0", "--json"]);
+    let notes: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(notes["markdown"], "First release.\n");
+    assert_eq!(notes["sha"], env.git(&["rev-parse", "lib@1.0.0^{}"]));
+    assert_eq!(notes["tag"], "lib@1.0.0");
+    for (tag, reason) in [
+        ("absent", "missing local tag"),
+        ("unrelated", "no release notes"),
+        ("duplicate", "ambiguous"),
+    ] {
+        let out = read(tag);
+        assert!(
+            !out.status.success() && format!("{out:?}").contains(reason),
+            "{out:?}"
+        );
+    }
+    assert!(env.git(&["status", "--porcelain"]).is_empty());
+    assert!(!env.gh_mock.join("release-calls.log").exists());
 }
