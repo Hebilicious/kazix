@@ -406,6 +406,26 @@ pub struct AppModulesCheckOutput {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ReleaseNotesInput {
+    pub tag: String,
+    #[serde(default)]
+    pub format: NotesFormat,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NotesFormat {
+    #[default]
+    Markdown,
+    Json,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+#[schemars(extend("contentMediaType" = "text/plain"))]
+pub struct NotesDocument(String);
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct BuildCheckInput {
     pub build: String,
 }
@@ -890,6 +910,26 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         Ok(BuildCheckOutput { checked })
     });
 
+    let release_notes = Capability::<PathBuf>::new(
+        "release.notes",
+        "Read notes at a local tag as Markdown (default) or JSON.",
+    )
+    .audience(["cli"])
+    .read_only()
+    .input::<ReleaseNotesInput>()
+    .output::<NotesDocument>()
+    .failures::<KazixFailure>()
+    .run(|input, call| async move {
+        let repo = open_repo(call.context())?;
+        let document = crate::github_release::notes_at_tag(
+            &repo,
+            &input.tag,
+            matches!(input.format, NotesFormat::Json),
+        )
+        .map_err(refusal)?;
+        Ok(NotesDocument(document))
+    });
+
     let github_release = Capability::<PathBuf>::new(
         "github.release",
         "Create or synchronize GitHub Releases for authored and deterministic packages.",
@@ -1011,6 +1051,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         .capability(notes_drop)
         .capability(versions_check)
         .capability(versions_write)
+        .capability(release_notes)
         .capability(release_plan)
         .capability(release_init)
         .capability(release_accept)

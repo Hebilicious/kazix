@@ -219,6 +219,39 @@ pub fn publish_github_releases(
     Ok(out)
 }
 
+pub fn notes_at_tag(repo: &Repository, tag: &str, json: bool) -> Result<String, Vec<String>> {
+    let reference = format!("refs/tags/{tag}");
+    repo.git(&["check-ref-format", &reference])
+        .map_err(|_| vec![format!("invalid tag {tag}")])?;
+    let sha = repo
+        .git(&["rev-parse", "--verify", &format!("{reference}^{{commit}}")])
+        .map_err(|_| vec![format!("missing local tag {tag}")])?
+        .trim()
+        .to_owned();
+    let config = repo.config_at_revision(&sha).map_err(|e| vec![e])?;
+    let mut matches = collect_publish_targets(repo, &config, &sha)?
+        .into_iter()
+        .filter(|(p, _)| p.tag == tag);
+    let Some((publication, target)) = matches.next() else {
+        return Err(vec![format!("no release notes for tag {tag}")]);
+    };
+    if matches.next().is_some() {
+        return Err(vec![format!("ambiguous release notes for tag {tag}")]);
+    }
+    if target.body.trim().is_empty() {
+        return Err(vec![format!("empty release notes for tag {tag}")]);
+    }
+    let markdown = format!("{}\n", target.body.trim_end());
+    if !json {
+        return Ok(markdown);
+    }
+    let mut output = serde_json::to_value(publication).map_err(|e| vec![e.to_string()])?;
+    output["sha"] = sha.into();
+    output["title"] = target.title.into();
+    output["markdown"] = markdown.into();
+    Ok(format!("{output}\n"))
+}
+
 fn collect_publish_targets(
     repo: &Repository,
     config: &Config,
@@ -299,6 +332,16 @@ fn collect_publish_targets(
         let Some(section_body) = extract_changelog_section(&changelog_text, &version) else {
             continue;
         };
+        if changelog_text
+            .lines()
+            .filter(|line| extract_changelog_section(line, &version).is_some())
+            .count()
+            > 1
+        {
+            return Err(vec![format!(
+                "ambiguous notes for {version} in {changelog_path}"
+            )]);
+        }
         let target_commit = section_commit(repo, commit, &changelog_path, &version)?;
         let tag = config.release_tag_for(pkg_name, &version);
         targets.push(PublishTarget {
