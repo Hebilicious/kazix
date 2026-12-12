@@ -1078,6 +1078,16 @@ async fn handle_merged_release_pr(
         let Some(version) = group_ver else {
             continue;
         };
+        if group_cfg.mode == kazix_core::config::VersionGroupMode::Fixed
+            && group_cfg
+                .packages
+                .iter()
+                .any(|member| bumped.get(member) != Some(&version))
+        {
+            return Err(AppError::BadRequest(format!(
+                "incomplete fixed group {group_name} at {version}"
+            )));
+        }
         let Some(tag) = cfg.group_tag_for(group_name, &version) else {
             continue;
         };

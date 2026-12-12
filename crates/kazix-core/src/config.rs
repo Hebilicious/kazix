@@ -652,6 +652,16 @@ pub fn validate_groups(source_name: &str, config: &Config) -> Result<(), String>
             }
         }
         if let Some(tag) = &group.tag {
+            if config.release.pr_strategy == PrStrategy::PerPackage {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.tag requires combined release PRs"
+                ));
+            }
+            if group.replace_package_tags && group.mode == VersionGroupMode::Linked {
+                return Err(format!(
+                    "{source_name}: groups.{group_name}.replacePackageTags requires fixed versions"
+                ));
+            }
             if !tag.contains("{version}") {
                 return Err(format!(
                     "{source_name}: groups.{group_name}.tag must contain {{version}}"
@@ -973,6 +983,11 @@ impl Config {
     }
 
     pub fn parse_release_tag(&self, package: &str, tag: &str) -> Option<semver::Version> {
+        if let Some((name, group)) = self.group_of(package)
+            && group.replace_package_tags
+        {
+            return self.parse_group_tag(name, tag);
+        }
         let resolved_template = self
             .release_tag_template(package)
             .replace("{package}", package);
