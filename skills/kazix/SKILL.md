@@ -5,7 +5,7 @@ description: Manage Kazix change notes, branch checks, version sync, and release
 
 # Kazix
 
-Kazix tracks package changes as JSON files in `.kazix/notes/*.json`, calculates semantic bumps and internal dependency cascades, updates configured version files in place, and publishes releases from `kazix.pkl`. Every command prints JSON on stdout and exits `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }`.
+Kazix tracks package changes as JSON files in `.kazix/notes/*.json`, calculates semantic bumps and internal dependency cascades, updates configured version files in place, and publishes releases from `kazix.pkl`. `kazix release notes` defaults to Markdown and accepts `--json`. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }`.
 
 Discover live command flags and schemas with `kazix list` and `kazix <command> --help`.
 
@@ -62,7 +62,7 @@ Read the `problems` array from `kazix check` stdout and fix the exact cause:
    - **Deterministic (`mode: "deterministic"`):** Run `kazix release accept` to bump version files, update each package's `CHANGELOG.md`, and remove consumed `.kazix/notes/*.json` files. In CI, `kazix ci release-pr` opens or updates the `kazix-release/<base>` pull request automatically.
    - **Authored (`mode: "authored"`):** Read [`references/authored-releases.md`](references/authored-releases.md) before writing `release.md`, capturing media, translating, or running `kazix release accept`.
 3. Verify the resulting tree with `kazix versions check` and `kazix check`.
-4. After the release lands on the default branch, publish GitHub Releases with `kazix github release`.
+4. Check `publications` in the plan. After merge, use the hosted App or run `kazix github release --commit <merge-sha>` with full history. For `tag` targets, leave distribution to the external consumer. Verify the tag against the result SHA and use `kazix release notes --tag <tag>` for Markdown. On retry, include unchanged targets and deduplicate by tag and SHA.
 
 ## 4. Scaffold or edit `kazix.pkl`
 

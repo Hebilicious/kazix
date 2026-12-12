@@ -38,7 +38,7 @@ When `oidc-url` is omitted, pass an explicit `token` input or let the action fal
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `version` | `"0.2.0"` | Kazix release version without leading `v`, or `"latest"` |
+| `version` | `"0.3.0"` | Kazix release version without leading `v`, or `"latest"` |
 | `command` | `"ci release-pr"` | Kazix command and subcommand to run |
 | `base` | `""` | Base branch override forwarded via `--base` |
 | `token` | `""` | Explicit GitHub token (takes precedence over `oidc-url`) |
@@ -55,6 +55,10 @@ When `oidc-url` is omitted, pass an explicit `token` input or let the action fal
 | `has_pending` | `"true"` or `"false"` indicating whether releasable notes remain |
 | `bumped_packages` | JSON array of bumped package names exported by `ci release-pr` |
 | `pr_url` | Created or updated Release PR URL when `has_pending` is `"true"` |
+| `released` | Whether publication changed any target |
+| `tags` | JSON array of changed tags |
+| `packages` | JSON array of changed package, version and tag records |
+| `publications` | JSON array of [per-target results](../README.md#consume-a-tag-from-another-workflow), including unchanged and skipped targets |
 | `binary` | Cached path to the downloaded `kazix` executable |
 
 Both `uses: Hebilicious/kazix@v1` (root [`action.yml`](../action.yml)) and `uses: Hebilicious/kazix/action@v1` ([`action/action.yml`](action.yml)) point to the identical composite definition.
