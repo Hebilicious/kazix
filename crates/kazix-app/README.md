@@ -13,7 +13,7 @@ Cloudflare Worker GitHub App implementing file-gated Release PR automation and G
 | Route | Auth | Purpose |
 | --- | --- | --- |
 | `GET /health` | None | Returns `{ "ok": true, "service": "kazix-app", "version": "..." }` |
-| `POST /webhook` | `X-Hub-Signature-256` HMAC-SHA256 | Evaluates `push` events and updates `kazix-release/<base>` via the Git Data API |
+| `POST /webhook` | `X-Hub-Signature-256` HMAC-SHA256 | Updates release PRs on push and applies [publication policy](../../README.md#choose-who-publishes-each-release) on merged release PRs |
 | `POST /token` | `Authorization: Bearer <oidc-jwt>` | Brokers a repo-scoped installation token matching `kazix.pkl` |
 
 ## GitHub App configuration
@@ -21,7 +21,7 @@ Cloudflare Worker GitHub App implementing file-gated Release PR automation and G
 Create the GitHub App with:
 
 - **Webhook URL:** `https://<your-kazix-app>.workers.dev/webhook`
-- **Webhook events:** `Push`
+- **Webhook events:** `Push` and `Pull request`
 - **Repository permissions:** `Contents: Read and write`, `Pull requests: Read and write`, `Metadata: Read-only`
 
 Deploy with Wrangler after populating the Worker secrets defined in [`.env.schema`](.env.schema):

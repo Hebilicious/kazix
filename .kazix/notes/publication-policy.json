@@ -1,0 +1,8 @@
+{
+  "summary": "Choose whether Kazix publishes versions alone, tags, drafts or GitHub Releases per package and group. External consumers can read publication results and render notes with `kazix release notes --tag`.",
+  "kind": "feature",
+  "changes": {
+    "kazix": "minor",
+    "tooling": "patch"
+  }
+}

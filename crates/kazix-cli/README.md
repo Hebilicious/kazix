@@ -1,6 +1,6 @@
 # kazix-cli
 
-Single static `kazix` binary built on [AcidCat](https://github.com/Hebilicious/acidcat) (`acid-cat-core`). Every command emits JSON on stdout and exits `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when policy or validation rejects an operation.
+Single static `kazix` binary built on [AcidCat](https://github.com/Hebilicious/acidcat) (`acid-cat-core`). `kazix release notes` defaults to Markdown and accepts `--format json`. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when policy or validation rejects an operation.
 
 ## Install
 
@@ -28,6 +28,7 @@ cargo run -p kazix-cli -- --help
 | `kazix versions check` | | Verify all configured version files for every package agree |
 | `kazix versions write` | `kazix version` | Populate branch notes from touched paths and raise branch-bumped versions |
 | `kazix release plan` | | Preview upcoming package bumps, cascades, tags, modes, and folded internal notes |
+| `kazix release notes --tag <tag>` | | Read tagged notes offline as Markdown or with `--format json` |
 | `kazix release init` | | Write empty-body YAML front matter shells for authored releases and optional translation shells |
 | `kazix release accept` | `kazix release` | Bump release versions, sync changelogs and modules, and consume notes |
 | `kazix release-source show` | | Print the source fingerprint for translating an authored release |

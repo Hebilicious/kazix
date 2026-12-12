@@ -91,4 +91,4 @@ To fix typos, wording, media, or translations after a release has merged:
 1. Edit `release.md` while keeping its original `version` and `notes` list unchanged.
 2. Update each `release.<tag>.md` to match and refresh its `source` fingerprint from `kazix release-source show --release <version>`.
 3. If `release.modules` is configured, regenerate modules with `kazix app-modules write` and verify with `kazix app-modules check`.
-4. Re-run `kazix github release` after merging to synchronize the GitHub Release body and assets.
+4. For a Kazix-managed draft or release, re-run `kazix github release` after merging to synchronize the body and assets. Unmarked releases stay untouched.
