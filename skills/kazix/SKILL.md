@@ -5,7 +5,7 @@ description: Manage Kazix change notes, branch checks, version sync, and release
 
 # Kazix
 
-Kazix tracks package changes as JSON files in `.kazix/notes/*.json`, calculates semantic bumps and internal dependency cascades, updates configured version files in place, and publishes releases from `kazix.pkl`. `kazix release notes` defaults to Markdown and accepts `--format json`. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }`.
+Kazix tracks package changes as JSON files in `.kazix/notes/*.json`, calculates semantic bumps and internal dependency cascades, updates configured version files in place, and publishes releases from `kazix.pkl`. `kazix release notes` defaults to Markdown and accepts `--json`. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }`.
 
 Discover live command flags and schemas with `kazix list` and `kazix <command> --help`.
 

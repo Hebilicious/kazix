@@ -133,7 +133,7 @@ kazix release accept
 }
 ```
 
-`kazix release notes` defaults to Markdown. Pass `--format json` for JSON. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when a check fails. See [`crates/kazix-cli`](crates/kazix-cli/README.md) for all capabilities and aliases.
+`kazix release notes` defaults to Markdown. Pass `--json` for JSON. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when a check fails. See [`crates/kazix-cli`](crates/kazix-cli/README.md) for all capabilities and aliases.
 
 ## How releases flow
 
@@ -213,7 +213,7 @@ sha=$(printf '%s' "$record" | jq -r .sha)
 git fetch origin "refs/tags/$tag:refs/tags/$tag"
 test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$sha"
 kazix release notes --tag "$tag" > notes.md
-kazix release notes --tag "$tag" --format json > notes.json
+kazix release notes --tag "$tag" --json > notes.json
 ```
 
 Build from the verified SHA. The notes command reads the tagged configuration and authored, deterministic or grouped notes offline. It fails for missing or ambiguous notes. The external consumer decides how to distribute artifacts and whether to create a GitHub Release.
