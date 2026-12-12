@@ -113,8 +113,14 @@ MOCK="{}"
 mkdir -p "$MOCK/releases" "$MOCK/prs"
 cmd="${{1:-}}"
 sub="${{2:-}}"
+printf '%s\n' "$*" >> "$MOCK/requests.log"
 if [ "$cmd" = "api" ]; then
   case "$sub" in
+    */git/matching-refs/tags/*)
+      git for-each-ref --format='%(refname)%09%(objectname)' refs/tags ;;
+    */git/refs)
+      git tag "${{4#ref=refs/tags/}}" "${{6#sha=}}"
+      if [ -f "$MOCK/interrupt" ]; then exit 1; fi ;;
     */releases*) echo '[]' ;;
   esac
   exit 0
@@ -2453,4 +2459,84 @@ packages { ["lib"] = module.npmPackage("lib") }
     }
     assert!(env.git(&["status", "--porcelain"]).is_empty());
     assert!(!env.gh_mock.join("release-calls.log").exists());
+}
+
+#[test]
+fn cli_github_release_external_consumer_recovers_after_ref_creation() {
+    let env = TestEnv::new(
+        r#"amends "kazix:/Kazix.pkl"
+packages {
+  ["bin"] = (module.npmPackage("bin")) { publish = "tag" }
+  ["docs"] = module.npmPackage("docs")
+  ["sdk"] = (module.npmPackage("sdk")) { publish = "release" }
+}
+release { mode = "deterministic"; publish = "none" }
+"#,
+    );
+    for pkg in ["bin", "docs", "sdk"] {
+        env.write(&format!("{pkg}/package.json"), r#"{"version":"1.0.0"}"#);
+    }
+    env.write(".kazix/notes/products.json",r#"{"kind":"fix","summary":"Repair downloads.","changes":{"bin":"patch","docs":"patch","sdk":"patch"}}"#);
+    env.commit_all("changes");
+    let accepted = env.kazix(&["release", "accept", "--date", "2026-12-10"]);
+    assert!(accepted.status.success(), "{accepted:?}");
+    env.commit_all("release");
+    let release = env.git(&["rev-parse", "HEAD"]);
+    env.write("later", "outside release");
+    env.commit_all("later");
+    let interrupt = env.gh_mock.join("interrupt");
+    fs::write(&interrupt, "").unwrap();
+    let publish = || env.kazix(&["github", "release", "--draft"]);
+    assert!(!publish().status.success());
+    assert_eq!(env.git(&["tag", "--list", "--sort=refname"]), "bin@1.0.1");
+    fs::remove_file(interrupt).unwrap();
+    let consume = || {
+        let result = publish();
+        assert!(result.status.success(), "{result:?}");
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let items = json["publications"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        let item = items.iter().find(|p| p["policy"] == "tag").unwrap();
+        let tag = item["tag"].as_str().unwrap();
+        assert_eq!(item["result"], "unchanged");
+        assert_eq!(item["previousVersion"], "1.0.0");
+        assert_eq!(item["sha"], env.git(&["rev-parse", tag]));
+        assert_eq!(item["sha"], release);
+        assert_eq!(
+            items.iter().find(|p| p["target"] == "docs").unwrap()["result"],
+            "skipped"
+        );
+        assert_eq!(
+            items.iter().find(|p| p["target"] == "sdk").unwrap()["policy"],
+            "draft"
+        );
+        let output = env.kazix(&["release", "notes", "--tag", tag, "--json"]);
+        let notes: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(notes["sha"], item["sha"]);
+        assert!(
+            notes["markdown"]
+                .as_str()
+                .unwrap()
+                .contains("Repair downloads.")
+        );
+        notes
+    };
+    let handoff = consume();
+    let external = env.gh_mock.join("releases/bin@1.0.1.json");
+    fs::write(&external, handoff.to_string()).unwrap();
+    assert_eq!(consume(), handoff);
+    assert_eq!(fs::read_to_string(external).unwrap(), handoff.to_string());
+    assert_eq!(
+        env.git(&["tag", "--list", "--sort=refname"]),
+        "bin@1.0.1\nsdk@1.0.1"
+    );
+    let calls = fs::read_to_string(env.gh_mock.join("requests.log")).unwrap();
+    assert!(
+        !calls
+            .lines()
+            .any(|line| line.starts_with("release ") && line.contains("bin@")),
+        "{calls}"
+    );
+    assert_eq!(calls.matches("release create ").count(), 1);
+    assert_eq!(calls.matches("api repos/owner/repo/git/refs ").count(), 2);
 }

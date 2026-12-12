@@ -2519,3 +2519,38 @@ app {
     assert_eq!(merge_res.tags, vec!["core@1.0.1"]);
     assert_eq!(merge_res.bumped_packages, vec!["core"]);
 }
+
+#[tokio::test]
+async fn publication_discovers_draft_beyond_first_page() {
+    let list = "https://api.github.com/repos/owner/project/releases?per_page=100";
+    let old = serde_json::json!({"id":1,"tag_name":"old","draft":true});
+    let responses = BTreeMap::from([
+        (
+            format!("{list}&page=1"),
+            HttpResponse {
+                status: 200,
+                body: serde_json::to_string(&vec![old; 100]).unwrap(),
+            },
+        ),
+        (
+            format!("{list}&page=2"),
+            HttpResponse {
+                status: 200,
+                body: r#"[{"id":123,"tag_name":"suite/1.0.0","draft":true}]"#.into(),
+            },
+        ),
+    ]);
+    let client = GitHubRestClient::with_transport(MockHttpTransport {
+        state: Arc::new(Mutex::new(MockHttpState {
+            responses,
+            recorded: Vec::new(),
+        })),
+    });
+    let draft = client
+        .get_release_by_tag("tok", "owner", "project", "suite/1.0.0")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(draft.draft);
+    assert_eq!(draft.id, 123);
+}
