@@ -1,0 +1,8 @@
+{
+  "summary": "Tag deterministic releases at the commit that introduced each changelog version, even after later edits.",
+  "kind": "fix",
+  "changes": {
+    "kazix": "patch",
+    "tooling": "patch"
+  }
+}
