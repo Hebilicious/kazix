@@ -348,6 +348,17 @@ fn collect_publish_targets(
         let Some(version) = group_version else {
             continue;
         };
+        if group_cfg.mode == kazix_core::config::VersionGroupMode::Fixed
+            && group_cfg.packages.iter().any(|member| {
+                !deterministic_sections
+                    .get(member)
+                    .is_some_and(|(v, _, sha)| v == &version && Some(sha) == group_commit.as_ref())
+            })
+        {
+            return Err(vec![format!(
+                "incomplete fixed group {group_name} at {version}"
+            )]);
+        }
         let Some(tag) = config.group_tag_for(group_name, &version) else {
             continue;
         };

@@ -711,3 +711,22 @@ release {
         c.path() == "packages/core/package.json" || c.path() == ".kazix/notes/ci-tweak.json"
     }));
 }
+
+#[test]
+fn replaced_tags_supply_the_version_and_commit_cutoff() {
+    let source = r#"amends "kazix:/Kazix.pkl"
+packages { ["lib"] = module.goModule(".") }
+groups { ["sdk"] { packages { "lib" }; tag = "{group}/{version}"; replacePackageTags = true } }
+release { mode = "deterministic" }
+"#;
+    let cfg = eval_pkl_source(source).unwrap();
+    let tags = vec!["v1.0.0".into(), "sdk/2.0.0".into()];
+    assert_eq!(cfg.find_latest_package_tag("lib", &tags), Some("sdk/2.0.0"));
+    assert_eq!(
+        kazix_core::versions::tag_only_package_version(&cfg, "lib", &tags),
+        "2.0.0"
+    );
+    assert!(
+        eval_pkl_source(&source.replace("mode =", "prStrategy = \"per-package\"; mode =")).is_err()
+    );
+}

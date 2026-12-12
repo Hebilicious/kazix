@@ -925,13 +925,6 @@ pub fn tag_only_package_version(config: &Config, name: &str, tags: &[String]) ->
     {
         return ver.to_string();
     }
-    if let Some((group_name, _)) = config.group_of(name)
-        && let Some(ver) = config
-            .find_latest_group_tag(group_name, tags)
-            .and_then(|tag| config.parse_group_tag(group_name, tag))
-    {
-        return ver.to_string();
-    }
     DEFAULT_TAG_ONLY_VERSION.to_owned()
 }
 
