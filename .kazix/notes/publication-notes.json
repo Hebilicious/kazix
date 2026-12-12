@@ -1,0 +1,8 @@
+{
+  "summary": "Render Markdown or JSON notes from the tagged revision with `kazix release notes --tag`.",
+  "kind": "feature",
+  "changes": {
+    "kazix": "minor",
+    "tooling": "patch"
+  }
+}

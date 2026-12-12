@@ -1037,6 +1037,19 @@ async fn handle_merged_release_pr(
         })
         .collect::<Vec<_>>();
     let targets = publication::plan(&cfg, &changes).map_err(AppError::BadRequest)?;
+    if targets
+        .iter()
+        .all(|t| t.publication.policy == Publish::None)
+    {
+        let mut response = skipped_webhook("noop", "publication disabled");
+        response.publications = targets
+            .iter()
+            .map(|t| t.publication.outcome(target_sha, "skipped"))
+            .collect();
+        response.released = Some(false);
+        response.bumped_packages = bumped.keys().cloned().collect();
+        return Ok(response);
+    }
 
     let (write_token, _) = rt
         .github
