@@ -58,8 +58,10 @@ pub struct GithubReleaseOutput {
 struct ExistingGhRelease {
     #[serde(alias = "databaseId")]
     id: Option<u64>,
-    #[serde(alias = "url")]
+    url: Option<String>,
     html_url: Option<String>,
+    #[serde(default, alias = "isDraft")]
+    draft: bool,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -114,7 +116,9 @@ pub fn publish_github_releases(
     } else {
         String::new()
     };
-    let build_files = if active && config.release.modules.is_some() {
+    let build_files = if targets.iter().any(|(p, _)| p.policy.writes_release())
+        && config.release.modules.is_some()
+    {
         let dir = build.ok_or_else(|| {
             vec!["--build <directory> is required when release.modules is configured".to_owned()]
         })?;
@@ -141,7 +145,7 @@ pub fn publish_github_releases(
         let policy = publication.policy.with_draft(draft_override);
         publication.policy = policy;
         let is_draft = policy == Publish::Draft;
-        if config.release.modules.is_some()
+        if policy.writes_release()
             && let Some((ref build_dir, ref files)) = build_files
         {
             if !build_holds_release(files, &target.version, None) {
@@ -160,7 +164,11 @@ pub fn publish_github_releases(
             }
         }
 
-        let staging = materialize_assets(&repo, &commit_ref, &target)?;
+        let staging = if policy.writes_release() {
+            materialize_assets(&repo, &commit_ref, &target)?
+        } else {
+            None
+        };
         if missing.contains(&target.tag) {
             run_gh(
                 root,
@@ -653,7 +661,7 @@ fn sync_release_on_github(
 
     if let Some(existing) = existing {
         outcome.release_id = existing.id;
-        outcome.release_url = existing.html_url;
+        outcome.release_url = existing.html_url.or(existing.url);
         if !existing
             .body
             .as_deref()
@@ -731,6 +739,19 @@ fn sync_release_on_github(
             changed = true;
         }
 
+        if existing.draft && !draft {
+            run_gh(
+                root,
+                &[
+                    "release",
+                    "edit",
+                    &target.tag,
+                    "--draft=false",
+                    "--verify-tag",
+                ],
+            )?;
+            changed = true;
+        }
         return Ok(if changed {
             "updated".to_owned()
         } else {
@@ -813,7 +834,7 @@ fn view_existing_release(
             "view",
             tag,
             "--json",
-            "name,body,assets,databaseId,url",
+            "name,body,assets,databaseId,url,isDraft",
         ])
         .current_dir(root)
         .output()
