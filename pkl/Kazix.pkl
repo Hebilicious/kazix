@@ -130,6 +130,7 @@ class ReleaseLanguage {
 
 class ReleaseTemplates {
   changelog: String(isNotEmpty)?
+  prTitle: String(isNotEmpty)?
   prBody: String(isNotEmpty)?
 }
 

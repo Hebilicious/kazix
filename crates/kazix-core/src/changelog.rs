@@ -228,6 +228,20 @@ pub fn validate_changelog_template(source: &str) -> Result<CompiledTemplate, Str
     CompiledTemplate::compile(source, &CHANGELOG_TEMPLATE_SCHEMA)
 }
 
+pub fn validate_pr_title_template(source: &str) -> Result<CompiledTemplate, String> {
+    if source.trim().is_empty() || source.contains(['\r', '\n']) {
+        return Err("expected a non-empty, single-line title".to_owned());
+    }
+    CompiledTemplate::compile(
+        source,
+        &TemplateSchema {
+            scalars: &["package_summary"],
+            flags: &[],
+            lists: &[],
+        },
+    )
+}
+
 pub fn validate_pr_body_template(source: &str) -> Result<CompiledTemplate, String> {
     CompiledTemplate::compile(source, &PR_BODY_TEMPLATE_SCHEMA)
 }
@@ -1255,6 +1269,45 @@ where
     })
 }
 
+fn render_pr_title(
+    config: &Config,
+    packages: &[PlannedPackageRelease],
+    display_names: &IndexMap<String, String>,
+) -> Result<String, Vec<String>> {
+    let template = config
+        .release
+        .templates
+        .as_ref()
+        .and_then(|t| t.pr_title.as_deref());
+    let Some(source) = template else {
+        let separator = if packages.len() == 1 { " " } else { "@" };
+        let entries = packages
+            .iter()
+            .map(|pkg| {
+                let name = display_names.get(&pkg.package).unwrap_or(&pkg.package);
+                format!("{name}{separator}{}", pkg.next_version)
+            })
+            .collect::<Vec<_>>();
+        return Ok(format!("Release {}", entries.join(", ")));
+    };
+
+    let compiled = validate_pr_title_template(source)
+        .map_err(|err| vec![format!("release.templates.prTitle: {err}")])?;
+    let mut entries = packages
+        .iter()
+        .map(|pkg| format!("{} {}", pkg.package, pkg.next_version))
+        .collect::<Vec<_>>();
+    let summary = match entries.pop() {
+        Some(last) if !entries.is_empty() => format!("{} and {last}", entries.join(", ")),
+        Some(only) => only,
+        None => String::new(),
+    };
+    Ok(compiled
+        .render(&TemplateContext::new().text("package_summary", summary))
+        .trim()
+        .to_owned())
+}
+
 fn render_pr_body_with_template(
     pr_body_template: Option<&str>,
     date: &str,
@@ -1406,28 +1459,7 @@ where
         changes_by_path.insert(path.clone(), FileChange::Remove { path });
     }
 
-    let pr_title = if plan.packages.len() == 1 {
-        let pkg = &plan.packages[0];
-        let title_name = display_names
-            .get(&pkg.package)
-            .map(String::as_str)
-            .unwrap_or(&pkg.package);
-        format!("Release {title_name} {}", pkg.next_version)
-    } else {
-        let summary: Vec<String> = plan
-            .packages
-            .iter()
-            .map(|p| {
-                let title_name = display_names
-                    .get(&p.package)
-                    .map(String::as_str)
-                    .unwrap_or(&p.package);
-                format!("{title_name}@{}", p.next_version)
-            })
-            .collect();
-        format!("Release {}", summary.join(", "))
-    };
-
+    let pr_title = render_pr_title(config, &plan.packages, &display_names)?;
     let pr_body = render_pr_body_with_template(
         pr_body_template,
         date,
@@ -1709,7 +1741,7 @@ where
             }
         }
 
-        let pr_title = format!("Release {display_name} {}", pkg_plan.next_version);
+        let pr_title = render_pr_title(config, std::slice::from_ref(pkg_plan), &display_names)?;
         let pr_body = render_pr_body_with_template(
             pr_body_template,
             date,

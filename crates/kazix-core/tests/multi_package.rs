@@ -631,6 +631,10 @@ release {
     assert_eq!(combined[0].package, None);
     assert_eq!(combined[0].branch, "kazix-release/main");
     assert_eq!(combined[0].release.plan.packages.len(), 2);
+    assert_eq!(
+        combined[0].release.pr_title,
+        "Release @scope/core@1.1.0, @scope/cli@2.0.1"
+    );
 
     let per_pkg = compute_release_prs(
         &per_pkg_cfg,

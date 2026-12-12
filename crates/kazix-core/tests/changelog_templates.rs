@@ -165,6 +165,10 @@ packages {
 
 release {
   mode = "deterministic"
+  templates {
+    prTitle = "chore(release): publish {{package_summary}}"
+    prBody = "{{pr_title}}"
+  }
 }
 "#,
     )
@@ -198,6 +202,12 @@ release {
         &ChangelogMetadata::default(),
     )
     .expect("compute release");
+
+    assert_eq!(
+        computed.pr_title,
+        "chore(release): publish cssforge 0.12.2 and vite-plugin 0.4.1"
+    );
+    assert_eq!(computed.pr_body, format!("{}\n", computed.pr_title));
 
     let cssforge_cl = computed
         .changes
@@ -374,6 +384,10 @@ release {
 "#;
     let err = eval_pkl_source(bad_cl_tpl).expect_err("expected invalid changelog template to fail");
     assert!(err.contains("release.templates.changelog"), "{err}");
+
+    let bad_title = bad_cl_tpl.replace("changelog =", "prTitle =");
+    let err = eval_pkl_source(&bad_title).expect_err("unknown title variable");
+    assert!(err.contains("release.templates.prTitle"), "{err}");
 
     let bad_pr_tpl = r#"
 amends "kazix:/Kazix.pkl"
