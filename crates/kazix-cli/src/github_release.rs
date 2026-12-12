@@ -8,7 +8,9 @@ use indexmap::IndexMap;
 use kazix_core::app_module::build_holds_release;
 use kazix_core::blocks::compare_versions;
 use kazix_core::changelog::{extract_changelog_section, latest_changelog_version};
+use kazix_core::config::Publish;
 use kazix_core::config::{Config, ReleaseMode, directory_of};
+use kazix_core::publication::{self, Change, Kind, Publication};
 use kazix_core::release::{
     RELEASE_FILE_NAME, Release, github_body_of, parse_release, release_dir_of, release_path_for,
     translation_problems,
@@ -93,9 +95,6 @@ pub fn publish_github_releases(
     let repo = Repository::open(root).map_err(|e| vec![e])?;
     let commit_ref = commit.unwrap_or("HEAD").to_owned();
     let config = repo.config_at_revision(&commit_ref).map_err(|e| vec![e])?;
-    let is_draft =
-        config.default_publish().with_draft(draft_override) == kazix_core::config::Publish::Draft;
-
     let output_target = github_output.map(str::to_owned).or_else(|| {
         std::env::var("GITHUB_OUTPUT")
             .ok()
@@ -112,7 +111,10 @@ pub fn publish_github_releases(
         (None, None) => None,
     };
 
-    let targets = collect_publish_targets(&repo, &config, &commit_ref)?;
+    let targets: Vec<_> = collect_publish_targets(&repo, &config, &commit_ref)?
+        .into_iter()
+        .filter(|(p, _)| p.policy != Publish::None)
+        .collect();
     if targets.is_empty() {
         let out = GithubReleaseOutput {
             commit: commit_ref,
@@ -133,12 +135,14 @@ pub fn publish_github_releases(
     let mut packages = Vec::new();
 
     let mut missing = BTreeSet::new();
-    for target in &targets {
+    for (_, target) in &targets {
         if !tag_exists(root, &owner_repo, target)? {
             missing.insert(target.tag.clone());
         }
     }
-    for target in targets {
+    for (publication, target) in targets {
+        let policy = publication.policy.with_draft(draft_override);
+        let is_draft = policy == Publish::Draft;
         if config.release.modules.is_some()
             && let Some((ref build_dir, ref files)) = build_files
         {
@@ -172,7 +176,13 @@ pub fn publish_github_releases(
                 ],
             )?;
         }
-        let action = sync_release_on_github(root, &owner_repo, &target, &staging, is_draft)?;
+        let action = if policy.writes_release() {
+            sync_release_on_github(root, &owner_repo, &target, &staging, is_draft)?
+        } else if missing.contains(&target.tag) {
+            "tagged".into()
+        } else {
+            "unchanged".into()
+        };
         match action.as_str() {
             "unchanged" => skipped.push(target.tag.clone()),
             _ => {
@@ -211,9 +221,9 @@ fn collect_publish_targets(
     repo: &Repository,
     config: &Config,
     commit: &str,
-) -> Result<Vec<PublishTarget>, Vec<String>> {
+) -> Result<Vec<(Publication, PublishTarget)>, Vec<String>> {
     let mut targets = Vec::new();
-    let mut seen_tags = BTreeSet::new();
+
     let mut problems = Vec::new();
 
     let authored = read_authored_releases_at(repo, config, commit);
@@ -231,9 +241,6 @@ fn collect_publish_targets(
         let rel_dir = release_dir_of(config, src.package.as_deref(), &src.version);
         let target_commit = added_commit_for(repo, commit, &release_path);
         let asset_files = src.media.clone();
-        if !seen_tags.insert(tag.clone()) {
-            problems.push(format!("publication tag collision: {tag}"));
-        }
         let resolved_pkg = src
             .package
             .clone()
@@ -257,7 +264,6 @@ fn collect_publish_targets(
         });
     }
 
-    let mut deterministic_sections: IndexMap<String, (String, String, String)> = IndexMap::new();
     for (pkg_name, pkg_cfg) in &config.packages {
         if pkg_cfg.version.is_none() {
             continue;
@@ -292,21 +298,7 @@ fn collect_publish_targets(
             continue;
         };
         let target_commit = section_commit(repo, commit, &changelog_path, &version)?;
-        deterministic_sections.insert(
-            pkg_name.clone(),
-            (version.clone(), section_body.clone(), target_commit.clone()),
-        );
-
-        let suppressed_by_group = config
-            .group_of(pkg_name)
-            .is_some_and(|(_, grp)| grp.replace_package_tags && grp.tag.is_some());
-        if suppressed_by_group {
-            continue;
-        }
         let tag = config.release_tag_for(pkg_name, &version);
-        if !seen_tags.insert(tag.clone()) {
-            problems.push(format!("publication tag collision: {tag}"));
-        }
         targets.push(PublishTarget {
             package: Some(pkg_name.clone()),
             packages: vec![(pkg_name.clone(), version.clone())],
@@ -322,70 +314,62 @@ fn collect_publish_targets(
         });
     }
 
-    for (group_name, group_cfg) in &config.groups {
-        if group_cfg.tag.is_none() {
-            continue;
-        }
-        let mut group_version: Option<String> = None;
-        let mut body_parts = Vec::new();
-        let mut group_commit: Option<String> = None;
-        let mut group_packages = Vec::new();
-        for member in &group_cfg.packages {
-            let Some((ver, body, target_commit)) = deterministic_sections.get(member) else {
-                continue;
-            };
-            if group_version
-                .as_deref()
-                .is_none_or(|best| compare_versions(ver, best).is_gt())
-            {
-                group_version = Some(ver.clone());
-            }
-            if group_commit.is_none() {
-                group_commit = Some(target_commit.clone());
-            }
-            group_packages.push((member.clone(), ver.clone()));
-            body_parts.push(format!("### {member} ({ver})\n\n{body}"));
-        }
-        let Some(version) = group_version else {
-            continue;
-        };
-        if group_cfg.mode == kazix_core::config::VersionGroupMode::Fixed
-            && group_cfg.packages.iter().any(|member| {
-                !deterministic_sections
-                    .get(member)
-                    .is_some_and(|(v, _, sha)| v == &version && Some(sha) == group_commit.as_ref())
-            })
-        {
-            return Err(vec![format!(
-                "incomplete fixed group {group_name} at {version}"
-            )]);
-        }
-        let Some(tag) = config.group_tag_for(group_name, &version) else {
-            continue;
-        };
-        if !seen_tags.insert(tag.clone()) {
-            problems.push(format!("publication tag collision: {tag}"));
-        }
-        targets.push(PublishTarget {
-            package: None,
-            packages: group_packages,
-            version,
-            tag: tag.clone(),
-            title: tag,
-            body: body_parts.join("\n\n"),
-            target_commit: group_commit.unwrap_or_else(|| commit.to_owned()),
-            asset_files: Vec::new(),
-            release_dir: None,
-            release_path: format!("group:{group_name}"),
-            translations: Vec::new(),
-        });
-    }
-
     if !problems.is_empty() {
         return Err(problems);
     }
-
-    Ok(targets)
+    let changes = targets
+        .iter()
+        .map(|t| {
+            let package = t
+                .packages
+                .first()
+                .ok_or_else(|| vec![format!("missing package for {}", t.release_path)])?
+                .0
+                .clone();
+            let parent = format!("{}^1", t.target_commit);
+            let previous = if config
+                .packages
+                .get(&package)
+                .is_some_and(|p| p.is_tag_only())
+            {
+                let tags = repo.reachable_tags(&parent);
+                config
+                    .find_latest_package_tag(&package, &tags)
+                    .and_then(|tag| config.parse_release_tag(&package, tag))
+                    .map(|v| v.to_string())
+            } else {
+                package_version_owned(config, &package, |p| repo.file_at(&parent, p))
+                    .ok()
+                    .flatten()
+            };
+            Ok(Change {
+                package,
+                previous,
+                version: t.version.clone(),
+                sha: t.target_commit.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, Vec<String>>>()?;
+    let planned = publication::plan(config, &changes).map_err(|e| vec![e])?;
+    Ok(planned
+        .into_iter()
+        .map(|plan| {
+            let mut target = targets[plan.members[0]].clone();
+            if plan.publication.kind == Kind::Group {
+                target.package = None;
+                target.title = plan.publication.tag.clone();
+                target.body = plan.body(|i| &targets[i].body);
+                target.asset_files.clear();
+                target.translations.clear();
+                target.release_dir = None;
+                target.release_path = format!("group:{}", plan.publication.target);
+            }
+            target.packages = plan.publication.packages.clone();
+            target.version = plan.publication.version.clone();
+            target.tag = plan.publication.tag.clone();
+            (plan.publication, target)
+        })
+        .collect())
 }
 
 #[derive(Default)]

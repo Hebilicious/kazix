@@ -1551,6 +1551,7 @@ dependencies = [
  "pulldown-cmark",
  "regex",
  "saphyr",
+ "schemars",
  "semver",
  "serde",
  "serde_json",
