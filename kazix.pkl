@@ -1,0 +1,70 @@
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.2.0#/Kazix.pkl"
+
+packages {
+  ["kazix"] {
+    paths {
+      "crates/*/src/**"
+      "crates/*/Cargo.toml"
+      "Cargo.toml"
+      "Cargo.lock"
+      "pkl/Kazix.pkl"
+      "pkl/PklProject"
+      "pkl/version.txt"
+      "action.yml"
+      "action/action.yml"
+      "scripts/install.sh"
+      "proto/kazix.toml"
+      "skills/kazix/**"
+    }
+    changelog = "CHANGELOG.md"
+    version {
+      files {
+        new TomlVersionFile {
+          path = "Cargo.toml"
+          table = "workspace.package"
+          key = "version"
+        }
+        for (crate in List("kazix-core", "kazix-cli", "kazix-app")) {
+          new CargoLockVersionFile {
+            path = "Cargo.lock"
+            `package` = crate
+          }
+        }
+        new PatternVersionFile {
+          path = "pkl/version.txt"
+          pattern = #"^(?<version>\S+)"#
+        }
+        for (manifest in List("action.yml", "action/action.yml")) {
+          new YamlVersionFile {
+            path = manifest
+            key = "inputs.version.default"
+          }
+        }
+      }
+    }
+  }
+  ["tooling"] = module.toolingPackage(new Listing {
+    ".github/**"
+    ".agents/**"
+    ".moon/**"
+    "evals/**"
+    "tools/**"
+    "crates/*/tests/**"
+    "kazix.pkl"
+    "*.md"
+  })
+}
+
+release {
+  `package` = "kazix"
+  mode = "deterministic"
+  tag = "v{version}"
+}
+
+branchCheck {
+  prComment = true
+}
+
+app {
+  oidcToken = false
+}
