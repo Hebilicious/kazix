@@ -53,8 +53,10 @@ pub struct GithubReleaseOutput {
 
 #[derive(Debug, Deserialize)]
 struct ExistingGhRelease {
-    name: String,
-    body: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
     #[serde(default)]
     assets: Vec<ExistingGhAsset>,
 }
@@ -129,6 +131,12 @@ pub fn publish_github_releases(
     let mut tags = Vec::new();
     let mut packages = Vec::new();
 
+    let mut missing = BTreeSet::new();
+    for target in &targets {
+        if !tag_exists(root, &owner_repo, target)? {
+            missing.insert(target.tag.clone());
+        }
+    }
     for target in targets {
         if config.release.modules.is_some()
             && let Some((ref build_dir, ref files)) = build_files
@@ -150,6 +158,19 @@ pub fn publish_github_releases(
         }
 
         let staging = materialize_assets(&repo, &commit_ref, &target)?;
+        if missing.contains(&target.tag) {
+            run_gh(
+                root,
+                &[
+                    "api",
+                    &format!("repos/{owner_repo}/git/refs"),
+                    "-f",
+                    &format!("ref=refs/tags/{}", target.tag),
+                    "-f",
+                    &format!("sha={}", target.target_commit),
+                ],
+            )?;
+        }
         let action = sync_release_on_github(root, &owner_repo, &target, &staging, is_draft)?;
         match action.as_str() {
             "unchanged" => skipped.push(target.tag.clone()),
@@ -587,6 +608,32 @@ fn render_release_body(owner_repo: &str, target: &PublishTarget) -> String {
     })
 }
 
+fn tag_exists(root: &Path, slug: &str, target: &PublishTarget) -> Result<bool, Vec<String>> {
+    let name = format!("refs/tags/{}", target.tag);
+    let path = format!(
+        "repos/{slug}/git/matching-refs/tags/{}",
+        urlencoding::encode(&target.tag)
+    );
+    let refs = run_gh(
+        root,
+        &["api", &path, "--jq", ".[] | [.ref,.object.sha] | @tsv"],
+    )?;
+    for line in refs.lines() {
+        if let Some((reference, sha)) = line.split_once('\t')
+            && reference == name
+        {
+            if sha != target.target_commit {
+                return Err(vec![format!(
+                    "tag {} points to {sha}, expected {}",
+                    target.tag, target.target_commit
+                )]);
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn sync_release_on_github(
     root: &Path,
     owner_repo: &str,
@@ -594,17 +641,27 @@ fn sync_release_on_github(
     staging: &Option<StagedAssets>,
     draft: bool,
 ) -> Result<String, Vec<String>> {
-    let body = render_release_body(owner_repo, target);
+    let marker = format!("<!-- kazix:{} -->", target.target_commit);
+    let body = format!("{}\n{marker}\n", render_release_body(owner_repo, target));
     let notes_dir =
         tempfile::tempdir().map_err(|e| vec![format!("failed to create temp dir: {e}")])?;
     let notes_file = notes_dir.path().join("notes.md");
     std::fs::write(&notes_file, &body)
         .map_err(|e| vec![format!("failed to write release notes file: {e}")])?;
 
-    let existing = view_existing_release(root, &target.tag)?;
+    let existing = view_existing_release(root, owner_repo, &target.tag)?;
     let expected_assets: BTreeSet<String> = target.asset_files.iter().cloned().collect();
 
     if let Some(existing) = existing {
+        if !existing
+            .body
+            .as_deref()
+            .unwrap_or_default()
+            .trim_end()
+            .ends_with(&marker)
+        {
+            return Ok("unchanged".into());
+        }
         let mut changed = false;
         if target.release_dir.is_some() {
             let stale: Vec<String> = existing
@@ -652,7 +709,9 @@ fn sync_release_on_github(
             }
         }
 
-        if existing.name != target.title || existing.body.trim_end() != body.trim_end() {
+        if existing.name.as_ref() != Some(&target.title)
+            || existing.body.as_deref().unwrap_or_default().trim_end() != body.trim_end()
+        {
             let notes_str = notes_file
                 .to_str()
                 .ok_or_else(|| vec!["invalid temporary notes path".to_owned()])?;
@@ -685,6 +744,7 @@ fn sync_release_on_github(
         "release".to_owned(),
         "create".to_owned(),
         target.tag.clone(),
+        "--verify-tag".to_owned(),
         "--target".to_owned(),
         target.target_commit.clone(),
         "--title".to_owned(),
@@ -736,7 +796,11 @@ fn write_github_release_output(
     Ok(())
 }
 
-fn view_existing_release(root: &Path, tag: &str) -> Result<Option<ExistingGhRelease>, Vec<String>> {
+fn view_existing_release(
+    root: &Path,
+    slug: &str,
+    tag: &str,
+) -> Result<Option<ExistingGhRelease>, Vec<String>> {
     let output = Command::new("gh")
         .args(["release", "view", tag, "--json", "name,body,assets"])
         .current_dir(root)
@@ -744,9 +808,25 @@ fn view_existing_release(root: &Path, tag: &str) -> Result<Option<ExistingGhRele
         .map_err(|e| vec![format!("failed to invoke gh release view: {e}")])?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.to_ascii_lowercase().contains("not found") || stderr.contains("release not found")
-        {
-            return Ok(None);
+        if stderr.to_ascii_lowercase().contains("release not found") {
+            let pages = run_gh(
+                root,
+                &[
+                    "api",
+                    &format!("repos/{slug}/releases?per_page=100"),
+                    "--paginate",
+                    "--slurp",
+                ],
+            )?;
+            let releases: Vec<Vec<serde_json::Value>> = serde_json::from_str(&pages)
+                .map_err(|e| vec![format!("cannot list drafts: {e}")])?;
+            return releases
+                .into_iter()
+                .flatten()
+                .find(|r| r["tag_name"] == tag)
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| vec![format!("cannot read draft: {e}")]);
         }
         return Err(vec![format!(
             "gh release view {tag} failed: {}",

@@ -835,6 +835,7 @@ fn fake_gh_main() {
     let mut changed = false;
 
     match args.as_slice() {
+        [cmd, path, ..] if cmd == "api" && path.contains("/releases?") => println!("[]"),
         [cmd, sub, ..] if cmd == "release" && sub == "view" => {
             let tag = &args[2];
             let p = releases_dir.join(format!("{tag}.json"));

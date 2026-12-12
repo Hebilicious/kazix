@@ -1935,6 +1935,28 @@ release {
     assert!(res_again.tags.is_empty());
     assert!(res_again.packages.is_empty());
     assert_eq!(mock.state.lock().unwrap().created_tags.len(), 3);
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.releases.remove("core@1.1.0");
+        s.branches.get_mut("tags/npm/v1.1.0").unwrap().sha = "different".into();
+    }
+    assert!(
+        handle_webhook(&rt, "pull_request", &sig_merged, &merged_payload)
+            .await
+            .is_err()
+    );
+    assert_eq!(mock.state.lock().unwrap().releases.len(), 2);
+    mock.state
+        .lock()
+        .unwrap()
+        .branches
+        .get_mut("tags/npm/v1.1.0")
+        .unwrap()
+        .sha = "merge-sha".into();
+    let repaired = handle_webhook(&rt, "pull_request", &sig_merged, &merged_payload)
+        .await
+        .unwrap();
+    assert_eq!(repaired.tags, ["core@1.1.0"]);
 }
 
 #[tokio::test]
