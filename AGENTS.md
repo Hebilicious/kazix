@@ -49,3 +49,5 @@
 
 ## Temporary files
 - Put scratch files in `.tmp/` at the repository root (git-ignored) and delete only the paths you created when done.
+
+We use Quadratique for issues: every task is an issue there. Use the `quadratique` skill (`.agents/skills/quadratique/SKILL.md`) for anything about tasks.
