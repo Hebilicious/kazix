@@ -300,10 +300,11 @@ release {
         },
     ];
 
-    let resolved = resolve_notes_from_history(&cfg, &[], &history, &IndexMap::new()).unwrap();
-    assert_eq!(resolved.notes.len(), 3);
+    let non_breaking =
+        resolve_notes_from_history(&cfg, &[], &history[..3], &IndexMap::new()).unwrap();
+    assert_eq!(non_breaking.notes.len(), 2);
     assert!(
-        resolved
+        non_breaking
             .notes
             .iter()
             .all(|n| !n.summary.contains("ignored because bump = none"))
@@ -313,6 +314,30 @@ release {
         "packages/core/package.json".to_owned(),
         "{\n  \"name\": \"@demo/core\",\n  \"version\": \"1.0.0\"\n}\n".to_owned(),
     )]);
+    let patch_metadata = kazix_core::changelog::ChangelogMetadata {
+        note_metadata: non_breaking.note_metadata,
+        ..Default::default()
+    };
+    let patch_computed = kazix_core::changelog::compute_deterministic_release_full(
+        &cfg,
+        |p| files.get(p).cloned(),
+        &non_breaking.notes,
+        "2026-12-18",
+        &kazix_core::changelog::ReleasePlanOptions::default(),
+        &patch_metadata,
+    )
+    .unwrap();
+    assert_eq!(patch_computed.plan.packages[0].next_version, "1.0.1");
+
+    let resolved = resolve_notes_from_history(&cfg, &[], &history, &IndexMap::new()).unwrap();
+    assert_eq!(resolved.notes.len(), 3);
+    assert!(
+        resolved
+            .notes
+            .iter()
+            .all(|n| !n.summary.contains("ignored because bump = none"))
+    );
+
     let metadata = kazix_core::changelog::ChangelogMetadata {
         note_metadata: resolved.note_metadata,
         ..Default::default()

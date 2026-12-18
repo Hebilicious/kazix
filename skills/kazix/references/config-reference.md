@@ -57,6 +57,11 @@ derived {
 release {
   `package` = "app"           // single-release mode (omit for multi-package)
   mode = "deterministic"      // "authored" | "deterministic"
+  source = "notes"            // "notes" | "commits" | "notes-or-commits"
+  commitTypes {               // optional overrides/extensions for Conventional Commit types
+    ["refactor"] { bump = "patch"; kind = "improvement"; section = "Code Refactoring" }
+    ["perf"] { bump = "none" }
+  }
   tag = "v{version}"          // or "{package}@{version}"
   modules = "src/releases"    // optional TS release module output directory
   areas { "CLI"; "API" }      // optional required bold prefixes in authored lists
