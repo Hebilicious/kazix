@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 
-use kazix_core::conventional::{CommitRecord, parse_conventional_commit};
+use indexmap::IndexMap;
+use kazix_core::config::CommitTypeRule;
+use kazix_core::conventional::{CommitRecord, parse_conventional_commit_with_rules};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::JwkKey;
@@ -356,6 +358,7 @@ pub trait GitHubClient {
         repo: &str,
         base_ref: Option<&str>,
         head_ref: &str,
+        commit_types: &IndexMap<String, CommitTypeRule>,
     ) -> BoxFuture<'_, Vec<CommitRecord>>;
 }
 
@@ -1397,12 +1400,14 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         repo: &str,
         base_ref: Option<&str>,
         head_ref: &str,
+        commit_types: &IndexMap<String, CommitTypeRule>,
     ) -> BoxFuture<'_, Vec<CommitRecord>> {
         let tok = token.to_owned();
         let owner = owner.to_owned();
         let repo = repo.to_owned();
         let base_owned = base_ref.map(str::to_owned);
         let head_owned = head_ref.to_owned();
+        let commit_types = commit_types.clone();
         Box::pin(async move {
             const MAX_COMMIT_DETAIL_FETCHES: usize = 50;
             const COMMIT_LIST_MAX_PAGES: usize = 5;
@@ -1497,7 +1502,9 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
 
             let mut records = Vec::new();
             for item in raw_commits {
-                if parse_conventional_commit(&item.commit.message).is_none() {
+                if parse_conventional_commit_with_rules(&item.commit.message, &commit_types)
+                    .is_none()
+                {
                     continue;
                 }
                 if records.len() >= MAX_COMMIT_DETAIL_FETCHES {

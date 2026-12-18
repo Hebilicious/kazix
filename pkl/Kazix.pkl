@@ -23,6 +23,10 @@ typealias VersionGroupMode = "fixed" | "linked"
 
 typealias ReleaseSource = "notes" | "commits" | "notes-or-commits"
 
+typealias CommitBump = "major" | "minor" | "patch" | "none"
+
+typealias CommitNoteKind = "feature" | "improvement" | "fix" | "internal"
+
 typealias PrStrategy = "combined" | "per-package"
 
 typealias VersionFile = JsonVersionFile | TomlVersionFile | CargoLockVersionFile | YamlVersionFile | XmlVersionFile | PatternVersionFile
@@ -138,12 +142,20 @@ class ReleaseTemplates {
   prBody: String(isNotEmpty)?
 }
 
+class CommitTypeRule {
+  bump: CommitBump = "patch"
+  kind: CommitNoteKind = "improvement"
+  section: String(isNotEmpty)?
+  hide: Boolean = false
+}
+
 class ReleaseConfig {
   `package`: String?
   tag: String?
   publish: Publish?
   mode: ReleaseMode?
   source: ReleaseSource = "notes"
+  commitTypes: Mapping<String, CommitTypeRule> = new {}
   bootstrapSha: String(matches(Regex(#"^[0-9a-fA-F]{7,40}$"#)))?
   modules: String?
   areas: Listing<String>?

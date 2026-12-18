@@ -123,6 +123,10 @@ pub struct NoteMetadata {
     pub pr: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -819,6 +823,7 @@ pub fn render_deterministic_section_with_options(
     let mut feature_entries = Vec::new();
     let mut improvement_entries = Vec::new();
     let mut fix_entries = Vec::new();
+    let mut custom_sections: IndexMap<String, Vec<(String, bool)>> = IndexMap::new();
     let mut internal_entries = Vec::new();
 
     let mut feature_ctxs = Vec::new();
@@ -829,25 +834,43 @@ pub fn render_deterministic_section_with_options(
 
     for note in input.notes {
         let meta = input.metadata.note_metadata.get(&note.name);
+        if meta.is_some_and(|m| m.hidden) {
+            continue;
+        }
         let parts = format_note_parts(note, meta, repo_url.as_deref());
         let ctx = note_item_context(note, &parts);
         let pair = (parts.entry, parts.has_details);
         all_note_ctxs.push(ctx.clone());
+        let custom_section = meta.and_then(|m| m.section.as_deref());
+        if let Some(section) = custom_section {
+            custom_sections
+                .entry(section.to_owned())
+                .or_default()
+                .push(pair.clone());
+        }
         match note.kind {
             NoteKind::Feature => {
-                feature_entries.push(pair);
+                if custom_section.is_none() {
+                    feature_entries.push(pair);
+                }
                 feature_ctxs.push(ctx);
             }
             NoteKind::Improvement => {
-                improvement_entries.push(pair);
+                if custom_section.is_none() {
+                    improvement_entries.push(pair);
+                }
                 improvement_ctxs.push(ctx);
             }
             NoteKind::Fix => {
-                fix_entries.push(pair);
+                if custom_section.is_none() {
+                    fix_entries.push(pair);
+                }
                 fix_ctxs.push(ctx);
             }
             NoteKind::Internal => {
-                internal_entries.push(pair);
+                if custom_section.is_none() {
+                    internal_entries.push(pair);
+                }
                 internal_ctxs.push(ctx);
             }
         }
@@ -895,6 +918,11 @@ pub fn render_deterministic_section_with_options(
     }
     if !fix_entries.is_empty() {
         body_sections.push(format!("### Fixes\n\n{}", join_note_entries(&fix_entries)));
+    }
+    for (section, entries) in &custom_sections {
+        if !entries.is_empty() {
+            body_sections.push(format!("### {section}\n\n{}", join_note_entries(entries)));
+        }
     }
     if !dep_lines.is_empty() {
         body_sections.push(format!(

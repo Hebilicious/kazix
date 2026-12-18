@@ -533,7 +533,7 @@ impl Repository {
                             NoteMetadata {
                                 commit: Some(sha.to_owned()),
                                 pr: extract_pr_number(subject),
-                                pr_url: None,
+                                ..Default::default()
                             },
                         );
                     }

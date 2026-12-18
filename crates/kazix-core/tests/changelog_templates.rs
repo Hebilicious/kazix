@@ -82,15 +82,14 @@ release {
         NoteMetadata {
             commit: Some("1234567890abcdef1234567890abcdef12345678".to_owned()),
             pr: Some(42),
-            pr_url: None,
+            ..Default::default()
         },
     );
     note_metadata.insert(
         "eof-fix".to_owned(),
         NoteMetadata {
             commit: Some("fedcba0987654321fedcba0987654321fedcba09".to_owned()),
-            pr: None,
-            pr_url: None,
+            ..Default::default()
         },
     );
     let mut previous_tags = IndexMap::new();
@@ -309,7 +308,7 @@ release {
         NoteMetadata {
             commit: Some("abcdef1234567890".to_owned()),
             pr: Some(99),
-            pr_url: None,
+            ..Default::default()
         },
     );
     let mut previous_tags = IndexMap::new();

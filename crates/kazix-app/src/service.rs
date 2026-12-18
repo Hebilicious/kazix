@@ -470,7 +470,14 @@ async fn handle_push_payload(
             } else {
                 let fetched = rt
                     .github
-                    .list_commits_since(&read_token, owner, repo, cutoff.as_deref(), &payload.after)
+                    .list_commits_since(
+                        &read_token,
+                        owner,
+                        repo,
+                        cutoff.as_deref(),
+                        &payload.after,
+                        &cfg.release.commit_types,
+                    )
                     .await?;
                 commit_cache.insert(cutoff.clone(), fetched.clone());
                 fetched
