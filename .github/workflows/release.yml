@@ -58,7 +58,12 @@ jobs:
         with:
           auto-install: false
           cache: true
-          cache-version: release-${{ matrix.asset }}
+          cache-version: release-v2-${{ matrix.asset }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ hashFiles('.prototools', 'rust-toolchain.toml') }}
 
       - name: Install Rust via proto
         shell: bash
@@ -66,6 +71,7 @@ jobs:
           set -euo pipefail
           proto trust .prototools
           proto install --yes --quiet rust
+          rustc -vV >/dev/null 2>&1 || proto install --yes --quiet --force rust
           rustup target add "${{ matrix.target }}"
 
       - uses: Swatinem/rust-cache@v2
@@ -340,7 +346,13 @@ jobs:
         with:
           auto-install: false
           cache: true
-          cache-version: release-kazix-config
+          cache-version: release-v2-kazix-config
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.meta.outputs.present == 'true'
+        with:
+          path: ~/.rustup
+          key: rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.prototools', 'rust-toolchain.toml') }}
 
       - name: Install Node via proto
         if: steps.meta.outputs.present == 'true'
@@ -378,6 +390,7 @@ jobs:
           for tool in rust moon nu pnpm wasm-bindgen wasm-opt; do
             proto install --yes --quiet "$tool"
           done
+          rustc -vV >/dev/null 2>&1 || proto install --yes --quiet --force rust
 
       - uses: Swatinem/rust-cache@v2
         if: steps.meta.outputs.present == 'true' && steps.check.outputs.published == 'false'

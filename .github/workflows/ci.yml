@@ -28,7 +28,12 @@ jobs:
         with:
           auto-install: false
           cache: true
-          cache-version: ci-rust-pkl
+          cache-version: ci-v2-rust-pkl
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.prototools', 'rust-toolchain.toml') }}
 
       - name: Install proto toolchains
         shell: bash
@@ -38,6 +43,7 @@ jobs:
           for tool in rust moon pkl actionlint; do
             proto install --yes --quiet "$tool"
           done
+          rustc -vV >/dev/null 2>&1 || proto install --yes --quiet --force rust
 
       - uses: Swatinem/rust-cache@v2
 
@@ -75,7 +81,12 @@ jobs:
         with:
           auto-install: false
           cache: true
-          cache-version: ci-kazix-config
+          cache-version: ci-v2-kazix-config
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.prototools', 'rust-toolchain.toml') }}
 
       - name: Install proto toolchains
         shell: bash
@@ -85,6 +96,7 @@ jobs:
           for tool in rust moon nu node pnpm wasm-bindgen wasm-opt; do
             proto install --yes --quiet "$tool"
           done
+          rustc -vV >/dev/null 2>&1 || proto install --yes --quiet --force rust
 
       - uses: Swatinem/rust-cache@v2
         with:
