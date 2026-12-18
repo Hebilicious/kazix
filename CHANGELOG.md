@@ -1,5 +1,11 @@
 # kazix
 
+## 0.5.1 (2026-12-18)
+
+### Improvements
+
+- Migrate kazix-app to cf deploy and automate Worker deployment on stable releases
+
 ## 0.5.0 (2026-12-18)
 
 ### Features
