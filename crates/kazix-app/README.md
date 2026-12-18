@@ -24,13 +24,16 @@ Create the GitHub App with:
 - **Webhook events:** `Push` and `Pull request`
 - **Repository permissions:** `Contents: Read and write`, `Pull requests: Read and write`, `Metadata: Read-only`
 
-Deploy with Wrangler after populating the Worker secrets defined in [`.env.schema`](.env.schema):
+Deploy with `cf` after populating the Worker secrets defined in [`.env.schema`](.env.schema):
 
 ```sh
-pnpm dlx wrangler deploy
+pnpm install --frozen-lockfile
+pnpm exec cf deploy
 ```
 
-Set `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET`, and `GITHUB_APP_PRIVATE_KEY` (PKCS#1 or PKCS#8 PEM) as Worker secrets via `pnpm dlx wrangler secret put <NAME>`.
+Set `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET`, and `GITHUB_APP_PRIVATE_KEY` (PKCS#1 or PKCS#8 PEM) as Worker secrets via `pnpm exec cf workers secrets update <NAME>`.
+
+In `Hebilicious/kazix`, stable releases deploy `kazix-app` automatically from [`.github/workflows/release.yml`](../../.github/workflows/release.yml) using `cf deploy` with the `CLOUDFLARE_API_TOKEN` repository secret (`Workers Scripts Write`) and `CLOUDFLARE_ACCOUNT_ID` repository variable.
 
 ## Entry commands
 

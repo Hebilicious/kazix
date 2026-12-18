@@ -12,6 +12,7 @@ target-*/
 dist/
 node_modules/
 .wrangler/
+.cloudflare/
 .out/
 crates/kazix-app/build/
 packages/kazix-core/LICENSE

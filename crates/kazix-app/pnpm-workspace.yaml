@@ -1,0 +1,5 @@
+allowBuilds:
+  esbuild: false
+  workerd: false
+minimumReleaseAgeExclude:
+  - cf@1.2.0
