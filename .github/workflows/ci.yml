@@ -6,6 +6,9 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -17,37 +20,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+        env:
+          PROTO_GITHUB_TOKEN: ${{ github.token }}
         with:
-          toolchain: "1.99.0"
-          components: clippy, rustfmt
-          targets: wasm32-unknown-unknown
+          auto-install: false
+          cache: true
+          cache-version: ci-rust-pkl
+
+      - name: Install proto toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          proto trust .prototools
+          for tool in rust moon pkl actionlint; do
+            proto install --yes --quiet "$tool"
+          done
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install pkl and actionlint
-        shell: bash
-        run: |
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL "https://github.com/apple/pkl/releases/download/0.33.1/pkl-linux-amd64" -o "$HOME/.local/bin/pkl"
-          chmod +x "$HOME/.local/bin/pkl"
-          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" | tar -xz -C "$HOME/.local/bin" actionlint
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Check Clippy lints
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check formatting and Clippy lints
+        run: moon run root:check
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: moon run root:test
 
       - name: Check wasm32 portability
-        run: |
-          cargo check -p kazix-core --no-default-features --target wasm32-unknown-unknown
-          cargo check -p kazix-app --target wasm32-unknown-unknown
-          cargo check -p kazix-config-wasm --target wasm32-unknown-unknown
+        run: moon run root:wasm
 
       - name: Lint GitHub workflows and action
         run: |
@@ -58,14 +57,7 @@ jobs:
           fi
 
       - name: Validate Pkl schema package
-        run: |
-          if [ -f pkl/PklProject ]; then
-            pkl project package --skip-publish-check pkl
-            pkl eval pkl/Kazix.pkl > /dev/null
-            for example in pkl/examples/*.pkl; do
-              [ -f "$example" ] && pkl eval "$example" > /dev/null
-            done
-          fi
+        run: moon run pkl:test
 
   kazix-config:
     name: Build and test @kazix/config
@@ -73,43 +65,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+        env:
+          PROTO_GITHUB_TOKEN: ${{ github.token }}
         with:
-          toolchain: "1.99.0"
-          targets: wasm32-unknown-unknown
+          auto-install: false
+          cache: true
+          cache-version: ci-kazix-config
+
+      - name: Install proto toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          proto trust .prototools
+          for tool in rust moon nu node pnpm wasm-bindgen wasm-opt; do
+            proto install --yes --quiet "$tool"
+          done
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: kazix-config
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "26.15.1"
-
-      - name: Install WASM and JS build tools
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.local/bin"
-          npm install -g pnpm@12.30.1
-          wb_version="$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version' | head -n1)"
-          curl -fsSL "https://github.com/nushell/nushell/releases/download/0.117.0/nu-0.117.0-x86_64-unknown-linux-gnu.tar.gz" \
-            | tar -xz --strip-components=1 -C "$HOME/.local/bin" "nu-0.117.0-x86_64-unknown-linux-gnu/nu"
-          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${wb_version}/wasm-bindgen-${wb_version}-x86_64-unknown-linux-musl.tar.gz" \
-            | tar -xz --strip-components=1 -C "$HOME/.local/bin" "wasm-bindgen-${wb_version}-x86_64-unknown-linux-musl/wasm-bindgen"
-          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz" \
-            | tar -xz --strip-components=2 -C "$HOME/.local/bin" "binaryen-version_133/bin/wasm-opt"
-          chmod +x "$HOME/.local/bin/nu" "$HOME/.local/bin/wasm-bindgen" "$HOME/.local/bin/wasm-opt"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
       - name: Install @kazix/config dependencies
         working-directory: packages/kazix-config
         run: pnpm install --frozen-lockfile
 
-      - name: Build and verify @kazix/config
-        working-directory: packages/kazix-config
-        run: nu scripts/build.nu
-
-      - name: Test @kazix/config
-        working-directory: packages/kazix-config
-        run: node --test tests/config.test.mjs
+      - name: Build and test @kazix/config
+        run: moon run kazix-config:test

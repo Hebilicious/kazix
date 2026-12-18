@@ -85,5 +85,12 @@ branchCheck {
 }
 
 app {
-  oidcToken = false
+  oidcToken = true
+  allowedRefs {
+    "refs/tags/v*"
+    "refs/heads/main"
+  }
+  allowedWorkflows {
+    ".github/workflows/release.yml"
+  }
 }

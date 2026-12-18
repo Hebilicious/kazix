@@ -51,10 +51,21 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+        env:
+          PROTO_GITHUB_TOKEN: ${{ github.token }}
         with:
-          toolchain: "1.99.0"
-          targets: ${{ matrix.target }}
+          auto-install: false
+          cache: true
+          cache-version: release-${{ matrix.asset }}
+
+      - name: Install Rust via proto
+        shell: bash
+        run: |
+          set -euo pipefail
+          proto trust .prototools
+          proto install --yes --quiet rust
+          rustup target add "${{ matrix.target }}"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -108,10 +119,28 @@ jobs:
     name: Publish release assets
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
+
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+        env:
+          PROTO_GITHUB_TOKEN: ${{ github.token }}
+        with:
+          auto-install: false
+          cache: true
+          cache-version: release-pkl
+
+      - name: Install Pkl via proto
+        shell: bash
+        run: |
+          set -euo pipefail
+          proto trust .prototools
+          proto install --yes --quiet pkl
 
       - name: Resolve release tag
         id: meta
@@ -135,10 +164,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$HOME/.local/bin" dist
-          curl -fsSL "https://github.com/apple/pkl/releases/download/0.33.1/pkl-linux-amd64" -o "$HOME/.local/bin/pkl"
-          chmod +x "$HOME/.local/bin/pkl"
-          "$HOME/.local/bin/pkl" project package --skip-publish-check --output-path dist pkl
+          mkdir -p dist
+          pkl project package --skip-publish-check --output-path dist pkl
           cp artifacts/kazix-* dist/
           for pkl_zip in dist/kazix@*.zip; do
             [ -f "$pkl_zip" ] && cp "$pkl_zip" "dist/kazix-pkl-v${{ steps.meta.outputs.version }}.zip"
@@ -146,11 +173,47 @@ jobs:
           cp scripts/install.sh dist/install.sh
           (cd dist && sha256sum kazix-* kazix@*.zip > SHA256SUMS.txt)
 
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+      - name: Exchange OIDC JWT for kazix-app token
         id: app
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        shell: bash
+        env:
+          OIDC_URL: https://kazix-app.hebilicious.workers.dev
+          OIDC_AUDIENCE: kazix-app
+        run: |
+          set -euo pipefail
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "id-token: write permission is required for kazix-app OIDC token exchange" >&2
+            exit 1
+          fi
+          case "$ACTIONS_ID_TOKEN_REQUEST_URL" in
+            *\?*) sep="&" ;;
+            *) sep="?" ;;
+          esac
+          oidc_jwt="$(
+            curl -fsSL \
+              -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}${sep}audience=${OIDC_AUDIENCE}" \
+              | jq -r '.value // empty'
+          )"
+          if [ -z "$oidc_jwt" ]; then
+            echo "Failed to acquire GitHub Actions OIDC token" >&2
+            exit 1
+          fi
+          echo "::add-mask::${oidc_jwt}"
+          minted="$(
+            curl -fsSL -X POST \
+              -H "Authorization: Bearer ${oidc_jwt}" \
+              -H "Content-Type: application/json" \
+              -d "{\"repository\":\"${GITHUB_REPOSITORY}\"}" \
+              "${OIDC_URL%/}/token" \
+              | jq -r '.token // empty'
+          )"
+          if [ -z "$minted" ]; then
+            echo "kazix-app /token exchange returned no token" >&2
+            exit 1
+          fi
+          echo "::add-mask::${minted}"
+          echo "token=${minted}" >> "$GITHUB_OUTPUT"
 
       - name: Upload GitHub Release assets
         shell: bash
@@ -267,10 +330,22 @@ jobs:
           fi
           echo "present=true" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@v4
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
         if: steps.meta.outputs.present == 'true'
+        env:
+          PROTO_GITHUB_TOKEN: ${{ github.token }}
         with:
-          node-version: "26.15.1"
+          auto-install: false
+          cache: true
+          cache-version: release-kazix-config
+
+      - name: Install Node via proto
+        if: steps.meta.outputs.present == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          proto trust .prototools
+          proto install --yes --quiet node
 
       - name: Check whether @kazix/config version is already published
         id: check
@@ -292,41 +367,25 @@ jobs:
             exit 1
           fi
 
-      - uses: dtolnay/rust-toolchain@master
+      - name: Install build toolchains via proto
         if: steps.meta.outputs.present == 'true' && steps.check.outputs.published == 'false'
-        with:
-          toolchain: "1.99.0"
-          targets: wasm32-unknown-unknown
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tool in rust moon nu pnpm wasm-bindgen wasm-opt; do
+            proto install --yes --quiet "$tool"
+          done
 
       - uses: Swatinem/rust-cache@v2
         if: steps.meta.outputs.present == 'true' && steps.check.outputs.published == 'false'
         with:
           key: release-kazix-config
 
-      - name: Install WASM and JS build tools
-        if: steps.meta.outputs.present == 'true' && steps.check.outputs.published == 'false'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.local/bin"
-          npm install -g pnpm@12.30.1
-          wb_version="$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version' | head -n1)"
-          curl -fsSL "https://github.com/nushell/nushell/releases/download/0.117.0/nu-0.117.0-x86_64-unknown-linux-gnu.tar.gz" \
-            | tar -xz --strip-components=1 -C "$HOME/.local/bin" "nu-0.117.0-x86_64-unknown-linux-gnu/nu"
-          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${wb_version}/wasm-bindgen-${wb_version}-x86_64-unknown-linux-musl.tar.gz" \
-            | tar -xz --strip-components=1 -C "$HOME/.local/bin" "wasm-bindgen-${wb_version}-x86_64-unknown-linux-musl/wasm-bindgen"
-          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz" \
-            | tar -xz --strip-components=2 -C "$HOME/.local/bin" "binaryen-version_133/bin/wasm-opt"
-          chmod +x "$HOME/.local/bin/nu" "$HOME/.local/bin/wasm-bindgen" "$HOME/.local/bin/wasm-opt"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
       - name: Build and verify @kazix/config
         if: steps.meta.outputs.present == 'true' && steps.check.outputs.published == 'false'
-        working-directory: packages/kazix-config
         run: |
-          pnpm install --frozen-lockfile
-          nu scripts/build.nu
-          node --test tests/config.test.mjs
+          pnpm --dir packages/kazix-config install --frozen-lockfile
+          moon run kazix-config:test
 
       - name: Publish @kazix/config via npm Trusted Publishing
         if: steps.meta.outputs.present == 'true' && steps.check.outputs.published == 'false'
