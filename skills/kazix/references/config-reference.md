@@ -18,7 +18,7 @@ Package matching runs in declaration order, so place narrower or `tooling` packa
 | --- | --- | --- |
 | `module.npmPackage` | `(dir: String)` | `<dir>/**`, `package.json` (`release` bump), `CHANGELOG.md` |
 | `module.jsrPackage` | `(dir: String)` | `<dir>/**`, `jsr.json` (`release` bump), `CHANGELOG.md` |
-| `module.cargoPackage` | `(dir: String, crateName: String)` | `src/**` + `Cargo.toml`, `Cargo.toml` (`release` bump), `CHANGELOG.md` |
+| `module.cargoPackage` | `(dir: String, crateName: String)` | `src/**` + `Cargo.toml`, `Cargo.toml` (`release` bump) and optional `<dir>/Cargo.lock`, `CHANGELOG.md` |
 | `module.cargoWorkspacePackage` | `(dir: String, crateName: String, lockfile: String)` | `src/**` + `Cargo.toml`, updates `Cargo.toml` and `Cargo.lock`, `CHANGELOG.md` |
 | `module.webApp` | `(dir: String)` | `<dir>/**`, `package.json` (`release` bump), no `CHANGELOG.md` |
 | `module.toolingPackage` | `(globs: Listing<String>)` | Unversioned package; notes fold into `### Internal` on the next release |
@@ -36,7 +36,7 @@ Package matching runs in declaration order, so place narrower or `tooling` packa
 | --- | --- | --- |
 | `JsonVersionFile` | `path`, `key` (dotted path) | `package.json`, `jsr.json` |
 | `TomlVersionFile` | `path`, `table`, `key` | `Cargo.toml` (`table = "package"`) |
-| `CargoLockVersionFile` | `path`, `` `package` `` | `Cargo.lock` |
+| `CargoLockVersionFile` | `path`, `` `package` `` (optional: `optional = true` skips when absent) | `Cargo.lock` |
 | `PatternVersionFile` | `path`, `pattern` (must contain `(?<version>...)`) | Version constants in source files |
 
 ## Publication
@@ -57,6 +57,11 @@ derived {
 release {
   `package` = "app"           // single-release mode (omit for multi-package)
   mode = "deterministic"      // "authored" | "deterministic"
+  source = "notes"            // "notes" | "commits" | "notes-or-commits"
+  commitTypes {               // optional overrides/extensions for Conventional Commit types
+    ["refactor"] { bump = "patch"; kind = "improvement"; section = "Code Refactoring" }
+    ["perf"] { bump = "none" }
+  }
   tag = "v{version}"          // or "{package}@{version}"
   modules = "src/releases"    // optional TS release module output directory
   areas { "CLI"; "API" }      // optional required bold prefixes in authored lists
