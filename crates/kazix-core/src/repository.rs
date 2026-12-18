@@ -152,7 +152,10 @@ impl Repository {
         }
     }
 
-    pub fn check_optional_version_files_readable(&self, config: &Config) -> Result<(), Vec<String>> {
+    pub fn check_optional_version_files_readable(
+        &self,
+        config: &Config,
+    ) -> Result<(), Vec<String>> {
         let mut problems = Vec::new();
         for pkg in config.packages.values() {
             if let Some(version) = &pkg.version {
