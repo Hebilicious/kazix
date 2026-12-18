@@ -1007,9 +1007,7 @@ packages {
 
     let repo = kazix_core::repository::Repository::open(dir.path()).unwrap();
     assert!(repo.check_optional_version_files_readable(&cfg).is_ok());
-    let rewritten_missing = repo
-        .version_changes(&cfg, "crate-a", "0.2.0", &[])
-        .unwrap();
+    let rewritten_missing = repo.version_changes(&cfg, "crate-a", "0.2.0", &[]).unwrap();
     assert_eq!(rewritten_missing.len(), 1);
     assert_eq!(rewritten_missing[0].path(), "crates/crate-a/Cargo.toml");
 
