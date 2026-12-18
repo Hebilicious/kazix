@@ -1,7 +1,0 @@
-{
-  "summary": "Allow configuring Conventional Commit types, bumps, custom changelog sections, and hidden entries via release.commitTypes.",
-  "kind": "feature",
-  "changes": {
-    "kazix": "minor"
-  }
-}

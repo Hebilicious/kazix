@@ -1,5 +1,21 @@
 # kazix
 
+## 0.5.0 (2026-12-18)
+
+### Features
+
+- Support optional CargoLockVersionFile and automatically sync Cargo.lock in module.cargoPackage when present.
+- Allow configuring Conventional Commit types, bumps, custom changelog sections, and hidden entries via release.commitTypes.
+- Publish the @kazix/core pure-WASM npm package (backed by kazix-core-wasm) with Pkl config evaluation, generated TypeScript declarations, and Node.js repository loading.
+
+### Improvements
+
+- Query path-scoped commit history via batched GitHub GraphQL in kazix-app to eliminate the 250-commit compare truncation and 50-commit detail cap for infrequently released packages.
+
+### Internal
+
+- Automatically move the floating major Action tag (v1) on every non-prerelease release.
+
 ## 0.4.0 (2026-12-12)
 
 ### Features
