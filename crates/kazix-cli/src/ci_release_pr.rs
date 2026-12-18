@@ -176,6 +176,7 @@ pub fn run_ci_release_pr(
         tags: repo.reachable_tags("HEAD"),
         ..Default::default()
     };
+    repo.check_optional_version_files_readable(&config)?;
     let plan = plan_release_with(
         &config,
         |p| repo.file_in_tree(p),

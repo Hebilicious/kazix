@@ -973,6 +973,73 @@ packages {
     );
 }
 
+#[test]
+fn optional_lockfile_fails_loudly_when_present_but_unreadable_in_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    };
+    run(&["init", "-q"]);
+    run(&["config", "user.email", "test@example.com"]);
+    run(&["config", "user.name", "Test"]);
+
+    let pkl_source = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["crate-a"] = module.cargoPackage("crates/crate-a", "crate-a")
+}
+"#;
+    std::fs::write(dir.path().join("kazix.pkl"), pkl_source).unwrap();
+    let cfg = kazix_core::pkl::eval_pkl_source(pkl_source).unwrap();
+
+    std::fs::create_dir_all(dir.path().join("crates/crate-a")).unwrap();
+    std::fs::write(
+        dir.path().join("crates/crate-a/Cargo.toml"),
+        "[package]\nname = \"crate-a\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let repo = kazix_core::repository::Repository::open(dir.path()).unwrap();
+    assert!(repo.check_optional_version_files_readable(&cfg).is_ok());
+    let rewritten_missing = repo
+        .version_changes(&cfg, "crate-a", "0.2.0", &[])
+        .unwrap();
+    assert_eq!(rewritten_missing.len(), 1);
+    assert_eq!(rewritten_missing[0].path(), "crates/crate-a/Cargo.toml");
+
+    std::fs::write(
+        dir.path().join("crates/crate-a/Cargo.lock"),
+        [0xff, 0xfe, 0x00, 0x80],
+    )
+    .unwrap();
+
+    let check_errs = repo
+        .check_optional_version_files_readable(&cfg)
+        .unwrap_err();
+    assert!(
+        check_errs
+            .iter()
+            .any(|e| e.contains("failed to read crates/crate-a/Cargo.lock")),
+        "expected read failure, got {check_errs:?}"
+    );
+
+    let rewrite_errs = repo
+        .version_changes(&cfg, "crate-a", "0.2.0", &[])
+        .unwrap_err();
+    assert!(
+        rewrite_errs
+            .iter()
+            .any(|e| e.contains("failed to read crates/crate-a/Cargo.lock")),
+        "expected rewrite read failure, got {rewrite_errs:?}"
+    );
+}
+
 proptest! {
     #[test]
     fn versions_json_round_trip_preserves_formatting(
