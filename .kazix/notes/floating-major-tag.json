@@ -1,0 +1,7 @@
+{
+  "summary": "Automatically move the floating major Action tag (v1) on every non-prerelease release.",
+  "kind": "internal",
+  "changes": {
+    "tooling": "patch"
+  }
+}
