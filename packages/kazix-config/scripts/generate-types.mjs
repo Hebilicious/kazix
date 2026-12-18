@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { compile } from "json-schema-to-typescript";
 
@@ -8,6 +9,7 @@ const pkgRoot = path.resolve(scriptDir, "..");
 const schemaPath = path.join(pkgRoot, "dist", "schema.json");
 const outPath = path.join(pkgRoot, "src", "config.ts");
 const checkMode = process.argv.includes("--check");
+const readFromStdin = process.argv.includes("--schema-stdin");
 
 function stripRefSiblingDefaults(node) {
   if (Array.isArray(node)) {
@@ -27,7 +29,9 @@ function stripRefSiblingDefaults(node) {
   return node;
 }
 
-const rawSchema = JSON.parse(readFileSync(schemaPath, "utf8"));
+const rawSchema = JSON.parse(
+  readFromStdin ? await text(process.stdin) : readFileSync(schemaPath, "utf8"),
+);
 const schema = {
   ...stripRefSiblingDefaults(rawSchema),
   title: "KazixConfig",

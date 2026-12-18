@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 
-def main [--update-types] {
+def main [] {
   let pkg_dir = ($env.FILE_PWD | path dirname)
   let repo_root = ($pkg_dir | path dirname | path dirname)
   let dist_dir = ($pkg_dir | path join "dist")
@@ -64,11 +64,7 @@ def main [--update-types] {
   $schema_json | save -f ($dist_dir | path join "schema.json")
 
   let gen_script = ($pkg_dir | path join "scripts" "generate-types.mjs")
-  if $update_types {
-    ^node $gen_script
-  } else {
-    ^node $gen_script --check
-  }
+  ^node $gen_script --check
 
   cd $pkg_dir
   ^pnpm exec tsc -p tsconfig.json

@@ -46,6 +46,9 @@ export function initSync(input: InitSyncOptions | WasmInitInput): void {
   const moduleInput =
     typeof input === "object" && input !== null && "module" in input ? input.module : input;
   const compiled = toCompiledModule(moduleInput);
+  if (state.kind === "ready") {
+    state = { kind: "needs_reinit", module: state.module };
+  }
   instantiate(compiled);
   state = { kind: "ready", module: compiled };
 }

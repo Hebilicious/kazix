@@ -12,7 +12,6 @@ tasks:
     args: ["scripts/build.nu"]
     inputs:
       - "package.json"
-      - "pnpm-lock.yaml"
       - "tsconfig.json"
       - "scripts/**"
       - "src/**/*.ts"
@@ -31,9 +30,8 @@ tasks:
     toolchains: ["system"]
 
   generate-types:
-    description: "Regenerate checked-in src/config.ts from kazix-core's Config JSON Schema."
-    command: "nu"
-    args: ["scripts/build.nu", "--update-types"]
+    description: "Regenerate checked-in src/config.ts from kazix-core's Config JSON Schema without touching dist/."
+    script: "cargo run -q --manifest-path ../../Cargo.toml -p kazix-config-wasm --example emit_schema | node scripts/generate-types.mjs --schema-stdin"
     options:
       cache: false
       runInCI: false

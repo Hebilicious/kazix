@@ -250,9 +250,25 @@ packages { ["app"] { paths { remote.glob } } }
   );
 });
 
-test("runtime replaces a trapped WASM instance with a fresh instance", () => {
+function buildFailingStartWasmBytes() {
+  const sec = (id, body) => [id, body.length, ...body];
+  const vec = (items) => [items.length, ...items.flat()];
+  const str = (s) => [s.length, ...Buffer.from(s, "utf8")];
+  const body = (expr) => [expr.length + 1, 0, ...expr];
+
+  return Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...sec(1, vec([[0x60, 0, 0]])),
+    ...sec(3, vec([[0]])),
+    ...sec(7, vec([[...str("__wbindgen_start"), 0x00, 0]])),
+    ...sec(10, vec([body([0x00, 0x0b])])),
+  ]);
+}
+
+test("runtime replaces a trapped WASM instance and recovers from a failed reinitialization", () => {
   const indexUrl = pathToFileURL(path.join(distDir, "index.js")).href;
   const wasmBytes = Array.from(buildTrappingTestWasmBytes());
+  const failingStartBytes = Array.from(buildFailingStartWasmBytes());
 
   const stdout = execFileSync(
     process.execPath,
@@ -280,7 +296,15 @@ assert.throws(
 );
 
 const afterTrap = schemaVersion();
-console.log(JSON.stringify({ first, second, trappedCauseIsRuntimeError, afterTrap }));
+
+const badStartBytes = Uint8Array.from(${JSON.stringify(failingStartBytes)});
+assert.throws(
+  () => initSync({ module: new WebAssembly.Module(badStartBytes) }),
+  (err) => err instanceof WebAssembly.RuntimeError,
+);
+
+const afterFailedReinit = schemaVersion();
+console.log(JSON.stringify({ first, second, trappedCauseIsRuntimeError, afterTrap, afterFailedReinit }));
 `,
     ],
     { encoding: "utf8" },
@@ -291,6 +315,7 @@ console.log(JSON.stringify({ first, second, trappedCauseIsRuntimeError, afterTra
   assert.equal(result.second, "1");
   assert.equal(result.trappedCauseIsRuntimeError, true);
   assert.equal(result.afterTrap, "0");
+  assert.equal(result.afterFailedReinit, "0");
 });
 
 test("loadConfig resolves triple-dot ancestor imports and dot-dot-prefixed directory names identically to native Rust", () => {
@@ -366,7 +391,16 @@ packages { ["app"] { paths { leaked.leaked } } }
       },
     );
 
-    writeFileSync(path.join(repo, "bad-utf8-entry.pkl"), Buffer.from([0xff, 0xfe, 0x00]));
+    writeFileSync(
+      path.join(repo, "bad-utf8-entry.pkl"),
+      Buffer.concat([
+        Buffer.from(
+          'amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.4.0#/Kazix.pkl"\nbase = "',
+        ),
+        Buffer.from([0xff, 0xfe]),
+        Buffer.from('"\npackages { ["app"] { paths { "src/**" } } }\n'),
+      ]),
+    );
     assert.throws(
       () => loadConfig(repo, { entry: "bad-utf8-entry.pkl" }),
       (err) => err instanceof KazixConfigError && err.sourceName === "bad-utf8-entry.pkl",
