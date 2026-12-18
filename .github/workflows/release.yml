@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build (${{ matrix.asset }})
@@ -194,9 +198,10 @@ jobs:
             floating_tag="v${major}"
             tag_pattern="^v${major}\.[0-9]+\.[0-9]+(\+.*)?$"
           fi
+          existing_tags="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/tags?per_page=100" --jq '.[].name')"
           latest="$(
             {
-              gh api --paginate "repos/${GITHUB_REPOSITORY}/tags?per_page=100" --jq '.[].name' || true
+              printf '%s\n' "$existing_tags"
               printf 'v%s\n' "$core_version"
             } | grep -E "$tag_pattern" | sed 's/+.*//' | sort -V | tail -n1
           )"
