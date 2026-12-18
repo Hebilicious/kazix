@@ -71,8 +71,12 @@ jobs:
           set -euo pipefail
           proto trust .prototools
           proto install --yes --quiet rust
-          rustc -vV >/dev/null 2>&1 || proto install --yes --quiet --force rust
-          rustup target add "${{ matrix.target }}"
+          if ! cargo --version >/dev/null 2>&1; then
+            rust_version="$(sed -n 's/^rust = "\([^"]*\)"/\1/p' .prototools)"
+            rustup toolchain install --force "$rust_version" --profile minimal --target "${{ matrix.target }}"
+          else
+            rustup target add "${{ matrix.target }}"
+          fi
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -390,7 +394,10 @@ jobs:
           for tool in rust moon nu pnpm wasm-bindgen wasm-opt; do
             proto install --yes --quiet "$tool"
           done
-          rustc -vV >/dev/null 2>&1 || proto install --yes --quiet --force rust
+          if ! cargo --version >/dev/null 2>&1; then
+            rust_version="$(sed -n 's/^rust = "\([^"]*\)"/\1/p' .prototools)"
+            rustup toolchain install --force "$rust_version" --profile minimal --target wasm32-unknown-unknown
+          fi
 
       - uses: Swatinem/rust-cache@v2
         if: steps.meta.outputs.present == 'true' && steps.check.outputs.published == 'false'

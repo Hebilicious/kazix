@@ -43,7 +43,10 @@ jobs:
           for tool in rust moon pkl actionlint; do
             proto install --yes --quiet "$tool"
           done
-          rustc -vV >/dev/null 2>&1 || proto install --yes --quiet --force rust
+          if ! cargo --version >/dev/null 2>&1; then
+            rust_version="$(sed -n 's/^rust = "\([^"]*\)"/\1/p' .prototools)"
+            rustup toolchain install --force "$rust_version" --profile minimal --component clippy --component rustfmt --target wasm32-unknown-unknown
+          fi
 
       - uses: Swatinem/rust-cache@v2
 
@@ -96,7 +99,10 @@ jobs:
           for tool in rust moon nu node pnpm wasm-bindgen wasm-opt; do
             proto install --yes --quiet "$tool"
           done
-          rustc -vV >/dev/null 2>&1 || proto install --yes --quiet --force rust
+          if ! cargo --version >/dev/null 2>&1; then
+            rust_version="$(sed -n 's/^rust = "\([^"]*\)"/\1/p' .prototools)"
+            rustup toolchain install --force "$rust_version" --profile minimal --target wasm32-unknown-unknown
+          fi
 
       - uses: Swatinem/rust-cache@v2
         with:
