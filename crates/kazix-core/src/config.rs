@@ -275,7 +275,7 @@ pub struct CommitTypeRule {
     pub kind: NoteKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
-    #[serde(default, alias = "hidden", skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide: bool,
 }
 
