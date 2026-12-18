@@ -8,7 +8,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,6 +19,7 @@ const testDir = path.dirname(fileURLToPath(import.meta.url));
 const pkgDir = path.resolve(testDir, "..");
 const repoRoot = path.resolve(pkgDir, "..", "..");
 const distDir = path.join(pkgDir, "dist");
+const tmpBaseDir = path.join(repoRoot, ".tmp");
 const pkgJson = JSON.parse(readFileSync(path.join(pkgDir, "package.json"), "utf8"));
 
 const emitSchemaBin = (() => {
@@ -50,12 +50,77 @@ function evalNativeRust(rootDir, entryRelPath) {
 }
 
 function withTempDir(prefix, fn) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  mkdirSync(tmpBaseDir, { recursive: true });
+  const dir = mkdtempSync(path.join(tmpBaseDir, prefix));
   try {
     return fn(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function buildTrappingTestWasmBytes() {
+  const sec = (id, body) => [id, body.length, ...body];
+  const vec = (items) => [items.length, ...items.flat()];
+  const str = (s) => [s.length, ...Buffer.from(s, "utf8")];
+
+  const typeSection = sec(
+    1,
+    vec([
+      [0x60, 0, 2, 0x7f, 0x7f],
+      [0x60, 6, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 4, 0x7f, 0x7f, 0x7f, 0x7f],
+      [0x60, 2, 0x7f, 0x7f, 1, 0x7f],
+      [0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f],
+      [0x60, 3, 0x7f, 0x7f, 0x7f, 0],
+    ]),
+  );
+  const funcSection = sec(3, vec([[0], [1], [2], [3], [4]]));
+  const memorySection = sec(5, vec([[0x00, 1]]));
+  const globalSection = sec(6, vec([[0x7f, 0x01, 0x41, 48, 0x0b]]));
+  const exportSection = sec(
+    7,
+    vec([
+      [...str("memory"), 0x02, 0],
+      [...str("schema_version"), 0x00, 0],
+      [...str("eval_config_json"), 0x00, 1],
+      [...str("__wbindgen_malloc"), 0x00, 2],
+      [...str("__wbindgen_realloc"), 0x00, 3],
+      [...str("__wbindgen_free"), 0x00, 4],
+    ]),
+  );
+
+  const body = (expr) => [expr.length + 1, 0, ...expr];
+  const codeSection = sec(
+    10,
+    vec([
+      body([
+        0x41, 0x00,
+        0x23, 0x00,
+        0x3a, 0x00, 0x00,
+        0x23, 0x00,
+        0x41, 0x01,
+        0x6a,
+        0x24, 0x00,
+        0x41, 0x00,
+        0x41, 0x01,
+        0x0b,
+      ]),
+      body([0x00, 0x0b]),
+      body([0x41, 0x10, 0x0b]),
+      body([0x41, 0x10, 0x0b]),
+      body([0x0b]),
+    ]),
+  );
+
+  return Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...typeSection,
+    ...funcSection,
+    ...memorySection,
+    ...globalSection,
+    ...exportSection,
+    ...codeSection,
+  ]);
 }
 
 test("schemaVersion matches package.json version", () => {
@@ -185,31 +250,53 @@ packages { ["app"] { paths { remote.glob } } }
   );
 });
 
-test("evalConfig stays usable after a deep recursion failure", () => {
-  assert.throws(
-    () =>
-      evalConfig(
-        `amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.4.0#/Kazix.pkl"
-function loop(n: Int): String = loop(n + 1)
-base = loop(0)
-packages { ["app"] { paths { "src/**" } } }
+test("runtime replaces a trapped WASM instance with a fresh instance", () => {
+  const indexUrl = pathToFileURL(path.join(distDir, "index.js")).href;
+  const wasmBytes = Array.from(buildTrappingTestWasmBytes());
+
+  const stdout = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+import assert from "node:assert/strict";
+import { KazixConfigError, evalConfig, initSync, schemaVersion } from ${JSON.stringify(indexUrl)};
+
+const bytes = Uint8Array.from(${JSON.stringify(wasmBytes)});
+initSync({ module: new WebAssembly.Module(bytes) });
+
+const first = schemaVersion();
+const second = schemaVersion();
+
+let trappedCauseIsRuntimeError = false;
+assert.throws(
+  () => evalConfig("packages {}"),
+  (err) => {
+    assert.ok(err instanceof KazixConfigError);
+    trappedCauseIsRuntimeError = err.cause instanceof WebAssembly.RuntimeError;
+    return true;
+  },
+);
+
+const afterTrap = schemaVersion();
+console.log(JSON.stringify({ first, second, trappedCauseIsRuntimeError, afterTrap }));
 `,
-      ),
-    (err) => err instanceof KazixConfigError,
+    ],
+    { encoding: "utf8" },
   );
 
-  const recovered = evalConfig(
-    `amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.4.0#/Kazix.pkl"
-packages { ["app"] { paths { "src/**" } } }
-`,
-  );
-  assert.equal(recovered.base, "origin/main");
-  assert.deepStrictEqual(recovered.packages.app?.paths, ["src/**"]);
+  const result = JSON.parse(stdout);
+  assert.equal(result.first, "0");
+  assert.equal(result.second, "1");
+  assert.equal(result.trappedCauseIsRuntimeError, true);
+  assert.equal(result.afterTrap, "0");
 });
 
-test("loadConfig resolves triple-dot ancestor imports identically to native Rust", () => {
-  withTempDir("kazix-config-tripledot-", (root) => {
+test("loadConfig resolves triple-dot ancestor imports and dot-dot-prefixed directory names identically to native Rust", () => {
+  withTempDir("kazix-config-imports-", (root) => {
     mkdirSync(path.join(root, "shared"), { recursive: true });
+    mkdirSync(path.join(root, "..shared"), { recursive: true });
     mkdirSync(path.join(root, "packages", "web"), { recursive: true });
 
     writeFileSync(
@@ -218,15 +305,21 @@ test("loadConfig resolves triple-dot ancestor imports identically to native Rust
       "utf8",
     );
     writeFileSync(
+      path.join(root, "..shared", "paths.pkl"),
+      'webGlob = "packages/web/**"\n',
+      "utf8",
+    );
+    writeFileSync(
       path.join(root, "packages", "web", "kazix.pkl"),
       `amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.4.0#/Kazix.pkl"
 import ".../shared/defaults.pkl" as defaults
+import "../../..shared/paths.pkl" as sharedPaths
 
 base = defaults.defaultBase
 
 packages {
   ["web"] {
-    paths { "packages/web/**" }
+    paths { sharedPaths.webGlob }
   }
 }
 `,
@@ -237,10 +330,11 @@ packages {
     const nativeConfig = evalNativeRust(root, "packages/web/kazix.pkl");
     assert.deepStrictEqual(wasmConfig, nativeConfig);
     assert.equal(wasmConfig.base, "trunk");
+    assert.deepStrictEqual(wasmConfig.packages.web?.paths, ["packages/web/**"]);
   });
 });
 
-test("loadConfig refuses symlink escapes, retired json configs, and missing entries", () => {
+test("loadConfig refuses symlink escapes, invalid UTF-8, retired json configs (including ./kazix.pkl), and missing entries", () => {
   withTempDir("kazix-config-sec-", (outer) => {
     const repo = path.join(outer, "repo");
     mkdirSync(repo, { recursive: true });
@@ -272,51 +366,66 @@ packages { ["app"] { paths { leaked.leaked } } }
       },
     );
 
+    writeFileSync(path.join(repo, "bad-utf8-entry.pkl"), Buffer.from([0xff, 0xfe, 0x00]));
+    assert.throws(
+      () => loadConfig(repo, { entry: "bad-utf8-entry.pkl" }),
+      (err) => err instanceof KazixConfigError && err.sourceName === "bad-utf8-entry.pkl",
+    );
+
+    writeFileSync(
+      path.join(repo, "bad-utf8-import.pkl"),
+      Buffer.concat([Buffer.from('label = "'), Buffer.from([0xff, 0xfe]), Buffer.from('"\n')]),
+    );
+    writeFileSync(
+      path.join(repo, "uses-bad-utf8.pkl"),
+      `amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.4.0#/Kazix.pkl"
+import "./bad-utf8-import.pkl" as bad
+base = bad.label
+packages { ["app"] { paths { "src/**" } } }
+`,
+      "utf8",
+    );
+    assert.throws(
+      () => loadConfig(repo, { entry: "uses-bad-utf8.pkl" }),
+      (err) => err instanceof KazixConfigError,
+    );
+
     assert.throws(
       () => loadConfig(repo, { entry: "does-not-exist.pkl" }),
       (err) => err instanceof KazixConfigError && err.sourceName === "does-not-exist.pkl",
     );
 
     writeFileSync(path.join(repo, "kazix.json"), "{}\n", "utf8");
-    assert.throws(
-      () => loadConfig(repo),
-      (err) => {
-        assert.ok(err instanceof KazixConfigError);
-        assert.equal(err.sourceName, "kazix.json");
-        assert.match(err.message, /no longer supported/i);
-        return true;
-      },
-    );
+    for (const entry of ["kazix.pkl", "./kazix.pkl"]) {
+      assert.throws(
+        () => loadConfig(repo, { entry }),
+        (err) => {
+          assert.ok(err instanceof KazixConfigError);
+          assert.equal(err.sourceName, "kazix.json");
+          assert.match(err.message, /no longer supported/i);
+          return true;
+        },
+      );
+    }
 
     rmSync(path.join(repo, "kazix.json"));
     mkdirSync(path.join(repo, ".kazix"), { recursive: true });
     writeFileSync(path.join(repo, ".kazix", "config.json"), "{}\n", "utf8");
-    assert.throws(
-      () => loadConfig(repo),
-      (err) => {
-        assert.ok(err instanceof KazixConfigError);
-        assert.equal(err.sourceName, ".kazix/config.json");
-        assert.match(err.message, /no longer supported/i);
-        return true;
-      },
-    );
+    for (const entry of ["kazix.pkl", "./kazix.pkl"]) {
+      assert.throws(
+        () => loadConfig(repo, { entry }),
+        (err) => {
+          assert.ok(err instanceof KazixConfigError);
+          assert.equal(err.sourceName, ".kazix/config.json");
+          assert.match(err.message, /no longer supported/i);
+          return true;
+        },
+      );
+    }
   });
 });
 
-test("pure default entrypoint has zero node: imports and supports precompiled WebAssembly.Module initSync", () => {
-  const pureFiles = [
-    "index.js",
-    "core.js",
-    "error.js",
-    "host.js",
-    "runtime.js",
-    "kazix_config_wasm.js",
-  ];
-  for (const file of pureFiles) {
-    const content = readFileSync(path.join(distDir, file), "utf8");
-    assert.doesNotMatch(content, /from\s+["']node:/, `${file} must not import node: modules`);
-  }
-
+test("pure default entrypoint resolves zero node: modules at runtime and supports precompiled WebAssembly.Module initSync", () => {
   const indexUrl = pathToFileURL(path.join(distDir, "index.js")).href;
   const wasmPath = path.join(distDir, "kazix_config_wasm_bg.wasm");
   const kazixPklPath = path.join(repoRoot, "kazix.pkl");
@@ -329,31 +438,37 @@ test("pure default entrypoint has zero node: imports and supports precompiled We
       `
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { KazixConfigError, evalConfig, initSync } from ${JSON.stringify(indexUrl)};
+import moduleApi from "node:module";
+
+const wasmBytes = readFileSync(${JSON.stringify(wasmPath)});
+const kazixPkl = readFileSync(${JSON.stringify(kazixPklPath)}, "utf8");
+
+moduleApi.registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("node:")) {
+      throw new Error(\`pure entry must not import \${specifier} (from \${context.parentURL})\`);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { KazixConfigError, evalConfig, initSync } = await import(${JSON.stringify(indexUrl)});
 
 assert.throws(() => evalConfig('base = "main"'), (err) => err instanceof KazixConfigError);
 
-const wasmBytes = readFileSync(${JSON.stringify(wasmPath)});
 const compiled = new WebAssembly.Module(wasmBytes);
-const t0 = performance.now();
 initSync({ module: compiled });
-const tInit = performance.now() - t0;
-
-const t1 = performance.now();
-const cfg = evalConfig(readFileSync(${JSON.stringify(kazixPklPath)}, "utf8"));
-const tEval = performance.now() - t1;
-
-console.log(JSON.stringify({ cfg, tInit, tEval }));
+const cfg = evalConfig(kazixPkl);
+console.log(JSON.stringify(cfg));
 `,
     ],
     { encoding: "utf8" },
   );
 
-  const { cfg } = JSON.parse(stdout);
-  assert.deepStrictEqual(cfg, evalNativeRust(repoRoot, "kazix.pkl"));
+  assert.deepStrictEqual(JSON.parse(stdout), evalNativeRust(repoRoot, "kazix.pkl"));
 });
 
-test("packed npm tarball works via ESM import and CJS require(esm) for both entrypoints", (t) => {
+test("packed npm tarball works via root-only ESM, root-only CJS, /node subpath, and TypeScript declarations", (t) => {
   withTempDir("kazix-config-pack-", (tmp) => {
     const tgzName = execFileSync("npm", ["pack", "--pack-destination", tmp, "--silent"], {
       cwd: pkgDir,
@@ -373,17 +488,17 @@ test("packed npm tarball works via ESM import and CJS require(esm) for both entr
     const tgzBytes = readFileSync(tgzPath).byteLength;
     t.diagnostic(`packed npm tarball: ${(tgzBytes / 1024).toFixed(1)} KiB`);
 
-    const esmOut = execFileSync(
+    const rootEsmOut = execFileSync(
       process.execPath,
       [
         "--input-type=module",
         "-e",
         `
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { evalConfig, schemaVersion } from "@kazix/config";
-import { loadConfig } from "@kazix/config/node";
 const t0 = performance.now();
-const cfg = loadConfig(${JSON.stringify(repoRoot)});
+const cfg = evalConfig(readFileSync(${JSON.stringify(path.join(repoRoot, "kazix.pkl"))}, "utf8"));
 const coldMs = performance.now() - t0;
 const t1 = performance.now();
 const cfg2 = evalConfig('amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.4.0#/Kazix.pkl"\\npackages { ["a"] { paths { "a/**" } } }');
@@ -395,29 +510,97 @@ console.log(JSON.stringify({ version: schemaVersion(), cfg, coldMs, warmMs }));
       { cwd: consumerDir, encoding: "utf8" },
     );
 
-    const parsedEsm = JSON.parse(esmOut);
-    assert.equal(parsedEsm.version, pkgJson.version);
-    assert.deepStrictEqual(parsedEsm.cfg, evalNativeRust(repoRoot, "kazix.pkl"));
+    const parsedRootEsm = JSON.parse(rootEsmOut);
+    const nativeKazix = evalNativeRust(repoRoot, "kazix.pkl");
+    assert.equal(parsedRootEsm.version, pkgJson.version);
+    assert.deepStrictEqual(parsedRootEsm.cfg, nativeKazix);
     t.diagnostic(
-      `cold init+eval: ${parsedEsm.coldMs.toFixed(1)}ms, warm eval: ${parsedEsm.warmMs.toFixed(1)}ms`,
+      `root-only cold init+eval: ${parsedRootEsm.coldMs.toFixed(1)}ms, warm eval: ${parsedRootEsm.warmMs.toFixed(1)}ms`,
     );
 
-    const cjsOut = execFileSync(
+    const rootCjsOut = execFileSync(
       process.execPath,
       [
         "-e",
         `
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
 const rootPkg = require("@kazix/config");
-const nodePkg = require("@kazix/config/node");
-const cfg = nodePkg.loadConfig(${JSON.stringify(repoRoot)});
+const cfg = rootPkg.evalConfig(readFileSync(${JSON.stringify(path.join(repoRoot, "kazix.pkl"))}, "utf8"));
 assert.equal(rootPkg.schemaVersion(), ${JSON.stringify(pkgJson.version)});
 console.log(JSON.stringify(cfg));
 `,
       ],
       { cwd: consumerDir, encoding: "utf8" },
     );
-    assert.deepStrictEqual(JSON.parse(cjsOut), evalNativeRust(repoRoot, "kazix.pkl"));
+    assert.deepStrictEqual(JSON.parse(rootCjsOut), nativeKazix);
+
+    const nodeCjsOut = execFileSync(
+      process.execPath,
+      [
+        "-e",
+        `
+const { loadConfig } = require("@kazix/config/node");
+console.log(JSON.stringify(loadConfig(${JSON.stringify(repoRoot)})));
+`,
+      ],
+      { cwd: consumerDir, encoding: "utf8" },
+    );
+    assert.deepStrictEqual(JSON.parse(nodeCjsOut), nativeKazix);
+
+    writeFileSync(
+      path.join(consumerDir, "package.json"),
+      JSON.stringify({ name: "consumer", type: "module" }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(consumerDir, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+          noEmit: true,
+        },
+        include: ["consumer.ts"],
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(consumerDir, "consumer.ts"),
+      `import {
+  KazixConfigError,
+  evalConfig,
+  initSync,
+  schemaVersion,
+  type InitSyncOptions,
+  type KazixConfig,
+  type WasmInitInput,
+} from "@kazix/config";
+import { loadConfig } from "@kazix/config/node";
+
+declare const compiled: WebAssembly.Module;
+declare const rawBytes: Uint8Array;
+
+const opts: InitSyncOptions = { module: compiled };
+const direct: WasmInitInput = rawBytes;
+initSync(opts);
+initSync(direct);
+
+const fromSource: KazixConfig = evalConfig('packages {}', { path: "kazix.pkl", files: {} });
+const fromDisk: KazixConfig = loadConfig(".", { entry: "kazix.pkl" });
+const ver: string = schemaVersion();
+const err: Error = new KazixConfigError(ver, fromSource.base + fromDisk.base);
+void err;
+`,
+      "utf8",
+    );
+    const tscBin = path.join(pkgDir, "node_modules", ".bin", "tsc");
+    execFileSync(tscBin, ["--noEmit", "-p", path.join(consumerDir, "tsconfig.json")], {
+      cwd: consumerDir,
+      stdio: "pipe",
+    });
   });
 });
 

@@ -1,32 +1,53 @@
-import {
-  eval_config_json,
-  eval_config_with_host_reader,
-  initSync as wasmInitSync,
-  schema_version,
-  type InitInput,
-  type SyncInitInput,
-} from "./kazix_config_wasm.js";
+import * as bg from "./kazix_config_wasm_bg.js";
 import { KazixConfigError, toKazixConfigError } from "./error.js";
 
-export type WasmModuleLoader = () => InitInput;
+export type WasmInitInput = BufferSource | WebAssembly.Module;
+
+export interface InitSyncOptions {
+  readonly module: WasmInitInput;
+}
+
+export type WasmModuleLoader = () => WasmInitInput;
 
 type RuntimeState =
   | { readonly kind: "uninitialized" }
-  | { readonly kind: "needs_reinit"; readonly module: InitInput }
-  | { readonly kind: "ready"; readonly module: InitInput };
+  | { readonly kind: "needs_reinit"; readonly module: WebAssembly.Module }
+  | { readonly kind: "ready"; readonly module: WebAssembly.Module };
 
 let state: RuntimeState = { kind: "uninitialized" };
 let defaultLoader: WasmModuleLoader | null = null;
+
+function toCompiledModule(input: WasmInitInput): WebAssembly.Module {
+  return input instanceof WebAssembly.Module ? input : new WebAssembly.Module(input);
+}
+
+function instantiate(compiled: WebAssembly.Module): void {
+  const imports: WebAssembly.ModuleImports = {};
+  for (const [key, value] of Object.entries(bg)) {
+    if (typeof value === "function") {
+      imports[key] = value;
+    }
+  }
+  const instance = new WebAssembly.Instance(compiled, {
+    "./kazix_config_wasm_bg.js": imports,
+  });
+  bg.__wbg_set_wasm(instance.exports);
+  const start = instance.exports.__wbindgen_start;
+  if (typeof start === "function") {
+    start();
+  }
+}
 
 export function registerDefaultWasmLoader(loader: WasmModuleLoader): void {
   defaultLoader = loader;
 }
 
-export function initSync(input: SyncInitInput | InitInput): void {
+export function initSync(input: InitSyncOptions | WasmInitInput): void {
   const moduleInput =
     typeof input === "object" && input !== null && "module" in input ? input.module : input;
-  wasmInitSync({ module: moduleInput });
-  state = { kind: "ready", module: moduleInput };
+  const compiled = toCompiledModule(moduleInput);
+  instantiate(compiled);
+  state = { kind: "ready", module: compiled };
 }
 
 function ensureInitialized(): void {
@@ -34,7 +55,7 @@ function ensureInitialized(): void {
     return;
   }
   if (state.kind === "needs_reinit") {
-    wasmInitSync({ module: state.module });
+    instantiate(state.module);
     state = { kind: "ready", module: state.module };
     return;
   }
@@ -44,9 +65,9 @@ function ensureInitialized(): void {
       "@kazix/config",
     );
   }
-  const loaded = defaultLoader();
-  wasmInitSync({ module: loaded });
-  state = { kind: "ready", module: loaded };
+  const compiled = toCompiledModule(defaultLoader());
+  instantiate(compiled);
+  state = { kind: "ready", module: compiled };
 }
 
 function runWithTrapRecovery<T>(sourceName: string, run: () => T): T {
@@ -65,7 +86,7 @@ function runWithTrapRecovery<T>(sourceName: string, run: () => T): T {
 }
 
 export function readSchemaVersion(): string {
-  return runWithTrapRecovery("@kazix/config", () => schema_version());
+  return runWithTrapRecovery("@kazix/config", () => bg.schema_version());
 }
 
 export function evalConfigJsonRaw(
@@ -74,10 +95,10 @@ export function evalConfigJsonRaw(
   filesJson?: string,
 ): string {
   return runWithTrapRecovery(entryPath, () =>
-    eval_config_json(source, entryPath, filesJson ?? null),
+    bg.eval_config_json(source, entryPath, filesJson ?? null),
   );
 }
 
 export function evalConfigWithHostReaderRaw(entryPath: string, source: string): string {
-  return runWithTrapRecovery(entryPath, () => eval_config_with_host_reader(entryPath, source));
+  return runWithTrapRecovery(entryPath, () => bg.eval_config_with_host_reader(entryPath, source));
 }

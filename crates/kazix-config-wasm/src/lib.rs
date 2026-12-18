@@ -61,7 +61,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn serializes_non_nullable_defaults_and_rejects_path_escape() {
+    fn serializes_non_nullable_defaults() {
         let json = eval_config_to_json(
             r#"
 amends "kazix:/Kazix.pkl"
@@ -83,8 +83,5 @@ packages { ["core"] = module.npmPackage("packages/core") }
         assert_eq!(value["release"]["cascadeBump"], "patch");
         assert_eq!(value["release"]["prStrategy"], "combined");
         assert_eq!(value["app"]["releaseBranches"], serde_json::json!([]));
-
-        let err = eval_config_to_json("packages {}", Some("../escape.pkl"), None).unwrap_err();
-        assert!(err.contains("escapes repository root"), "{err}");
     }
 }

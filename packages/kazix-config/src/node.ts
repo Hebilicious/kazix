@@ -1,49 +1,20 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import {
-  KazixConfigError,
-  evalConfig,
-  initSync,
-  parseEvaluatedConfig,
-  schemaVersion,
-  type EvalConfigOptions,
-  type KazixConfig,
-} from "./core.js";
+import "./index.node.js";
+import { KazixConfigError, parseEvaluatedConfig, type KazixConfig } from "./core.js";
 import { withHostFileReader } from "./host.js";
-import { evalConfigWithHostReaderRaw, registerDefaultWasmLoader } from "./runtime.js";
+import { evalConfigWithHostReaderRaw } from "./runtime.js";
 
-registerDefaultWasmLoader(() =>
-  readFileSync(new URL("./kazix_config_wasm_bg.wasm", import.meta.url)),
-);
-
-export type {
-  AppConfig,
-  BranchCheckConfig,
-  BumpTiming,
-  CascadeBump,
-  CommitBump,
-  CommitTypeRule,
-  EvalConfigOptions,
-  KazixConfig,
-  NoteKind,
-  PackageConfig,
-  PreMajorConfig,
-  PrStrategy,
-  Publish,
-  ReleaseConfig,
-  ReleaseLanguage,
-  ReleaseMode,
-  ReleaseSource,
-  ReleaseTemplates,
-  VersionConfig,
-  VersionFile,
-  VersionGroupConfig,
-  VersionGroupMode,
-} from "./core.js";
-export { KazixConfigError, evalConfig, initSync, schemaVersion };
+export * from "./index.js";
 
 export interface LoadConfigOptions {
   readonly entry?: string;
+}
+
+const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
+function readUtf8Strict(filePath: string): string {
+  return strictUtf8Decoder.decode(readFileSync(filePath));
 }
 
 function isRegularFile(targetPath: string): boolean {
@@ -56,7 +27,7 @@ function isRegularFile(targetPath: string): boolean {
 
 function toContainedRelativePosix(canonRoot: string, canonTarget: string): string | null {
   const rel = path.relative(canonRoot, canonTarget);
-  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (rel === "" || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     return null;
   }
   return rel.split(path.sep).join("/");
@@ -73,7 +44,8 @@ export function loadConfig(rootDir: string, options?: LoadConfigOptions): KazixC
     throw new KazixConfigError(`failed to resolve Pkl root ${rootDir}: ${detail}`, entry);
   }
 
-  if (entry === "kazix.pkl") {
+  const entryPath = path.resolve(canonRoot, entry);
+  if (toContainedRelativePosix(canonRoot, entryPath) === "kazix.pkl") {
     if (isRegularFile(path.join(canonRoot, "kazix.json"))) {
       throw new KazixConfigError(
         `${rootDir}: kazix.json is no longer supported; migrate to kazix.pkl (Kazix evaluates kazix.pkl natively without an external pkl binary) and remove kazix.json`,
@@ -88,7 +60,6 @@ export function loadConfig(rootDir: string, options?: LoadConfigOptions): KazixC
     }
   }
 
-  const entryPath = path.resolve(canonRoot, entry);
   let canonEntry: string;
   try {
     canonEntry = realpathSync(entryPath);
@@ -107,7 +78,7 @@ export function loadConfig(rootDir: string, options?: LoadConfigOptions): KazixC
 
   let source: string;
   try {
-    source = readFileSync(canonEntry, "utf8");
+    source = readUtf8Strict(canonEntry);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new KazixConfigError(`failed to read ${entryPath}: ${detail}`, normalizedEntry);
@@ -120,7 +91,7 @@ export function loadConfig(rootDir: string, options?: LoadConfigOptions): KazixC
         if (toContainedRelativePosix(canonRoot, canonImport) === null) {
           return undefined;
         }
-        return readFileSync(canonImport, "utf8");
+        return readUtf8Strict(canonImport);
       } catch {
         return undefined;
       }

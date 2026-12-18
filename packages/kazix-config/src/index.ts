@@ -10,6 +10,7 @@ export {
   type CommitBump,
   type CommitTypeRule,
   type EvalConfigOptions,
+  type InitSyncOptions,
   type KazixConfig,
   type NoteKind,
   type PackageConfig,
@@ -25,4 +26,5 @@ export {
   type VersionFile,
   type VersionGroupConfig,
   type VersionGroupMode,
+  type WasmInitInput,
 } from "./core.js";

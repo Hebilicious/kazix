@@ -44,7 +44,7 @@ if (checkMode) {
   const existing = readFileSync(outPath, "utf8");
   if (existing !== generated) {
     console.error(
-      `packages/kazix-config/src/config.ts is out of date with kazix-core's Config schema; run \`moon run kazix-config:build\` and commit the updated file.`,
+      `packages/kazix-config/src/config.ts is out of date with kazix-core's Config schema; run \`moon run kazix-config:generate-types\` and commit the updated file.`,
     );
     process.exit(1);
   }

@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 
-def main [--check-types] {
+def main [--update-types] {
   let pkg_dir = ($env.FILE_PWD | path dirname)
   let repo_root = ($pkg_dir | path dirname | path dirname)
   let dist_dir = ($pkg_dir | path join "dist")
@@ -40,7 +40,20 @@ def main [--check-types] {
   mkdir $dist_dir
 
   let wasm_in = ($repo_root | path join "target" "wasm32-unknown-unknown" "wasm-release" "kazix_config_wasm.wasm")
-  ^wasm-bindgen --target web --out-dir $dist_dir $wasm_in
+  ^wasm-bindgen --target bundler --out-dir $dist_dir $wasm_in
+
+  rm -f ($dist_dir | path join "kazix_config_wasm.js") ($dist_dir | path join "kazix_config_wasm.d.ts")
+
+  let bg_js_path = ($dist_dir | path join "kazix_config_wasm_bg.js")
+  let bg_js = (open --raw $bg_js_path)
+  let target_setter = "export function __wbg_set_wasm(val) {\n    wasm = val;\n}"
+  if not ($bg_js | str contains $target_setter) {
+    error make {
+      msg: "generated kazix_config_wasm_bg.js did not contain expected __wbg_set_wasm setter; update build.nu for the new wasm-bindgen output"
+    }
+  }
+  let patched_setter = "export function __wbg_set_wasm(val) {\n    wasm = val;\n    cachedDataViewMemory0 = null;\n    cachedUint8ArrayMemory0 = null;\n}"
+  $bg_js | str replace $target_setter $patched_setter | save -f $bg_js_path
 
   let wasm_out = ($dist_dir | path join "kazix_config_wasm_bg.wasm")
   ^wasm-opt -Oz --strip-debug --strip-producers --strip-dwarf --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue -o $wasm_out $wasm_out
@@ -51,10 +64,10 @@ def main [--check-types] {
   $schema_json | save -f ($dist_dir | path join "schema.json")
 
   let gen_script = ($pkg_dir | path join "scripts" "generate-types.mjs")
-  if $check_types {
-    ^node $gen_script --check
-  } else {
+  if $update_types {
     ^node $gen_script
+  } else {
+    ^node $gen_script --check
   }
 
   cd $pkg_dir

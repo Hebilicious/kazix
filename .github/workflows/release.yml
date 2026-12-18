@@ -325,7 +325,7 @@ jobs:
         working-directory: packages/kazix-config
         run: |
           pnpm install --frozen-lockfile
-          nu scripts/build.nu --check-types
+          nu scripts/build.nu
           pnpm exec tsc --noEmit -p tsconfig.json
           node --test tests/config.test.mjs
 
@@ -341,7 +341,7 @@ jobs:
           if [[ "$core_version" == *-* ]]; then
             prerelease="${core_version#*-}"
             channel="${prerelease%%.*}"
-            if [[ "$channel" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]]; then
+            if [[ "$channel" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]] && [ "${channel,,}" != "latest" ]; then
               dist_tag="$channel"
             else
               dist_tag="next"

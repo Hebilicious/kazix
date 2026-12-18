@@ -1,8 +1,8 @@
 export class KazixConfigError extends Error {
   readonly sourceName: string;
 
-  constructor(message: string, sourceName = "kazix.pkl") {
-    super(message);
+  constructor(message: string, sourceName = "kazix.pkl", options?: ErrorOptions) {
+    super(message, options);
     this.name = "KazixConfigError";
     this.sourceName = sourceName;
   }
@@ -16,7 +16,7 @@ export function toKazixConfigError(error: unknown, sourceName: string): KazixCon
     return new KazixConfigError(error, sourceName);
   }
   if (error instanceof Error) {
-    return new KazixConfigError(error.message, sourceName);
+    return new KazixConfigError(error.message, sourceName, { cause: error });
   }
   return new KazixConfigError(String(error), sourceName);
 }

@@ -109,7 +109,7 @@ jobs:
       - name: Build, verify generated types, and typecheck @kazix/config
         working-directory: packages/kazix-config
         run: |
-          nu scripts/build.nu --check-types
+          nu scripts/build.nu
           pnpm exec tsc --noEmit -p tsconfig.json
 
       - name: Test @kazix/config

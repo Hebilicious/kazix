@@ -22,6 +22,7 @@ tasks:
     description: "Run native unit tests for kazix-config-wasm."
     command: "cargo"
     args: ["test", "-p", "kazix-config-wasm"]
+    tags: ["candidate"]
     inputs:
       - "Cargo.toml"
       - "src/**/*.rs"

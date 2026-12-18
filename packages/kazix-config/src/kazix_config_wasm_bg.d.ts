@@ -1,10 +1,4 @@
-export type InitInput = BufferSource | WebAssembly.Module;
-
-export interface SyncInitInput {
-  module: InitInput;
-}
-
-export function initSync(module: SyncInitInput | InitInput): unknown;
+export function __wbg_set_wasm(val: WebAssembly.Exports): void;
 export function schema_version(): string;
 export function eval_config_json(
   source: string,

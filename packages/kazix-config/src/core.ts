@@ -1,6 +1,12 @@
 import type { KazixConfig } from "./config.js";
 import { KazixConfigError } from "./error.js";
-import { evalConfigJsonRaw, initSync, readSchemaVersion } from "./runtime.js";
+import {
+  evalConfigJsonRaw,
+  initSync,
+  readSchemaVersion,
+  type InitSyncOptions,
+  type WasmInitInput,
+} from "./runtime.js";
 
 export type {
   AppConfig,
@@ -25,7 +31,7 @@ export type {
   VersionGroupConfig,
   VersionGroupMode,
 } from "./config.js";
-export { KazixConfigError, initSync };
+export { KazixConfigError, initSync, type InitSyncOptions, type WasmInitInput };
 
 export interface EvalConfigOptions {
   readonly path?: string;

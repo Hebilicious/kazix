@@ -7,14 +7,16 @@ project:
 
 tasks:
   build:
-    description: "Compile kazix-config-wasm, optimize .wasm with wasm-opt, generate schema and TypeScript declarations, and build dist/."
+    description: "Compile kazix-config-wasm, optimize .wasm with wasm-opt, verify generated TypeScript declarations, and build dist/."
     command: "nu"
     args: ["scripts/build.nu"]
     inputs:
       - "package.json"
+      - "pnpm-lock.yaml"
       - "tsconfig.json"
       - "scripts/**"
       - "src/**/*.ts"
+      - "/LICENSE"
       - "/Cargo.toml"
       - "/Cargo.lock"
       - "/crates/kazix-core/Cargo.toml"
@@ -25,33 +27,41 @@ tasks:
       - "/pkl/Kazix.pkl"
     outputs:
       - "dist"
+      - "LICENSE"
+    toolchains: ["system"]
+
+  generate-types:
+    description: "Regenerate checked-in src/config.ts from kazix-core's Config JSON Schema."
+    command: "nu"
+    args: ["scripts/build.nu", "--update-types"]
+    options:
+      cache: false
+      runInCI: false
     toolchains: ["system"]
 
   check:
-    description: "Verify generated TypeScript types match kazix-core's schema and typecheck @kazix/config."
-    script: "nu scripts/build.nu --check-types && pnpm exec tsc --noEmit -p tsconfig.json"
+    description: "Typecheck @kazix/config against the built dist/ and verified generated types."
+    command: "pnpm"
+    args: ["exec", "tsc", "--noEmit", "-p", "tsconfig.json"]
+    deps: ["build"]
     inputs:
       - "package.json"
       - "tsconfig.json"
-      - "scripts/**"
       - "src/**/*.ts"
-      - "/Cargo.toml"
-      - "/Cargo.lock"
-      - "/crates/kazix-core/Cargo.toml"
-      - "/crates/kazix-core/src/**/*.rs"
-      - "/crates/kazix-config-wasm/Cargo.toml"
-      - "/crates/kazix-config-wasm/src/**/*.rs"
-      - "/crates/kazix-config-wasm/examples/**/*.rs"
-      - "/pkl/Kazix.pkl"
+      - "dist/kazix_config_wasm_bg.js"
     toolchains: ["system"]
 
   test:
-    description: "Build @kazix/config and run Node.js parity, import, and security tests against dist/."
+    description: "Build @kazix/config and run Node.js parity, import, security, trap-recovery, and packed-tarball tests."
     command: "node"
     args: ["--test", "tests/config.test.mjs"]
     deps: ["build"]
+    tags: ["candidate"]
     inputs:
+      - "package.json"
       - "dist/**"
+      - "LICENSE"
+      - "README.md"
       - "tests/**"
       - "/kazix.pkl"
       - "/pkl/examples/*.pkl"
