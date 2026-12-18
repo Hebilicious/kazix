@@ -2013,6 +2013,9 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                                         base_page_info = next_base.page_info;
                                     }
                                 }
+                                if released_oids.contains(&node.oid) {
+                                    continue;
+                                }
                             }
                             collected.push((node.oid, node.message));
                         }
