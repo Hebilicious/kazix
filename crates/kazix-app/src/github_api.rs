@@ -1960,6 +1960,16 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
 
                     loop {
                         for node in conn.nodes {
+                            if released_oids.contains(&node.oid) {
+                                match scan_state {
+                                    HistoryScanState::Linear => {
+                                        scan_state = HistoryScanState::Done;
+                                        break;
+                                    }
+                                    HistoryScanState::MergeSeen => continue,
+                                    HistoryScanState::Done => break,
+                                }
+                            }
                             if matches!(scan_state, HistoryScanState::Linear)
                                 && node.parents.as_ref().is_some_and(|p| p.total_count > 1)
                             {
@@ -2002,16 +2012,6 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                                         }
                                         base_page_info = next_base.page_info;
                                     }
-                                }
-                            }
-                            if released_oids.contains(&node.oid) {
-                                match scan_state {
-                                    HistoryScanState::Linear => {
-                                        scan_state = HistoryScanState::Done;
-                                        break;
-                                    }
-                                    HistoryScanState::MergeSeen => continue,
-                                    HistoryScanState::Done => break,
                                 }
                             }
                             collected.push((node.oid, node.message));
