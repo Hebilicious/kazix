@@ -555,6 +555,7 @@ impl GitHubClient for MockGitHub {
         _repo: &str,
         base_ref: Option<&str>,
         _head_ref: &str,
+        _commit_types: &indexmap::IndexMap<String, kazix_core::config::CommitTypeRule>,
     ) -> BoxFuture<'_, Vec<CommitRecord>> {
         let key = base_ref.map(str::to_owned);
         let commits = self
@@ -2230,7 +2231,14 @@ async fn rest_client_list_commits_since_paginates_and_rejects_over_cap() {
         })),
     });
     let err = client
-        .list_commits_since("tok", "Hebilicious", "kazix", None, "main")
+        .list_commits_since(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            None,
+            "main",
+            &indexmap::IndexMap::new(),
+        )
         .await
         .unwrap_err();
     match err {

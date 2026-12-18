@@ -8,7 +8,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::changelog::{NoteMetadata, extract_pr_number, is_unversioned_only_note};
-use crate::config::{BumpLevel, Config, ReleaseSource};
+use crate::config::{BumpLevel, CommitTypeRule, Config, ReleaseSource};
 use crate::notes::{Note, NoteKind};
 use crate::versions::stronger_level;
 
@@ -31,6 +31,8 @@ pub struct ParsedConventionalCommit {
     pub kind: NoteKind,
     pub bump: BumpLevel,
     pub pr: Option<u64>,
+    pub section: Option<String>,
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -64,6 +66,13 @@ fn is_noise_trailer(line: &str) -> bool {
 }
 
 pub fn parse_conventional_commit(message: &str) -> Option<ParsedConventionalCommit> {
+    parse_conventional_commit_with_rules(message, &IndexMap::new())
+}
+
+pub fn parse_conventional_commit_with_rules(
+    message: &str,
+    rules: &IndexMap<String, CommitTypeRule>,
+) -> Option<ParsedConventionalCommit> {
     let normalized = message.replace("\r\n", "\n");
     let mut lines = normalized.lines();
     let header = lines.find(|line| !line.trim().is_empty())?.trim();
@@ -87,13 +96,26 @@ pub fn parse_conventional_commit(message: &str) -> Option<ParsedConventionalComm
     });
     let breaking = header_breaking || footer_breaking;
 
-    let (kind, base_bump) = match raw_type.as_str() {
-        "feat" => (NoteKind::Feature, BumpLevel::Minor),
-        "fix" => (NoteKind::Fix, BumpLevel::Patch),
-        "perf" => (NoteKind::Improvement, BumpLevel::Patch),
-        "revert" => (NoteKind::Fix, BumpLevel::Patch),
-        _ if breaking => (NoteKind::Improvement, BumpLevel::Major),
-        _ => return None,
+    let custom_rule = rules
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(&raw_type))
+        .map(|(_, rule)| rule);
+
+    let (kind, base_bump, section, hidden) = if let Some(rule) = custom_rule {
+        match rule.bump.as_bump_level() {
+            Some(level) => (rule.kind, level, rule.section.clone(), rule.hide),
+            None if breaking => (rule.kind, BumpLevel::Major, rule.section.clone(), rule.hide),
+            None => return None,
+        }
+    } else {
+        match raw_type.as_str() {
+            "feat" => (NoteKind::Feature, BumpLevel::Minor, None, false),
+            "fix" => (NoteKind::Fix, BumpLevel::Patch, None, false),
+            "perf" => (NoteKind::Improvement, BumpLevel::Patch, None, false),
+            "revert" => (NoteKind::Fix, BumpLevel::Patch, None, false),
+            _ if breaking => (NoteKind::Improvement, BumpLevel::Major, None, false),
+            _ => return None,
+        }
     };
     let bump = if breaking {
         BumpLevel::Major
@@ -129,6 +151,8 @@ pub fn parse_conventional_commit(message: &str) -> Option<ParsedConventionalComm
         kind,
         bump,
         pr,
+        section,
+        hidden,
     })
 }
 
@@ -229,7 +253,9 @@ pub fn resolve_notes_from_commits(
             if !commit_affects_package(config, commit, pkg_name) {
                 continue;
             }
-            let Some(parsed) = parse_conventional_commit(&commit.message) else {
+            let Some(parsed) =
+                parse_conventional_commit_with_rules(&commit.message, &config.release.commit_types)
+            else {
                 continue;
             };
             if let Some((existing_note, _)) = virtual_by_sha.get_mut(&commit.sha) {
@@ -254,6 +280,8 @@ pub fn resolve_notes_from_commits(
                     commit: Some(commit.sha.clone()),
                     pr: parsed.pr,
                     pr_url: None,
+                    section: parsed.section,
+                    hidden: parsed.hidden,
                 };
                 virtual_by_sha.insert(commit.sha.clone(), (note, meta));
             }

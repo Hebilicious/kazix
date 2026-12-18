@@ -7,6 +7,8 @@ use indexmap::IndexMap;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::notes::NoteKind;
+
 pub const CONFIG_JSON_PATH: &str = "kazix.json";
 pub const CONFIG_PKL_PATH: &str = "kazix.pkl";
 pub const CONFIG_SNAPSHOT_PATH: &str = ".kazix/config.json";
@@ -239,6 +241,44 @@ pub struct ReleaseTemplates {
     pub pr_body: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommitBump {
+    Major,
+    Minor,
+    #[default]
+    Patch,
+    None,
+}
+
+impl CommitBump {
+    pub fn as_bump_level(self) -> Option<BumpLevel> {
+        match self {
+            Self::Major => Some(BumpLevel::Major),
+            Self::Minor => Some(BumpLevel::Minor),
+            Self::Patch => Some(BumpLevel::Patch),
+            Self::None => None,
+        }
+    }
+}
+
+fn default_commit_note_kind() -> NoteKind {
+    NoteKind::Improvement
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommitTypeRule {
+    #[serde(default)]
+    pub bump: CommitBump,
+    #[serde(default = "default_commit_note_kind")]
+    pub kind: NoteKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    #[serde(default, alias = "hidden", skip_serializing_if = "std::ops::Not::not")]
+    pub hide: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReleaseConfig {
@@ -252,6 +292,8 @@ pub struct ReleaseConfig {
     pub mode: Option<ReleaseMode>,
     #[serde(default)]
     pub source: ReleaseSource,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub commit_types: IndexMap<String, CommitTypeRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -630,6 +672,28 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
     if let Some(release_as) = &config.release.release_as {
         crate::versions::parse_semver(release_as)
             .map_err(|err| format!("{source_name}: release.releaseAs: {err}"))?;
+    }
+
+    let mut seen_commit_types = HashSet::new();
+    for (commit_type, rule) in &config.release.commit_types {
+        if commit_type.is_empty() || !commit_type.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Err(format!(
+                "{source_name}: release.commitTypes key {commit_type:?} must be non-empty ASCII letters"
+            ));
+        }
+        let lower = commit_type.to_ascii_lowercase();
+        if !seen_commit_types.insert(lower) {
+            return Err(format!(
+                "{source_name}: release.commitTypes names commit type {commit_type:?} twice"
+            ));
+        }
+        if let Some(section) = &rule.section
+            && section.trim().is_empty()
+        {
+            return Err(format!(
+                "{source_name}: release.commitTypes.{commit_type}.section must not be empty"
+            ));
+        }
     }
 
     if let Some(areas) = &config.release.areas

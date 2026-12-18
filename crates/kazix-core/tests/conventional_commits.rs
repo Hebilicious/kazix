@@ -244,3 +244,104 @@ packages { ["core"] = module.npmPackage("packages/core") }
         resolve_notes_from_history(&notes_only, &[], &history, &IndexMap::new()).unwrap();
     assert!(resolved.notes.is_empty());
 }
+
+#[test]
+fn release_commit_types_extends_overrides_and_renders_custom_sections() {
+    let cfg = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+  commitTypes {
+    ["refactor"] {
+      bump = "patch"
+      kind = "improvement"
+      section = "Code Refactoring"
+    }
+    ["perf"] {
+      bump = "none"
+    }
+    ["chore"] {
+      bump = "patch"
+      hide = true
+    }
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let history = vec![
+        CommitRecord {
+            sha: "1111111111111111111111111111111111111111".into(),
+            message: "refactor(core): simplify state machine (#12)".into(),
+            files: vec!["packages/core/src/index.ts".into()],
+        },
+        CommitRecord {
+            sha: "2222222222222222222222222222222222222222".into(),
+            message: "perf(core): ignored because bump = none".into(),
+            files: vec!["packages/core/src/index.ts".into()],
+        },
+        CommitRecord {
+            sha: "3333333333333333333333333333333333333333".into(),
+            message: "chore(core): bump internal metadata".into(),
+            files: vec!["packages/core/src/index.ts".into()],
+        },
+        CommitRecord {
+            sha: "4444444444444444444444444444444444444444".into(),
+            message: "perf!: breaking perf still triggers major".into(),
+            files: vec!["packages/core/src/index.ts".into()],
+        },
+    ];
+
+    let resolved = resolve_notes_from_history(&cfg, &[], &history, &IndexMap::new()).unwrap();
+    // perf (non-breaking) is ignored; refactor, chore (hidden), and perf! remain.
+    assert_eq!(resolved.notes.len(), 3);
+    assert!(
+        resolved
+            .notes
+            .iter()
+            .all(|n| !n.summary.contains("ignored because bump = none"))
+    );
+
+    let files = std::collections::BTreeMap::from([(
+        "packages/core/package.json".to_owned(),
+        "{\n  \"name\": \"@demo/core\",\n  \"version\": \"1.0.0\"\n}\n".to_owned(),
+    )]);
+    let metadata = kazix_core::changelog::ChangelogMetadata {
+        note_metadata: resolved.note_metadata,
+        ..Default::default()
+    };
+    let computed = kazix_core::changelog::compute_deterministic_release_full(
+        &cfg,
+        |p| files.get(p).cloned(),
+        &resolved.notes,
+        "2026-12-18",
+        &kazix_core::changelog::ReleasePlanOptions::default(),
+        &metadata,
+    )
+    .unwrap();
+    assert_eq!(computed.plan.packages[0].next_version, "2.0.0");
+    let changelog = computed
+        .changes
+        .iter()
+        .find_map(|c| match c {
+            kazix_core::file_commit::FileChange::Write { path, text }
+                if path == "packages/core/CHANGELOG.md" =>
+            {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(changelog.contains("### Code Refactoring"));
+    assert!(changelog.contains("simplify state machine"));
+    assert!(changelog.contains("breaking perf still triggers major"));
+    assert!(!changelog.contains("bump internal metadata"));
+}
