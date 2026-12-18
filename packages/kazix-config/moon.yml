@@ -1,0 +1,58 @@
+language: "typescript"
+layer: "library"
+
+project:
+  title: "kazix-config"
+  description: "Published @kazix/config npm package wrapping kazix-config-wasm with TypeScript declarations and Node.js repo loading."
+
+tasks:
+  build:
+    description: "Compile kazix-config-wasm, optimize .wasm with wasm-opt, generate schema and TypeScript declarations, and build dist/."
+    command: "nu"
+    args: ["scripts/build.nu"]
+    inputs:
+      - "package.json"
+      - "tsconfig.json"
+      - "scripts/**"
+      - "src/**/*.ts"
+      - "/Cargo.toml"
+      - "/Cargo.lock"
+      - "/crates/kazix-core/Cargo.toml"
+      - "/crates/kazix-core/src/**/*.rs"
+      - "/crates/kazix-config-wasm/Cargo.toml"
+      - "/crates/kazix-config-wasm/src/**/*.rs"
+      - "/crates/kazix-config-wasm/examples/**/*.rs"
+      - "/pkl/Kazix.pkl"
+    outputs:
+      - "dist"
+    toolchains: ["system"]
+
+  check:
+    description: "Verify generated TypeScript types match kazix-core's schema and typecheck @kazix/config."
+    script: "nu scripts/build.nu --check-types && pnpm exec tsc --noEmit -p tsconfig.json"
+    inputs:
+      - "package.json"
+      - "tsconfig.json"
+      - "scripts/**"
+      - "src/**/*.ts"
+      - "/Cargo.toml"
+      - "/Cargo.lock"
+      - "/crates/kazix-core/Cargo.toml"
+      - "/crates/kazix-core/src/**/*.rs"
+      - "/crates/kazix-config-wasm/Cargo.toml"
+      - "/crates/kazix-config-wasm/src/**/*.rs"
+      - "/crates/kazix-config-wasm/examples/**/*.rs"
+      - "/pkl/Kazix.pkl"
+    toolchains: ["system"]
+
+  test:
+    description: "Build @kazix/config and run Node.js parity, import, and security tests against dist/."
+    command: "node"
+    args: ["--test", "tests/config.test.mjs"]
+    deps: ["build"]
+    inputs:
+      - "dist/**"
+      - "tests/**"
+      - "/kazix.pkl"
+      - "/pkl/examples/*.pkl"
+    toolchains: ["system"]

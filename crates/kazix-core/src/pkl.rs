@@ -209,6 +209,15 @@ fn value_to_config(
     parse_config_named(source_name, &json_text)
 }
 
+pub fn normalize_repo_rel_path(raw: &str) -> Result<String, String> {
+    let posix = raw.replace('\\', "/");
+    if posix.starts_with('/') {
+        return Err(format!("Pkl path `{raw}` escapes repository root"));
+    }
+    let candidate = Path::new(VIRTUAL_REPO_ROOT).join(&posix);
+    virtual_repo_rel_path(&candidate).map_err(|err| err.to_string())
+}
+
 pub fn eval_pkl_source_with_reader<F>(
     source_name: &str,
     source: &str,
@@ -217,14 +226,15 @@ pub fn eval_pkl_source_with_reader<F>(
 where
     F: Fn(&str) -> Option<String> + Send + Sync + 'static,
 {
+    let normalized_source = normalize_repo_rel_path(source_name)?;
     let mut evaluator = configure_evaluator(VirtualRepoCapabilities { read_file })?;
     let root = Path::new(VIRTUAL_REPO_ROOT);
     evaluator.set_base_path(root);
-    let entry_path = root.join(source_name);
+    let entry_path = root.join(&normalized_source);
     let value = evaluator
         .eval_source(source, &entry_path)
-        .map_err(|err| format!("{source_name}: {err}"))?;
-    value_to_config(source_name, &mut evaluator, value)
+        .map_err(|err| format!("{normalized_source}: {err}"))?;
+    value_to_config(&normalized_source, &mut evaluator, value)
 }
 
 pub fn eval_pkl_source(source: &str) -> Result<Config, String> {
@@ -235,7 +245,30 @@ pub fn eval_pkl_source_with_files(
     source: &str,
     files: BTreeMap<String, String>,
 ) -> Result<Config, String> {
-    eval_pkl_source_with_reader(CONFIG_PKL_PATH, source, move |rel| files.get(rel).cloned())
+    eval_pkl_source_with_files_at(CONFIG_PKL_PATH, source, files)
+}
+
+pub fn eval_pkl_source_with_files_at(
+    entry_path: &str,
+    source: &str,
+    files: BTreeMap<String, String>,
+) -> Result<Config, String> {
+    let normalized_entry = normalize_repo_rel_path(entry_path)?;
+    let mut normalized_files = BTreeMap::new();
+    for (key, value) in files {
+        let normalized_key = normalize_repo_rel_path(&key)?;
+        if normalized_files
+            .insert(normalized_key.clone(), value)
+            .is_some()
+        {
+            return Err(format!(
+                "duplicate Pkl virtual file path after normalization: `{normalized_key}`"
+            ));
+        }
+    }
+    eval_pkl_source_with_reader(&normalized_entry, source, move |rel| {
+        normalized_files.get(rel).cloned()
+    })
 }
 
 #[cfg(feature = "native")]
@@ -306,10 +339,11 @@ pub fn collect_relative_pkl_imports(
     source: &str,
     module_rel_path: &str,
 ) -> Result<Vec<String>, String> {
-    let tokens = pklr::lexer::lex_named(source, module_rel_path)
-        .map_err(|err| format!("{module_rel_path}: {err}"))?;
+    let normalized_module = normalize_repo_rel_path(module_rel_path)?;
+    let tokens = pklr::lexer::lex_named(source, &normalized_module)
+        .map_err(|err| format!("{normalized_module}: {err}"))?;
     let imports = pklr::parser::collect_imports(&tokens);
-    let module_virtual = Path::new(VIRTUAL_REPO_ROOT).join(module_rel_path);
+    let module_virtual = Path::new(VIRTUAL_REPO_ROOT).join(&normalized_module);
     let base_dir = module_virtual
         .parent()
         .unwrap_or_else(|| Path::new(VIRTUAL_REPO_ROOT));
@@ -321,8 +355,8 @@ pub fn collect_relative_pkl_imports(
             continue;
         }
         let candidate = base_dir.join(&uri);
-        let rel =
-            virtual_repo_rel_path(&candidate).map_err(|err| format!("{module_rel_path}: {err}"))?;
+        let rel = virtual_repo_rel_path(&candidate)
+            .map_err(|err| format!("{normalized_module}: {err}"))?;
         if seen.insert(rel.clone()) {
             out.push(rel);
         }

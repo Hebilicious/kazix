@@ -3,6 +3,8 @@ projects:
   kazix-core: "crates/kazix-core"
   kazix-cli: "crates/kazix-cli"
   kazix-app: "crates/kazix-app"
+  kazix-config-wasm: "crates/kazix-config-wasm"
+  kazix-config: "packages/kazix-config"
   pkl: "pkl"
   action: "action"
   evals: "evals"

@@ -1,0 +1,31 @@
+language: "rust"
+layer: "library"
+
+project:
+  title: "kazix-config-wasm"
+  description: "WebAssembly cdylib bindings exposing kazix-core's Pkl config evaluator to JavaScript and TypeScript."
+
+tasks:
+  check:
+    description: "Check formatting, Clippy lints, and wasm32 portability for kazix-config-wasm."
+    script: "cargo fmt -p kazix-config-wasm -- --check && cargo clippy -p kazix-config-wasm --all-targets -- -D warnings && cargo check -p kazix-config-wasm --target wasm32-unknown-unknown"
+    inputs:
+      - "Cargo.toml"
+      - "src/**/*.rs"
+      - "examples/**/*.rs"
+      - "/crates/kazix-core/Cargo.toml"
+      - "/crates/kazix-core/src/**/*.rs"
+      - "/pkl/Kazix.pkl"
+    toolchains: ["system"]
+
+  test:
+    description: "Run native unit tests for kazix-config-wasm."
+    command: "cargo"
+    args: ["test", "-p", "kazix-config-wasm"]
+    inputs:
+      - "Cargo.toml"
+      - "src/**/*.rs"
+      - "/crates/kazix-core/Cargo.toml"
+      - "/crates/kazix-core/src/**/*.rs"
+      - "/pkl/Kazix.pkl"
+    toolchains: ["system"]
