@@ -16,7 +16,8 @@ use kazix_app::github_api::{
     AppEnvConfig, BoxFuture, CheckRunConclusion, CheckRunInfo, CheckRunRequest, CompareFile,
     CreatePrRequest, CreateReleaseRequest, GitCommitInfo, GitHubClient, GitHubReleaseInfo,
     GitHubRestClient, HttpMethod, HttpResponse, HttpTransport, IssueComment, JwksProvider,
-    PullRequestInfo, RepoMetadata, RepoTreeEntry, TreeUpdateEntry,
+    PackageCommitQuery, PullRequestInfo, RepoMetadata, RepoTreeEntry, TreeUpdateEntry,
+    build_package_commit_query,
 };
 use kazix_app::service::{
     AppRuntime, PR_CHECK_RUN_NAME, PR_STATUS_COMMENT_MARKER, WebhookResponse,
@@ -548,25 +549,26 @@ impl GitHubClient for MockGitHub {
         Box::pin(async move { Ok(tags) })
     }
 
-    fn list_commits_since(
+    fn list_package_commits(
         &self,
         _token: &str,
         _owner: &str,
         _repo: &str,
-        base_ref: Option<&str>,
         _head_ref: &str,
+        queries: &[PackageCommitQuery],
         _commit_types: &indexmap::IndexMap<String, kazix_core::config::CommitTypeRule>,
-    ) -> BoxFuture<'_, Vec<CommitRecord>> {
-        let key = base_ref.map(str::to_owned);
-        let commits = self
-            .state
-            .lock()
-            .unwrap()
-            .commits_by_cutoff
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
-        Box::pin(async move { Ok(commits) })
+    ) -> BoxFuture<'_, indexmap::IndexMap<String, Vec<CommitRecord>>> {
+        let state = self.state.lock().unwrap();
+        let mut out = indexmap::IndexMap::new();
+        for query in queries {
+            let commits = state
+                .commits_by_cutoff
+                .get(&query.cutoff)
+                .cloned()
+                .unwrap_or_default();
+            out.insert(query.package.clone(), commits);
+        }
+        Box::pin(async move { Ok(out) })
     }
 }
 
@@ -2185,59 +2187,243 @@ release {
     );
 }
 
-#[tokio::test]
-async fn rest_client_list_commits_since_paginates_and_rejects_over_cap() {
-    let make_commit = |i: usize, conventional: bool| {
-        let msg = if conventional {
-            format!("feat: item {i}")
+struct QueueHttpTransport {
+    graphql_responses: Mutex<std::collections::VecDeque<HttpResponse>>,
+    rest_responses: BTreeMap<String, HttpResponse>,
+    recorded_urls: Mutex<Vec<String>>,
+}
+
+impl HttpTransport for QueueHttpTransport {
+    fn send<'a>(
+        &'a self,
+        _method: HttpMethod,
+        url: &'a str,
+        _bearer: Option<&'a str>,
+        _accept: &'a str,
+        _json_body: Option<String>,
+    ) -> BoxFuture<'a, HttpResponse> {
+        self.recorded_urls.lock().unwrap().push(url.to_owned());
+        let resp = if url.ends_with("/graphql") {
+            self.graphql_responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(HttpResponse {
+                    status: 500,
+                    body: "missing queued graphql response".into(),
+                })
         } else {
-            format!("chore: skip {i}")
+            self.rest_responses
+                .get(url)
+                .cloned()
+                .unwrap_or(HttpResponse {
+                    status: 404,
+                    body: String::new(),
+                })
         };
-        serde_json::json!({ "sha": format!("sha-{i}"), "commit": { "message": msg } })
-    };
-    let mut responses = BTreeMap::new();
-    let page1: Vec<_> = (0..100).map(|i| make_commit(i, i < 50)).collect();
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/kazix/commits?sha=main&per_page=100&page=1"
-            .to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::to_string(&page1).unwrap(),
-        },
-    );
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/kazix/commits?sha=main&per_page=100&page=2"
-            .to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::to_string(&[make_commit(100, true)]).unwrap(),
-        },
-    );
+        Box::pin(async move { Ok(resp) })
+    }
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_batches_graphql_paginates_and_handles_over_50_exact_prefix()
+ {
+    let cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["catalog-py"] = module.pythonPackage("packages/catalog/python")
+  ["core"] = module.npmPackage("packages/core")
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+  commitTypes {
+    ["refactor"] { bump = "patch"; kind = "improvement" }
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let queries = vec![
+        build_package_commit_query(&cfg, "catalog-py", Some("pypi/v0.10.0".into())),
+        build_package_commit_query(&cfg, "core", Some("core@0.1.0".into())),
+    ];
+
+    // Page 1 for `core` has 100 commits (55 conventional: 50 feat + 5 refactor + 45 chore),
+    // with hasNextPage = true. `catalog-py` immediately hits its cutoff OID on node 0.
+    let core_page1: Vec<_> = (0..100)
+        .map(|i| {
+            let msg = if i < 50 {
+                format!("feat(core): feature {i}")
+            } else if i < 55 {
+                format!("refactor(core): cleanup {i}")
+            } else {
+                format!("chore: skip {i}")
+            };
+            serde_json::json!({ "oid": format!("core-sha-{i:03}"), "message": msg })
+        })
+        .collect();
+    // Page 2 has 10 more conventional commits before hitting the cutoff OID `core-base-oid`.
+    let mut core_page2: Vec<_> = (100..110)
+        .map(|i| {
+            serde_json::json!({
+                "oid": format!("core-sha-{i:03}"),
+                "message": format!("fix(core): bugfix {i}")
+            })
+        })
+        .collect();
+    core_page2.push(serde_json::json!({ "oid": "core-base-oid", "message": "chore: release" }));
+
+    let initial_gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "head": {
+                    "oid": "head-oid",
+                    "q0": {
+                        "nodes": [{ "oid": "py-base-oid", "message": "chore(release): 0.10.0" }],
+                        "pageInfo": { "hasNextPage": true, "endCursor": "ignored" }
+                    },
+                    "q1": {
+                        "nodes": core_page1,
+                        "pageInfo": { "hasNextPage": true, "endCursor": "cursor-page-2" }
+                    }
+                },
+                "b0": {
+                    "oid": "py-base-oid",
+                    "q0": { "nodes": [{ "oid": "py-base-oid" }] }
+                },
+                "b1": {
+                    "oid": "core-base-oid",
+                    "q1": { "nodes": [{ "oid": "core-base-oid" }] }
+                }
+            }
+        }
+    });
+    let page2_gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "head": {
+                    "q": {
+                        "nodes": core_page2,
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                }
+            }
+        }
+    });
+
+    let mut rest_responses = BTreeMap::new();
     for i in 0..50 {
-        responses.insert(
-            format!("https://api.github.com/repos/Hebilicious/kazix/commits/sha-{i}"),
+        rest_responses.insert(
+            format!("https://api.github.com/repos/Hebilicious/kazix/commits/core-sha-{i:03}"),
             HttpResponse {
                 status: 200,
-                body: serde_json::json!({ "files": [{ "filename": "packages/core/src/lib.rs" }] })
+                body: serde_json::json!({ "files": [{ "filename": "packages/core/src/lib.ts" }] })
                     .to_string(),
             },
         );
     }
 
-    let client = GitHubRestClient::with_transport(MockHttpTransport {
-        state: Arc::new(Mutex::new(MockHttpState {
-            responses,
-            recorded: Vec::new(),
-        })),
-    });
-    let err = client
-        .list_commits_since(
+    let transport = QueueHttpTransport {
+        graphql_responses: Mutex::new(std::collections::VecDeque::from([
+            HttpResponse {
+                status: 200,
+                body: initial_gql.to_string(),
+            },
+            HttpResponse {
+                status: 200,
+                body: page2_gql.to_string(),
+            },
+        ])),
+        rest_responses,
+        recorded_urls: Mutex::new(Vec::new()),
+    };
+
+    let client = GitHubRestClient::with_transport(transport);
+    let by_pkg = client
+        .list_package_commits(
             "tok",
             "Hebilicious",
             "kazix",
-            None,
             "main",
-            &indexmap::IndexMap::new(),
+            &queries,
+            &cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+
+    assert!(by_pkg["catalog-py"].is_empty());
+    // 50 feat + 5 refactor + 10 fix = 65 unreleased commits across 2 GraphQL pages,
+    // without failing at the 50 detail-fetch cap because `packages/core/**` is an exclusive prefix.
+    assert_eq!(by_pkg["core"].len(), 65);
+    let resolved = kazix_core::conventional::resolve_notes_from_commits(&cfg, &[], &by_pkg);
+    assert_eq!(resolved.notes.len(), 65);
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_rejects_wildcard_over_detail_cap() {
+    let cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["wild"] {
+    paths { "crates/*/src/**" }
+    version {
+      bump = "release"
+      files {
+        new TomlVersionFile { path = "Cargo.toml"; table = "package"; key = "version" }
+      }
+    }
+  }
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#,
+    )
+    .unwrap();
+
+    let queries = vec![build_package_commit_query(&cfg, "wild", None)];
+    let nodes: Vec<_> = (0..51)
+        .map(|i| serde_json::json!({ "oid": format!("wild-sha-{i:02}"), "message": format!("feat: item {i}") }))
+        .collect();
+    let gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "head": {
+                    "oid": "head-oid",
+                    "q0": {
+                        "nodes": nodes,
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                }
+            }
+        }
+    });
+
+    let client = GitHubRestClient::with_transport(QueueHttpTransport {
+        graphql_responses: Mutex::new(std::collections::VecDeque::from([HttpResponse {
+            status: 200,
+            body: gql.to_string(),
+        }])),
+        rest_responses: BTreeMap::new(),
+        recorded_urls: Mutex::new(Vec::new()),
+    });
+    let err = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "main",
+            &queries,
+            &cfg.release.commit_types,
         )
         .await
         .unwrap_err();
@@ -2245,6 +2431,139 @@ async fn rest_client_list_commits_since_paginates_and_rejects_over_cap() {
         AppError::Upstream(msg) => assert!(msg.contains("50"), "{msg}"),
         other => panic!("unexpected error: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_checks_parent_wildcard_overlap_missing_cursor_and_merges()
+{
+    // 1. Overlapping parent wildcard (`packages/*/docs/**`) disables exact-prefix synthesis
+    //    for `packages/foo/**` so docs-only commits cannot falsely bump `foo`.
+    let overlap_cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["docs"] = module.toolingPackage(new { "packages/*/docs/**" })
+  ["foo"] = module.npmPackage("packages/foo")
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#,
+    )
+    .unwrap();
+    let q_foo = build_package_commit_query(&overlap_cfg, "foo", None);
+    assert_eq!(q_foo.filters.len(), 1);
+    assert_eq!(q_foo.filters[0].exact_synthetic, None);
+
+    // 2. hasNextPage = true with endCursor = null fails loudly instead of returning truncated history.
+    let simple_cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+packages { ["core"] = module.npmPackage("packages/core") }
+release { mode = "deterministic"; source = "commits" }
+"#,
+    )
+    .unwrap();
+    let missing_cursor_gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "head": {
+                    "oid": "head-oid",
+                    "q0": {
+                        "nodes": [{ "oid": "sha-1", "message": "feat: one" }],
+                        "pageInfo": { "hasNextPage": true, "endCursor": null }
+                    }
+                }
+            }
+        }
+    });
+    let client = GitHubRestClient::with_transport(QueueHttpTransport {
+        graphql_responses: Mutex::new(std::collections::VecDeque::from([HttpResponse {
+            status: 200,
+            body: missing_cursor_gql.to_string(),
+        }])),
+        rest_responses: BTreeMap::new(),
+        recorded_urls: Mutex::new(Vec::new()),
+    });
+    let err = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "main",
+            &[build_package_commit_query(&simple_cfg, "core", None)],
+            &simple_cfg.release.commit_types,
+        )
+        .await
+        .unwrap_err();
+    match err {
+        AppError::Upstream(msg) => assert!(msg.contains("endCursor"), "{msg}"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    // 3. Merge history keeps side-branch commits ordered after a shared released ancestor.
+    let merge_gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "head": {
+                    "oid": "merge-oid",
+                    "q0": {
+                        "nodes": [
+                            { "oid": "merge-oid", "message": "Merge pull request #9", "parents": { "totalCount": 2 } },
+                            { "oid": "released-shared", "message": "fix: already released", "parents": { "totalCount": 1 } },
+                            { "oid": "side-branch-feat", "message": "feat(core): from side branch", "parents": { "totalCount": 1 } },
+                            { "oid": "cutoff-base-oid", "message": "chore: release 0.1.0", "parents": { "totalCount": 1 } }
+                        ],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                },
+                "b0": {
+                    "oid": "cutoff-base-oid",
+                    "q0": {
+                        "nodes": [
+                            { "oid": "cutoff-base-oid" },
+                            { "oid": "released-shared" }
+                        ]
+                    }
+                }
+            }
+        }
+    });
+    let merge_client = GitHubRestClient::with_transport(QueueHttpTransport {
+        graphql_responses: Mutex::new(std::collections::VecDeque::from([HttpResponse {
+            status: 200,
+            body: merge_gql.to_string(),
+        }])),
+        rest_responses: BTreeMap::from([(
+            "https://api.github.com/repos/Hebilicious/kazix/commits/side-branch-feat".to_owned(),
+            HttpResponse {
+                status: 200,
+                body: serde_json::json!({ "files": [{ "filename": "packages/core/src/a.ts" }] })
+                    .to_string(),
+            },
+        )]),
+        recorded_urls: Mutex::new(Vec::new()),
+    });
+    let merged = merge_client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "merge-oid",
+            &[build_package_commit_query(
+                &simple_cfg,
+                "core",
+                Some("core@0.1.0".into()),
+            )],
+            &simple_cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+    assert_eq!(merged["core"].len(), 1);
+    assert_eq!(merged["core"][0].sha, "side-branch-feat");
 }
 
 #[tokio::test]
