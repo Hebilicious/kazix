@@ -69,10 +69,6 @@ pub enum CascadeBump {
 }
 
 impl CascadeBump {
-    pub fn is_default(&self) -> bool {
-        matches!(self, Self::Patch)
-    }
-
     pub fn as_bump_level(self) -> Option<BumpLevel> {
         match self {
             Self::Patch => Some(BumpLevel::Patch),
@@ -101,12 +97,6 @@ pub enum PrStrategy {
     #[default]
     Combined,
     PerPackage,
-}
-
-impl PrStrategy {
-    pub fn is_default(&self) -> bool {
-        matches!(self, Self::Combined)
-    }
 }
 
 pub const RELEASE_BRANCH_PREFIX: &str = "kazix-release";
@@ -201,12 +191,6 @@ pub struct PreMajorConfig {
     pub major_as_minor: bool,
     #[serde(default)]
     pub minor_as_patch: bool,
-}
-
-impl PreMajorConfig {
-    pub fn is_default(&self) -> bool {
-        !self.major_as_minor && !self.minor_as_patch
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

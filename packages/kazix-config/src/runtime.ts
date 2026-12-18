@@ -1,4 +1,5 @@
 import * as bg from "./kazix_config_wasm_bg.js";
+import type { KazixConfig } from "./config.js";
 import { KazixConfigError, toKazixConfigError } from "./error.js";
 
 export type WasmInitInput = BufferSource | WebAssembly.Module;
@@ -88,7 +89,31 @@ function runWithTrapRecovery<T>(sourceName: string, run: () => T): T {
   }
 }
 
-export function readSchemaVersion(): string {
+function isKazixConfig(value: unknown): value is KazixConfig {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  return (
+    "base" in value &&
+    typeof value.base === "string" &&
+    "packages" in value &&
+    typeof value.packages === "object" &&
+    value.packages !== null
+  );
+}
+
+export function parseEvaluatedConfig(rawJson: string, sourceName: string): KazixConfig {
+  const parsed: unknown = JSON.parse(rawJson);
+  if (!isKazixConfig(parsed)) {
+    throw new KazixConfigError(
+      "invalid serialized Kazix config returned by WASM evaluator",
+      sourceName,
+    );
+  }
+  return parsed;
+}
+
+export function schemaVersion(): string {
   return runWithTrapRecovery("@kazix/config", () => bg.schema_version());
 }
 

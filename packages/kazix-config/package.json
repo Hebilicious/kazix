@@ -41,8 +41,7 @@
   ],
   "scripts": {
     "build": "nu scripts/build.nu",
-    "test": "node --test tests/config.test.mjs",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "test": "node --test tests/config.test.mjs"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

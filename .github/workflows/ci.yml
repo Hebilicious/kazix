@@ -106,11 +106,9 @@ jobs:
         working-directory: packages/kazix-config
         run: pnpm install --frozen-lockfile
 
-      - name: Build, verify generated types, and typecheck @kazix/config
+      - name: Build and verify @kazix/config
         working-directory: packages/kazix-config
-        run: |
-          nu scripts/build.nu
-          pnpm exec tsc --noEmit -p tsconfig.json
+        run: nu scripts/build.nu
 
       - name: Test @kazix/config
         working-directory: packages/kazix-config

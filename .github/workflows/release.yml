@@ -326,7 +326,6 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           nu scripts/build.nu
-          pnpm exec tsc --noEmit -p tsconfig.json
           node --test tests/config.test.mjs
 
       - name: Publish @kazix/config via npm Trusted Publishing

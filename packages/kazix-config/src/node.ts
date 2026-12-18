@@ -1,9 +1,10 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import "./index.node.js";
-import { KazixConfigError, parseEvaluatedConfig, type KazixConfig } from "./core.js";
+import type { KazixConfig } from "./config.js";
+import { KazixConfigError } from "./error.js";
 import { withHostFileReader } from "./host.js";
-import { evalConfigWithHostReaderRaw } from "./runtime.js";
+import { evalConfigWithHostReaderRaw, parseEvaluatedConfig } from "./runtime.js";
 
 export * from "./index.js";
 

@@ -59,67 +59,54 @@ function withTempDir(prefix, fn) {
   }
 }
 
-function buildTrappingTestWasmBytes() {
-  const sec = (id, body) => [id, body.length, ...body];
-  const vec = (items) => [items.length, ...items.flat()];
-  const str = (s) => [s.length, ...Buffer.from(s, "utf8")];
+const wasmSec = (id, body) => [id, body.length, ...body];
+const wasmVec = (items) => [items.length, ...items.flat()];
+const wasmStr = (s) => [s.length, ...Buffer.from(s, "utf8")];
+const wasmBody = (expr) => [expr.length + 1, 0, ...expr];
+const wasmModule = (sections) =>
+  Uint8Array.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...sections.flat()]);
 
-  const typeSection = sec(
-    1,
-    vec([
-      [0x60, 0, 2, 0x7f, 0x7f],
-      [0x60, 6, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 4, 0x7f, 0x7f, 0x7f, 0x7f],
-      [0x60, 2, 0x7f, 0x7f, 1, 0x7f],
-      [0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f],
-      [0x60, 3, 0x7f, 0x7f, 0x7f, 0],
-    ]),
-  );
-  const funcSection = sec(3, vec([[0], [1], [2], [3], [4]]));
-  const memorySection = sec(5, vec([[0x00, 1]]));
-  const globalSection = sec(6, vec([[0x7f, 0x01, 0x41, 48, 0x0b]]));
-  const exportSection = sec(
-    7,
-    vec([
-      [...str("memory"), 0x02, 0],
-      [...str("schema_version"), 0x00, 0],
-      [...str("eval_config_json"), 0x00, 1],
-      [...str("__wbindgen_malloc"), 0x00, 2],
-      [...str("__wbindgen_realloc"), 0x00, 3],
-      [...str("__wbindgen_free"), 0x00, 4],
-    ]),
-  );
-
-  const body = (expr) => [expr.length + 1, 0, ...expr];
-  const codeSection = sec(
-    10,
-    vec([
-      body([
-        0x41, 0x00,
-        0x23, 0x00,
-        0x3a, 0x00, 0x00,
-        0x23, 0x00,
-        0x41, 0x01,
-        0x6a,
-        0x24, 0x00,
-        0x41, 0x00,
-        0x41, 0x01,
-        0x0b,
+function buildTrappingSchemaWasmBytes() {
+  return wasmModule([
+    wasmSec(
+      1,
+      wasmVec([
+        [0x60, 0, 2, 0x7f, 0x7f],
+        [0x60, 3, 0x7f, 0x7f, 0x7f, 0],
       ]),
-      body([0x00, 0x0b]),
-      body([0x41, 0x10, 0x0b]),
-      body([0x41, 0x10, 0x0b]),
-      body([0x0b]),
-    ]),
-  );
+    ),
+    wasmSec(3, wasmVec([[0], [1]])),
+    wasmSec(5, wasmVec([[0x00, 1]])),
+    wasmSec(6, wasmVec([[0x7f, 0x01, 0x41, 48, 0x0b]])),
+    wasmSec(
+      7,
+      wasmVec([
+        [...wasmStr("memory"), 0x02, 0],
+        [...wasmStr("schema_version"), 0x00, 0],
+        [...wasmStr("__wbindgen_free"), 0x00, 1],
+      ]),
+    ),
+    wasmSec(
+      10,
+      wasmVec([
+        wasmBody([
+          0x23, 0x00, 0x41, 50, 0x46, 0x04, 0x40, 0x00, 0x0b,
+          0x41, 0x00, 0x23, 0x00, 0x3a, 0x00, 0x00,
+          0x23, 0x00, 0x41, 0x01, 0x6a, 0x24, 0x00,
+          0x41, 0x00, 0x41, 0x01, 0x0b,
+        ]),
+        wasmBody([0x0b]),
+      ]),
+    ),
+  ]);
+}
 
-  return Uint8Array.from([
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-    ...typeSection,
-    ...funcSection,
-    ...memorySection,
-    ...globalSection,
-    ...exportSection,
-    ...codeSection,
+function buildFailingStartWasmBytes() {
+  return wasmModule([
+    wasmSec(1, wasmVec([[0x60, 0, 0]])),
+    wasmSec(3, wasmVec([[0]])),
+    wasmSec(7, wasmVec([[...wasmStr("__wbindgen_start"), 0x00, 0]])),
+    wasmSec(10, wasmVec([wasmBody([0x00, 0x0b])])),
   ]);
 }
 
@@ -250,24 +237,9 @@ packages { ["app"] { paths { remote.glob } } }
   );
 });
 
-function buildFailingStartWasmBytes() {
-  const sec = (id, body) => [id, body.length, ...body];
-  const vec = (items) => [items.length, ...items.flat()];
-  const str = (s) => [s.length, ...Buffer.from(s, "utf8")];
-  const body = (expr) => [expr.length + 1, 0, ...expr];
-
-  return Uint8Array.from([
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-    ...sec(1, vec([[0x60, 0, 0]])),
-    ...sec(3, vec([[0]])),
-    ...sec(7, vec([[...str("__wbindgen_start"), 0x00, 0]])),
-    ...sec(10, vec([body([0x00, 0x0b])])),
-  ]);
-}
-
 test("runtime replaces a trapped WASM instance and recovers from a failed reinitialization", () => {
   const indexUrl = pathToFileURL(path.join(distDir, "index.js")).href;
-  const wasmBytes = Array.from(buildTrappingTestWasmBytes());
+  const wasmBytes = Array.from(buildTrappingSchemaWasmBytes());
   const failingStartBytes = Array.from(buildFailingStartWasmBytes());
 
   const stdout = execFileSync(
@@ -277,7 +249,7 @@ test("runtime replaces a trapped WASM instance and recovers from a failed reinit
       "-e",
       `
 import assert from "node:assert/strict";
-import { KazixConfigError, evalConfig, initSync, schemaVersion } from ${JSON.stringify(indexUrl)};
+import { KazixConfigError, initSync, schemaVersion } from ${JSON.stringify(indexUrl)};
 
 const bytes = Uint8Array.from(${JSON.stringify(wasmBytes)});
 initSync({ module: new WebAssembly.Module(bytes) });
@@ -287,7 +259,7 @@ const second = schemaVersion();
 
 let trappedCauseIsRuntimeError = false;
 assert.throws(
-  () => evalConfig("packages {}"),
+  () => schemaVersion(),
   (err) => {
     assert.ok(err instanceof KazixConfigError);
     trappedCauseIsRuntimeError = err.cause instanceof WebAssembly.RuntimeError;

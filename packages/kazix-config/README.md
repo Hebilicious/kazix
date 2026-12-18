@@ -56,5 +56,4 @@ Pin `@kazix/config` to the same version as your `kazix` CLI: the bundled `Kazix.
 ```sh
 moon run kazix-config:build
 moon run kazix-config:test
-moon run kazix-config:check
 ```

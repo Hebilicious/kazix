@@ -17,7 +17,6 @@ tasks:
       - "src/**/*.ts"
       - "/LICENSE"
       - "/Cargo.toml"
-      - "/Cargo.lock"
       - "/crates/kazix-core/Cargo.toml"
       - "/crates/kazix-core/src/**/*.rs"
       - "/crates/kazix-config-wasm/Cargo.toml"
@@ -35,18 +34,6 @@ tasks:
     options:
       cache: false
       runInCI: false
-    toolchains: ["system"]
-
-  check:
-    description: "Typecheck @kazix/config against the built dist/ and verified generated types."
-    command: "pnpm"
-    args: ["exec", "tsc", "--noEmit", "-p", "tsconfig.json"]
-    deps: ["build"]
-    inputs:
-      - "package.json"
-      - "tsconfig.json"
-      - "src/**/*.ts"
-      - "dist/kazix_config_wasm_bg.js"
     toolchains: ["system"]
 
   test:

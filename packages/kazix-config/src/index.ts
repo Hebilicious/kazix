@@ -1,30 +1,25 @@
-export {
-  KazixConfigError,
-  evalConfig,
+import type { KazixConfig } from "./config.js";
+import { KazixConfigError } from "./error.js";
+import {
+  evalConfigJsonRaw,
   initSync,
+  parseEvaluatedConfig,
   schemaVersion,
-  type AppConfig,
-  type BranchCheckConfig,
-  type BumpTiming,
-  type CascadeBump,
-  type CommitBump,
-  type CommitTypeRule,
-  type EvalConfigOptions,
   type InitSyncOptions,
-  type KazixConfig,
-  type NoteKind,
-  type PackageConfig,
-  type PreMajorConfig,
-  type PrStrategy,
-  type Publish,
-  type ReleaseConfig,
-  type ReleaseLanguage,
-  type ReleaseMode,
-  type ReleaseSource,
-  type ReleaseTemplates,
-  type VersionConfig,
-  type VersionFile,
-  type VersionGroupConfig,
-  type VersionGroupMode,
   type WasmInitInput,
-} from "./core.js";
+} from "./runtime.js";
+
+export type * from "./config.js";
+export { KazixConfigError, initSync, schemaVersion, type InitSyncOptions, type WasmInitInput };
+
+export interface EvalConfigOptions {
+  readonly path?: string;
+  readonly files?: Readonly<Record<string, string>>;
+}
+
+export function evalConfig(source: string, options?: EvalConfigOptions): KazixConfig {
+  const entryPath = options?.path ?? "kazix.pkl";
+  const filesJson = options?.files === undefined ? undefined : JSON.stringify(options.files);
+  const rawJson = evalConfigJsonRaw(source, entryPath, filesJson);
+  return parseEvaluatedConfig(rawJson, entryPath);
+}
