@@ -2665,6 +2665,77 @@ release { mode = "deterministic"; source = "commits" }
 }
 
 #[tokio::test]
+async fn rest_client_list_package_commits_does_not_release_literal_path_on_child_file() {
+    let cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["doc-file"] {
+    paths { "docs" }
+    version {
+      bump = "release"
+      files {
+        new JsonVersionFile { path = "package.json"; key = "version" }
+      }
+    }
+  }
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#,
+    )
+    .unwrap();
+
+    let gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "head": {
+                    "oid": "head-oid",
+                    "q0": {
+                        "nodes": [
+                            { "oid": "sha-child-file", "message": "feat: add guide" }
+                        ],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                }
+            }
+        }
+    });
+    let client = GitHubRestClient::with_transport(QueueHttpTransport {
+        graphql_responses: Mutex::new(std::collections::VecDeque::from([HttpResponse {
+            status: 200,
+            body: gql.to_string(),
+        }])),
+        rest_responses: BTreeMap::from([(
+            "https://api.github.com/repos/Hebilicious/kazix/commits/sha-child-file".to_owned(),
+            HttpResponse {
+                status: 200,
+                body: serde_json::json!({ "files": [{ "filename": "docs/guide.md" }] }).to_string(),
+            },
+        )]),
+        recorded: Arc::new(Mutex::new(Vec::new())),
+    });
+
+    let by_pkg = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "main",
+            &[build_package_commit_query(&cfg, "doc-file", None)],
+            &cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+    let resolved = kazix_core::conventional::resolve_notes_from_commits(&cfg, &[], &by_pkg);
+    assert!(resolved.notes.is_empty());
+}
+
+#[tokio::test]
 async fn rest_client_list_package_commits_keeps_side_branch_commits_across_pages_after_merge() {
     let simple_cfg = kazix_core::pkl::eval_pkl_source(
         r#"
@@ -2726,14 +2797,12 @@ release { mode = "deterministic"; source = "commits" }
             }
         }
     });
-    let merge_page2_gql = serde_json::json!({
+    let merge_page2_all_released_gql = serde_json::json!({
         "data": {
             "repository": {
                 "target": {
                     "q": {
                         "nodes": [
-                            { "oid": "side-branch-feat", "message": "feat(core): from side branch", "parents": { "totalCount": 1 } },
-                            { "oid": "cutoff-base-oid", "message": "chore: release 0.1.0", "parents": { "totalCount": 1 } },
                             { "oid": "older-released", "message": "fix(core): ancient release", "parents": { "totalCount": 1 } }
                         ],
                         "pageInfo": { "hasNextPage": true, "endCursor": "merge-page-3" }
@@ -2742,15 +2811,16 @@ release { mode = "deterministic"; source = "commits" }
             }
         }
     });
-    let merge_page3_gql = serde_json::json!({
+    let merge_page3_side_branch_gql = serde_json::json!({
         "data": {
             "repository": {
                 "target": {
                     "q": {
                         "nodes": [
-                            { "oid": "older-released", "message": "fix(core): ancient release", "parents": { "totalCount": 1 } }
+                            { "oid": "side-branch-feat", "message": "feat(core): from side branch", "parents": { "totalCount": 1 } },
+                            { "oid": "cutoff-base-oid", "message": "chore: release 0.1.0", "parents": { "totalCount": 1 } }
                         ],
-                        "pageInfo": { "hasNextPage": true, "endCursor": "should-not-fetch" }
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
                     }
                 }
             }
@@ -2770,11 +2840,11 @@ release { mode = "deterministic"; source = "commits" }
             },
             HttpResponse {
                 status: 200,
-                body: merge_page2_gql.to_string(),
+                body: merge_page2_all_released_gql.to_string(),
             },
             HttpResponse {
                 status: 200,
-                body: merge_page3_gql.to_string(),
+                body: merge_page3_side_branch_gql.to_string(),
             },
         ])),
         rest_responses: BTreeMap::new(),
@@ -2799,13 +2869,10 @@ release { mode = "deterministic"; source = "commits" }
     assert_eq!(merged["core"][0].sha, "side-branch-feat");
 
     let reqs = recorded.lock().unwrap();
-    assert_eq!(reqs.len(), 4, "expected 4 GraphQL calls and 0 REST calls");
-    let base_req: serde_json::Value =
-        serde_json::from_str(reqs[1].body.as_deref().unwrap()).unwrap();
-    assert_eq!(base_req["variables"]["cursor"], "base-page-2");
-    let head_p2: serde_json::Value =
-        serde_json::from_str(reqs[2].body.as_deref().unwrap()).unwrap();
-    assert_eq!(head_p2["variables"]["cursor"], "merge-page-2");
+    assert!(
+        reqs.iter().all(|r| r.url.ends_with("/graphql")),
+        "expected 0 REST detail fetches for exact-prefix merge history"
+    );
 }
 
 #[tokio::test]

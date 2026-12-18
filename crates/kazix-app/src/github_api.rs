@@ -310,14 +310,9 @@ pub fn build_package_commit_query(
             }
         }
         if !has_glob_meta(clean) {
-            let exact_synthetic = (!has_negation
-                && !config.is_kazix_file(clean)
-                && pkg_changelog != Some(clean)
-                && config.package_of(clean) == Some(pkg_name))
-            .then(|| clean.to_owned());
             filters.push(PackagePathFilter {
                 path: Some(clean.to_owned()),
-                exact_synthetic,
+                exact_synthetic: None,
                 excluded_paths: Vec::new(),
             });
             continue;
@@ -1753,7 +1748,7 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
             #[derive(Clone, Copy, PartialEq, Eq)]
             enum HistoryScanState {
                 Linear,
-                MergeSeen { saw_released: bool },
+                MergeSeen,
                 Done,
             }
 
@@ -1964,14 +1959,50 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                     let mut base_pages = 1usize;
 
                     loop {
-                        let mut page_had_unreleased = false;
                         for node in conn.nodes {
                             if matches!(scan_state, HistoryScanState::Linear)
                                 && node.parents.as_ref().is_some_and(|p| p.total_count > 1)
                             {
-                                scan_state = HistoryScanState::MergeSeen {
-                                    saw_released: false,
-                                };
+                                scan_state = HistoryScanState::MergeSeen;
+                                if let Some(c) = cutoff {
+                                    while let Some(b_info) = base_page_info.take() {
+                                        if !b_info.has_next_page {
+                                            break;
+                                        }
+                                        let Some(b_cursor) = b_info.end_cursor else {
+                                            return Err(AppError::Upstream(format!(
+                                                "GitHub GraphQL base history for path {} returned hasNextPage=true without endCursor",
+                                                path.as_deref().unwrap_or("<root>"),
+                                            )));
+                                        };
+                                        if base_pages >= MAX_HISTORY_PAGES {
+                                            return Err(AppError::Upstream(format!(
+                                                "cutoff history for path {} exceeds {} commits during merge traversal",
+                                                path.as_deref().unwrap_or("<root>"),
+                                                MAX_HISTORY_PAGES * GRAPHQL_PAGE_SIZE,
+                                            )));
+                                        }
+                                        base_pages += 1;
+                                        let base_expr = format!("{c}^{{commit}}");
+                                        let next_base: HistoryConn = self
+                                            .fetch_graphql_history_page(
+                                                &tok,
+                                                HistoryPageRequest {
+                                                    owner: &owner,
+                                                    repo: &repo,
+                                                    expr: &base_expr,
+                                                    path: path.as_deref(),
+                                                    cursor: &b_cursor,
+                                                    node_fields: "oid",
+                                                },
+                                            )
+                                            .await?;
+                                        for base_node in next_base.nodes {
+                                            released_oids.insert(base_node.oid);
+                                        }
+                                        base_page_info = next_base.page_info;
+                                    }
+                                }
                             }
                             if released_oids.contains(&node.oid) {
                                 match scan_state {
@@ -1979,25 +2010,13 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                                         scan_state = HistoryScanState::Done;
                                         break;
                                     }
-                                    HistoryScanState::MergeSeen { .. } => {
-                                        scan_state =
-                                            HistoryScanState::MergeSeen { saw_released: true };
-                                        continue;
-                                    }
+                                    HistoryScanState::MergeSeen => continue,
                                     HistoryScanState::Done => break,
                                 }
                             }
                             collected.push((node.oid, node.message));
-                            page_had_unreleased = true;
                         }
                         if matches!(scan_state, HistoryScanState::Done) {
-                            break;
-                        }
-                        if matches!(
-                            scan_state,
-                            HistoryScanState::MergeSeen { saw_released: true }
-                        ) && !page_had_unreleased
-                        {
                             break;
                         }
                         let Some(page_info) = conn.page_info else {
@@ -2020,45 +2039,6 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                             )));
                         }
                         head_pages += 1;
-
-                        if matches!(scan_state, HistoryScanState::MergeSeen { .. })
-                            && let Some(c) = cutoff
-                            && let Some(b_info) = base_page_info.take()
-                            && b_info.has_next_page
-                        {
-                            let Some(b_cursor) = b_info.end_cursor else {
-                                return Err(AppError::Upstream(format!(
-                                    "GitHub GraphQL base history for path {} returned hasNextPage=true without endCursor",
-                                    path.as_deref().unwrap_or("<root>"),
-                                )));
-                            };
-                            if base_pages >= MAX_HISTORY_PAGES {
-                                return Err(AppError::Upstream(format!(
-                                    "cutoff history for path {} exceeds {} commits during merge traversal",
-                                    path.as_deref().unwrap_or("<root>"),
-                                    MAX_HISTORY_PAGES * GRAPHQL_PAGE_SIZE,
-                                )));
-                            }
-                            base_pages += 1;
-                            let base_expr = format!("{c}^{{commit}}");
-                            let next_base: HistoryConn = self
-                                .fetch_graphql_history_page(
-                                    &tok,
-                                    HistoryPageRequest {
-                                        owner: &owner,
-                                        repo: &repo,
-                                        expr: &base_expr,
-                                        path: path.as_deref(),
-                                        cursor: &b_cursor,
-                                        node_fields: "oid",
-                                    },
-                                )
-                                .await?;
-                            for node in next_base.nodes {
-                                released_oids.insert(node.oid);
-                            }
-                            base_page_info = next_base.page_info;
-                        }
 
                         let head_expr = format!("{head_owned}^{{commit}}");
                         conn = self
