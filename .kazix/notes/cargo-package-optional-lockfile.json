@@ -1,0 +1,7 @@
+{
+  "summary": "Support optional CargoLockVersionFile and automatically sync Cargo.lock in module.cargoPackage when present.",
+  "kind": "feature",
+  "changes": {
+    "kazix": "minor"
+  }
+}

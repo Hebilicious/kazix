@@ -598,6 +598,8 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     .run(|(), call| async move {
         let repo = open_repo(call.context())?;
         let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
+        repo.check_optional_version_files_readable(&config)
+            .map_err(refusal)?;
         let tags = repo.reachable_tags("HEAD");
         let raw =
             check_versions_with_tags(&config, |p| repo.file_in_tree(p), &tags).map_err(refusal)?;
@@ -649,6 +651,8 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     .run(|input, call| async move {
         let repo = open_repo(call.context())?;
         let config = repo.tree_config().map_err(|e| refusal(vec![e]))?;
+        repo.check_optional_version_files_readable(&config)
+            .map_err(refusal)?;
         let (resolved, _) = repo
             .resolve_release_notes(&config, "HEAD")
             .map_err(refusal)?;

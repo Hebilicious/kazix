@@ -1155,6 +1155,9 @@ where
                 None => read_file(vf.path()),
             };
             let Some(text) = current_text else {
+                if vf.is_optional() {
+                    continue;
+                }
                 problems.push(format!("{} does not exist", vf.path()));
                 continue;
             };

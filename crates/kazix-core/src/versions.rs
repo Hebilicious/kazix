@@ -958,19 +958,23 @@ where
         return Ok(None);
     };
     let mut versions = BTreeSet::new();
+    let mut checked_paths = Vec::new();
     for file in &definition.files {
         let Some(text) = read(file.path()) else {
+            if file.is_optional() {
+                continue;
+            }
             return Err(format!("{} does not exist", file.path()));
         };
         let version = read_version(file, text)?;
+        checked_paths.push(file.path());
         versions.insert(version);
     }
     if versions.len() > 1 {
-        let paths: Vec<&str> = definition.files.iter().map(VersionFile::path).collect();
         let found: Vec<&str> = versions.iter().map(String::as_str).collect();
         return Err(format!(
             "{name}'s version files disagree: {} hold {}",
-            paths.join(", "),
+            checked_paths.join(", "),
             found.join(", ")
         ));
     }
@@ -989,19 +993,23 @@ where
         return Ok(None);
     };
     let mut versions = BTreeSet::new();
+    let mut checked_paths = Vec::new();
     for file in &definition.files {
         let Some(text) = read(file.path()) else {
+            if file.is_optional() {
+                continue;
+            }
             return Err(format!("{} does not exist", file.path()));
         };
         let version = read_version(file, &text)?;
+        checked_paths.push(file.path());
         versions.insert(version);
     }
     if versions.len() > 1 {
-        let paths: Vec<&str> = definition.files.iter().map(VersionFile::path).collect();
         let found: Vec<&str> = versions.iter().map(String::as_str).collect();
         return Err(format!(
             "{name}'s version files disagree: {} hold {}",
-            paths.join(", "),
+            checked_paths.join(", "),
             found.join(", ")
         ));
     }

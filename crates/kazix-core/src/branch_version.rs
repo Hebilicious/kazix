@@ -38,6 +38,9 @@ pub fn write_versions(repo: &Repository, from: Option<&str>) -> Refusable<Raised
         Ok(cfg) => cfg,
         Err(err) => return Refusable::Refused(vec![err]),
     };
+    if let Err(errs) = repo.check_optional_version_files_readable(&config) {
+        return Refusable::Refused(errs);
+    }
     let base_ref = from.unwrap_or(&config.base);
     let fork_point = match repo.fork_point(base_ref, "HEAD") {
         Ok(fp) => fp,

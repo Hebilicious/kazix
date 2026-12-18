@@ -105,6 +105,10 @@ pub fn accept_release_with(
         effective_options.tags = repo.reachable_tags("HEAD");
     }
 
+    if let Err(errs) = repo.check_optional_version_files_readable(&config) {
+        return Refusable::Refused(errs);
+    }
+
     let plan = match plan_release_with(
         &config,
         |p| repo.file_in_tree(p),

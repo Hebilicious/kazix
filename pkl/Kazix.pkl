@@ -68,6 +68,7 @@ class CargoLockVersionFile {
   fixed format: "cargo-lock" = "cargo-lock"
   path: String(isNotEmpty)
   `package`: String(isNotEmpty)
+  optional: Boolean = false
 }
 
 class YamlVersionFile {
@@ -216,6 +217,7 @@ function jsrPackage(dir: String): Package =
 
 function cargoPackage(dir: String, crateName: String): Package =
   let (prefix = dirPrefix(dir))
+  let (crate = crateName)
     new Package {
       paths {
         "\(prefix)src/**"
@@ -228,6 +230,11 @@ function cargoPackage(dir: String, crateName: String): Package =
             path = "\(prefix)Cargo.toml"
             table = "package"
             key = "version"
+          }
+          new CargoLockVersionFile {
+            path = "\(prefix)Cargo.lock"
+            `package` = crate
+            optional = true
           }
         }
       }

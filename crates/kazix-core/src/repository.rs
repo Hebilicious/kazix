@@ -144,6 +144,37 @@ impl Repository {
         std::fs::read_to_string(self.root.join(path)).ok()
     }
 
+    pub fn try_file_in_tree(&self, path: &str) -> Result<Option<String>, String> {
+        match std::fs::read_to_string(self.root.join(path)) {
+            Ok(text) => Ok(Some(text)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("failed to read {path}: {err}")),
+        }
+    }
+
+    pub fn check_optional_version_files_readable(
+        &self,
+        config: &Config,
+    ) -> Result<(), Vec<String>> {
+        let mut problems = Vec::new();
+        for pkg in config.packages.values() {
+            if let Some(version) = &pkg.version {
+                for file in &version.files {
+                    if file.is_optional()
+                        && let Err(err) = self.try_file_in_tree(file.path())
+                    {
+                        problems.push(err);
+                    }
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems)
+        }
+    }
+
     pub fn file_bytes_in_tree(&self, path: &str) -> Option<Vec<u8>> {
         std::fs::read(self.root.join(path)).ok()
     }
@@ -395,13 +426,23 @@ impl Repository {
 
         for file in files {
             let existing = match by_path.get(file.path()) {
-                Some(FileChange::Write { text, .. }) => Some(text.clone()),
-                Some(FileChange::Remove { .. }) => None,
-                None => self.file_in_tree(file.path()),
+                Some(FileChange::Write { text, .. }) => Ok(Some(text.clone())),
+                Some(FileChange::Remove { .. }) => Ok(None),
+                None => self.try_file_in_tree(file.path()),
             };
-            let Some(text) = existing else {
-                problems.push(format!("{} does not exist", file.path()));
-                continue;
+            let text = match existing {
+                Ok(Some(text)) => text,
+                Ok(None) => {
+                    if file.is_optional() {
+                        continue;
+                    }
+                    problems.push(format!("{} does not exist", file.path()));
+                    continue;
+                }
+                Err(err) => {
+                    problems.push(err);
+                    continue;
+                }
             };
             match write_version(file, &text, version) {
                 Ok(rewritten) => {
