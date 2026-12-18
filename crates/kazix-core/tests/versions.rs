@@ -896,7 +896,6 @@ release {
     assert_eq!(versions["with-lock"].as_deref(), Some("0.2.0"));
     assert_eq!(versions["without-lock"].as_deref(), Some("0.3.0"));
 
-    // A stale lockfile when present is still caught as a disagreement.
     files.insert(
         "crates/with-lock/Cargo.lock".to_owned(),
         "[[package]]\nname = \"with-lock\"\nversion = \"0.1.0\"\n".to_owned(),
@@ -907,8 +906,6 @@ release {
         "expected disagreement error, got {err:?}"
     );
 
-    // Restore matching lockfile and verify release updates both Cargo.toml and Cargo.lock
-    // for `with-lock` while skipping missing Cargo.lock for `without-lock`.
     files.insert(
         "crates/with-lock/Cargo.lock".to_owned(),
         "[[package]]\nname = \"with-lock\"\nversion = \"0.2.0\"\n".to_owned(),
