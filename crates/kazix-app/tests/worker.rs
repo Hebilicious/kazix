@@ -2253,8 +2253,6 @@ release {
         build_package_commit_query(&cfg, "core", Some("core@0.1.0".into())),
     ];
 
-    // Page 1 for `core` has 100 commits (55 conventional: 50 feat + 5 refactor + 45 chore),
-    // with hasNextPage = true. `catalog-py` immediately hits its cutoff OID on node 0.
     let core_page1: Vec<_> = (0..100)
         .map(|i| {
             let msg = if i < 50 {
@@ -2267,7 +2265,6 @@ release {
             serde_json::json!({ "oid": format!("core-sha-{i:03}"), "message": msg })
         })
         .collect();
-    // Page 2 has 10 more conventional commits before hitting the cutoff OID `core-base-oid`.
     let mut core_page2: Vec<_> = (100..110)
         .map(|i| {
             serde_json::json!({
@@ -2357,8 +2354,6 @@ release {
         .unwrap();
 
     assert!(by_pkg["catalog-py"].is_empty());
-    // 50 feat + 5 refactor + 10 fix = 65 unreleased commits across 2 GraphQL pages,
-    // without failing at the 50 detail-fetch cap because `packages/core/**` is an exclusive prefix.
     assert_eq!(by_pkg["core"].len(), 65);
     let resolved = kazix_core::conventional::resolve_notes_from_commits(&cfg, &[], &by_pkg);
     assert_eq!(resolved.notes.len(), 65);
@@ -2434,10 +2429,7 @@ release {
 }
 
 #[tokio::test]
-async fn rest_client_list_package_commits_checks_parent_wildcard_overlap_missing_cursor_and_merges()
-{
-    // 1. Overlapping parent wildcard (`packages/*/docs/**`) disables exact-prefix synthesis
-    //    for `packages/foo/**` so docs-only commits cannot falsely bump `foo`.
+async fn build_package_commit_query_disables_synthesis_when_parent_wildcard_overlaps() {
     let overlap_cfg = kazix_core::pkl::eval_pkl_source(
         r#"
 amends "kazix:/Kazix.pkl"
@@ -2457,8 +2449,10 @@ release {
     let q_foo = build_package_commit_query(&overlap_cfg, "foo", None);
     assert_eq!(q_foo.filters.len(), 1);
     assert_eq!(q_foo.filters[0].exact_synthetic, None);
+}
 
-    // 2. hasNextPage = true with endCursor = null fails loudly instead of returning truncated history.
+#[tokio::test]
+async fn rest_client_list_package_commits_fails_when_next_page_lacks_end_cursor() {
     let simple_cfg = kazix_core::pkl::eval_pkl_source(
         r#"
 amends "kazix:/Kazix.pkl"
@@ -2503,8 +2497,18 @@ release { mode = "deterministic"; source = "commits" }
         AppError::Upstream(msg) => assert!(msg.contains("endCursor"), "{msg}"),
         other => panic!("unexpected error: {other:?}"),
     }
+}
 
-    // 3. Merge history keeps side-branch commits ordered after a shared released ancestor.
+#[tokio::test]
+async fn rest_client_list_package_commits_keeps_side_branch_commits_after_merge() {
+    let simple_cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+packages { ["core"] = module.npmPackage("packages/core") }
+release { mode = "deterministic"; source = "commits" }
+"#,
+    )
+    .unwrap();
     let merge_gql = serde_json::json!({
         "data": {
             "repository": {
