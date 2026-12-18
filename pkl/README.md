@@ -8,7 +8,7 @@ Typed [Pkl](https://pkl-lang.org) configuration package (`Kazix.pkl`) embedded d
 | --- | --- | --- |
 | `npmPackage` | `(dir: String) -> Package` | `<dir>/**`, release bump on `package.json`, `CHANGELOG.md` |
 | `jsrPackage` | `(dir: String) -> Package` | `<dir>/**`, release bump on `jsr.json`, `CHANGELOG.md` |
-| `cargoPackage` | `(dir: String, crateName: String) -> Package` | `src/**` + `Cargo.toml`, release bump on `Cargo.toml`, `CHANGELOG.md` |
+| `cargoPackage` | `(dir: String, crateName: String) -> Package` | `src/**` + `Cargo.toml`, release bump on `Cargo.toml` and optional `<dir>/Cargo.lock`, `CHANGELOG.md` |
 | `cargoWorkspacePackage` | `(dir: String, crateName: String, lockfile: String) -> Package` | `src/**` + `Cargo.toml`, updates both `Cargo.toml` and workspace `Cargo.lock`, `CHANGELOG.md` |
 | `webApp` | `(dir: String) -> Package` | `<dir>/**`, release bump on `package.json` without `CHANGELOG.md` |
 | `toolingPackage` | `(globs: Listing<String>) -> Package` | Unversioned package that folds `internal` notes into the next release |
