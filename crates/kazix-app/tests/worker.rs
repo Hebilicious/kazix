@@ -16,7 +16,8 @@ use kazix_app::github_api::{
     AppEnvConfig, BoxFuture, CheckRunConclusion, CheckRunInfo, CheckRunRequest, CompareFile,
     CreatePrRequest, CreateReleaseRequest, GitCommitInfo, GitHubClient, GitHubReleaseInfo,
     GitHubRestClient, HttpMethod, HttpResponse, HttpTransport, IssueComment, JwksProvider,
-    PullRequestInfo, RepoMetadata, RepoTreeEntry, TreeUpdateEntry,
+    PackageCommitQuery, PullRequestInfo, RepoMetadata, RepoTreeEntry, TreeUpdateEntry,
+    build_package_commit_query,
 };
 use kazix_app::service::{
     AppRuntime, PR_CHECK_RUN_NAME, PR_STATUS_COMMENT_MARKER, WebhookResponse,
@@ -548,25 +549,26 @@ impl GitHubClient for MockGitHub {
         Box::pin(async move { Ok(tags) })
     }
 
-    fn list_commits_since(
+    fn list_package_commits(
         &self,
         _token: &str,
         _owner: &str,
         _repo: &str,
-        base_ref: Option<&str>,
         _head_ref: &str,
+        queries: &[PackageCommitQuery],
         _commit_types: &indexmap::IndexMap<String, kazix_core::config::CommitTypeRule>,
-    ) -> BoxFuture<'_, Vec<CommitRecord>> {
-        let key = base_ref.map(str::to_owned);
-        let commits = self
-            .state
-            .lock()
-            .unwrap()
-            .commits_by_cutoff
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
-        Box::pin(async move { Ok(commits) })
+    ) -> BoxFuture<'_, indexmap::IndexMap<String, Vec<CommitRecord>>> {
+        let state = self.state.lock().unwrap();
+        let mut out = indexmap::IndexMap::new();
+        for query in queries {
+            let commits = state
+                .commits_by_cutoff
+                .get(&query.cutoff)
+                .cloned()
+                .unwrap_or_default();
+            out.insert(query.package.clone(), commits);
+        }
+        Box::pin(async move { Ok(out) })
     }
 }
 
@@ -2185,59 +2187,355 @@ release {
     );
 }
 
-#[tokio::test]
-async fn rest_client_list_commits_since_paginates_and_rejects_over_cap() {
-    let make_commit = |i: usize, conventional: bool| {
-        let msg = if conventional {
-            format!("feat: item {i}")
+struct RecordedRequest {
+    url: String,
+    body: Option<String>,
+}
+
+struct QueueHttpTransport {
+    graphql_responses: Mutex<std::collections::VecDeque<HttpResponse>>,
+    rest_responses: BTreeMap<String, HttpResponse>,
+    recorded: Arc<Mutex<Vec<RecordedRequest>>>,
+}
+
+impl HttpTransport for QueueHttpTransport {
+    fn send<'a>(
+        &'a self,
+        method: HttpMethod,
+        url: &'a str,
+        _bearer: Option<&'a str>,
+        _accept: &'a str,
+        json_body: Option<String>,
+    ) -> BoxFuture<'a, HttpResponse> {
+        self.recorded.lock().unwrap().push(RecordedRequest {
+            url: url.to_owned(),
+            body: json_body,
+        });
+        let resp = if url.ends_with("/graphql") {
+            assert_eq!(method, HttpMethod::Post, "GraphQL must use POST");
+            self.graphql_responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(HttpResponse {
+                    status: 500,
+                    body: "missing queued graphql response".into(),
+                })
         } else {
-            format!("chore: skip {i}")
+            assert_eq!(method, HttpMethod::Get, "commit detail must use GET");
+            self.rest_responses
+                .get(url)
+                .cloned()
+                .unwrap_or(HttpResponse {
+                    status: 404,
+                    body: String::new(),
+                })
         };
-        serde_json::json!({ "sha": format!("sha-{i}"), "commit": { "message": msg } })
-    };
-    let mut responses = BTreeMap::new();
-    let page1: Vec<_> = (0..100).map(|i| make_commit(i, i < 50)).collect();
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/kazix/commits?sha=main&per_page=100&page=1"
-            .to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::to_string(&page1).unwrap(),
-        },
-    );
-    responses.insert(
-        "https://api.github.com/repos/Hebilicious/kazix/commits?sha=main&per_page=100&page=2"
-            .to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::to_string(&[make_commit(100, true)]).unwrap(),
-        },
-    );
-    for i in 0..50 {
-        responses.insert(
-            format!("https://api.github.com/repos/Hebilicious/kazix/commits/sha-{i}"),
+        Box::pin(async move { Ok(resp) })
+    }
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_batches_graphql_paginates_and_handles_over_50_exact_prefix()
+ {
+    let cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["catalog-py"] = module.pythonPackage("packages/catalog/python")
+  ["core"] = module.npmPackage("packages/core")
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+  commitTypes {
+    ["refactor"] { bump = "patch"; kind = "improvement" }
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let queries = vec![
+        build_package_commit_query(&cfg, "catalog-py", Some("pypi/v0.10.0".into())),
+        build_package_commit_query(&cfg, "core", Some("core@0.1.0".into())),
+    ];
+
+    let core_page1: Vec<_> = (0..100)
+        .map(|i| {
+            let msg = if i < 50 {
+                format!("feat(core): feature {i}")
+            } else if i < 55 {
+                format!("refactor(core): cleanup {i}")
+            } else {
+                format!("chore: skip {i}")
+            };
+            serde_json::json!({ "oid": format!("core-sha-{i:03}"), "message": msg })
+        })
+        .collect();
+    let mut core_page2: Vec<_> = (100..110)
+        .map(|i| {
+            serde_json::json!({
+                "oid": format!("core-sha-{i:03}"),
+                "message": format!("fix(core): bugfix {i}")
+            })
+        })
+        .collect();
+    core_page2.push(serde_json::json!({ "oid": "core-base-oid", "message": "chore: release" }));
+
+    let initial_gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "head": {
+                    "oid": "head-oid",
+                    "q0": {
+                        "nodes": [{ "oid": "py-base-oid", "message": "chore(release): 0.10.0" }],
+                        "pageInfo": { "hasNextPage": true, "endCursor": "ignored" }
+                    },
+                    "q1": {
+                        "nodes": [{ "oid": "py-base-oid", "message": "chore(release): 0.10.0" }],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    },
+                    "q2": {
+                        "nodes": core_page1,
+                        "pageInfo": { "hasNextPage": true, "endCursor": "cursor-page-2" }
+                    },
+                    "q3": {
+                        "nodes": [{ "oid": "core-base-oid", "message": "chore(release): 0.1.0" }],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                },
+                "b0": {
+                    "oid": "py-base-oid",
+                    "q0": { "nodes": [{ "oid": "py-base-oid" }] },
+                    "q1": { "nodes": [{ "oid": "py-base-oid" }] }
+                },
+                "b1": {
+                    "oid": "core-base-oid",
+                    "q2": { "nodes": [{ "oid": "core-base-oid" }] },
+                    "q3": { "nodes": [{ "oid": "core-base-oid" }] }
+                }
+            }
+        }
+    });
+    let page2_gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "target": {
+                    "q": {
+                        "nodes": core_page2,
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                }
+            }
+        }
+    });
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let transport = QueueHttpTransport {
+        graphql_responses: Mutex::new(std::collections::VecDeque::from([
             HttpResponse {
                 status: 200,
-                body: serde_json::json!({ "files": [{ "filename": "packages/core/src/lib.rs" }] })
-                    .to_string(),
+                body: initial_gql.to_string(),
             },
-        );
-    }
+            HttpResponse {
+                status: 200,
+                body: page2_gql.to_string(),
+            },
+        ])),
+        rest_responses: BTreeMap::new(),
+        recorded: Arc::clone(&recorded),
+    };
 
-    let client = GitHubRestClient::with_transport(MockHttpTransport {
-        state: Arc::new(Mutex::new(MockHttpState {
-            responses,
-            recorded: Vec::new(),
-        })),
-    });
-    let err = client
-        .list_commits_since(
+    let client = GitHubRestClient::with_transport(transport);
+    let by_pkg = client
+        .list_package_commits(
             "tok",
             "Hebilicious",
             "kazix",
-            None,
             "main",
-            &indexmap::IndexMap::new(),
+            &queries,
+            &cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+
+    assert!(by_pkg["catalog-py"].is_empty());
+    assert_eq!(by_pkg["core"].len(), 65);
+    let resolved = kazix_core::conventional::resolve_notes_from_commits(&cfg, &[], &by_pkg);
+    assert_eq!(resolved.notes.len(), 65);
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(
+        reqs.len(),
+        2,
+        "expected only 2 GraphQL requests and 0 REST detail fetches"
+    );
+    let batch_body: serde_json::Value =
+        serde_json::from_str(reqs[0].body.as_deref().unwrap()).unwrap();
+    assert_eq!(batch_body["variables"]["p0"], "packages/catalog/python");
+    assert_eq!(
+        batch_body["variables"]["p1"],
+        "packages/catalog/python/CHANGELOG.md"
+    );
+    assert_eq!(batch_body["variables"]["p2"], "packages/core");
+    assert_eq!(batch_body["variables"]["p3"], "packages/core/CHANGELOG.md");
+
+    let page2_body: serde_json::Value =
+        serde_json::from_str(reqs[1].body.as_deref().unwrap()).unwrap();
+    assert_eq!(page2_body["variables"]["path"], "packages/core");
+    assert_eq!(page2_body["variables"]["cursor"], "cursor-page-2");
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_inspects_changelog_only_commits_and_skips_false_release()
+{
+    let cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#,
+    )
+    .unwrap();
+
+    let gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "head": {
+                    "oid": "head-oid",
+                    "q0": {
+                        "nodes": [
+                            { "oid": "sha-changelog-only", "message": "fix(core): fix typo in changelog" },
+                            { "oid": "sha-real-code", "message": "feat(core): add parser" }
+                        ],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    },
+                    "q1": {
+                        "nodes": [
+                            { "oid": "sha-changelog-only", "message": "fix(core): fix typo in changelog" }
+                        ],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                }
+            }
+        }
+    });
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let client = GitHubRestClient::with_transport(QueueHttpTransport {
+        graphql_responses: Mutex::new(std::collections::VecDeque::from([HttpResponse {
+            status: 200,
+            body: gql.to_string(),
+        }])),
+        rest_responses: BTreeMap::from([(
+            "https://api.github.com/repos/Hebilicious/kazix/commits/sha-changelog-only".to_owned(),
+            HttpResponse {
+                status: 200,
+                body:
+                    serde_json::json!({ "files": [{ "filename": "packages/core/CHANGELOG.md" }] })
+                        .to_string(),
+            },
+        )]),
+        recorded: Arc::clone(&recorded),
+    });
+
+    let by_pkg = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "main",
+            &[build_package_commit_query(&cfg, "core", None)],
+            &cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+    let resolved = kazix_core::conventional::resolve_notes_from_commits(&cfg, &[], &by_pkg);
+    assert_eq!(resolved.notes.len(), 1);
+    assert_eq!(resolved.notes[0].summary, "add parser");
+
+    let reqs = recorded.lock().unwrap();
+    let rest_urls: Vec<&str> = reqs
+        .iter()
+        .filter(|r| !r.url.ends_with("/graphql"))
+        .map(|r| r.url.as_str())
+        .collect();
+    assert_eq!(
+        rest_urls,
+        vec!["https://api.github.com/repos/Hebilicious/kazix/commits/sha-changelog-only"]
+    );
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_rejects_wildcard_over_detail_cap() {
+    let cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["wild"] {
+    paths { "crates/*/src/**" }
+    version {
+      bump = "release"
+      files {
+        new TomlVersionFile { path = "Cargo.toml"; table = "package"; key = "version" }
+      }
+    }
+  }
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#,
+    )
+    .unwrap();
+
+    let queries = vec![build_package_commit_query(&cfg, "wild", None)];
+    let nodes: Vec<_> = (0..51)
+        .map(|i| serde_json::json!({ "oid": format!("wild-sha-{i:02}"), "message": format!("feat: item {i}") }))
+        .collect();
+    let gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "head": {
+                    "oid": "head-oid",
+                    "q0": {
+                        "nodes": nodes,
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                }
+            }
+        }
+    });
+
+    let client = GitHubRestClient::with_transport(QueueHttpTransport {
+        graphql_responses: Mutex::new(std::collections::VecDeque::from([HttpResponse {
+            status: 200,
+            body: gql.to_string(),
+        }])),
+        rest_responses: BTreeMap::new(),
+        recorded: Arc::new(Mutex::new(Vec::new())),
+    });
+    let err = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "main",
+            &queries,
+            &cfg.release.commit_types,
         )
         .await
         .unwrap_err();
@@ -2245,6 +2543,361 @@ async fn rest_client_list_commits_since_paginates_and_rejects_over_cap() {
         AppError::Upstream(msg) => assert!(msg.contains("50"), "{msg}"),
         other => panic!("unexpected error: {other:?}"),
     }
+}
+
+fn simple_core_cfg() -> kazix_core::config::Config {
+    kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+packages { ["core"] = module.npmPackage("packages/core") }
+release { mode = "deterministic"; source = "commits" }
+"#,
+    )
+    .unwrap()
+}
+
+fn gql_target_page(nodes: serde_json::Value, end_cursor: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "data": {
+            "repository": {
+                "target": {
+                    "q": {
+                        "nodes": nodes,
+                        "pageInfo": { "hasNextPage": end_cursor.is_some(), "endCursor": end_cursor }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn queue_client(
+    gql_pages: impl IntoIterator<Item = serde_json::Value>,
+    rest_files: impl IntoIterator<Item = (&'static str, &'static [&'static str])>,
+) -> (
+    GitHubRestClient<QueueHttpTransport>,
+    Arc<Mutex<Vec<RecordedRequest>>>,
+) {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let graphql_responses = gql_pages
+        .into_iter()
+        .map(|body| HttpResponse {
+            status: 200,
+            body: body.to_string(),
+        })
+        .collect();
+    let rest_responses = rest_files
+        .into_iter()
+        .map(|(sha, files)| {
+            let entries: Vec<_> = files
+                .iter()
+                .map(|f| serde_json::json!({ "filename": f }))
+                .collect();
+            (
+                format!("https://api.github.com/repos/Hebilicious/kazix/commits/{sha}"),
+                HttpResponse {
+                    status: 200,
+                    body: serde_json::json!({ "files": entries }).to_string(),
+                },
+            )
+        })
+        .collect();
+    let client = GitHubRestClient::with_transport(QueueHttpTransport {
+        graphql_responses: Mutex::new(graphql_responses),
+        rest_responses,
+        recorded: Arc::clone(&recorded),
+    });
+    (client, recorded)
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_does_not_release_package_for_overlapping_parent_wildcard_docs()
+ {
+    let overlap_cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+packages {
+  ["docs"] = module.toolingPackage(new { "packages/*/docs/**" })
+  ["foo"] = module.npmPackage("packages/foo")
+}
+release { mode = "deterministic"; source = "commits" }
+"#,
+    )
+    .unwrap();
+    let gql = serde_json::json!({
+        "data": { "repository": { "head": {
+            "oid": "head-oid",
+            "q0": {
+                "nodes": [{ "oid": "sha-docs-only", "message": "feat(foo): add guide" }],
+                "pageInfo": { "hasNextPage": false, "endCursor": null }
+            }
+        }}}
+    });
+    let (client, _) = queue_client(
+        [gql],
+        [("sha-docs-only", &["packages/foo/docs/guide.md"][..])],
+    );
+    let by_pkg = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "main",
+            &[build_package_commit_query(&overlap_cfg, "foo", None)],
+            &overlap_cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+    assert!(
+        kazix_core::conventional::resolve_notes_from_commits(&overlap_cfg, &[], &by_pkg)
+            .notes
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_fails_when_next_page_lacks_end_cursor() {
+    let cfg = simple_core_cfg();
+    let gql = serde_json::json!({
+        "data": { "repository": { "head": {
+            "oid": "head-oid",
+            "q0": {
+                "nodes": [{ "oid": "sha-1", "message": "feat: one" }],
+                "pageInfo": { "hasNextPage": true, "endCursor": null }
+            },
+            "q1": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } }
+        }}}
+    });
+    let (client, _) = queue_client([gql], []);
+    let err = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "main",
+            &[build_package_commit_query(&cfg, "core", None)],
+            &cfg.release.commit_types,
+        )
+        .await
+        .unwrap_err();
+    match err {
+        AppError::Upstream(msg) => assert!(msg.contains("endCursor"), "{msg}"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_does_not_release_literal_path_on_child_file() {
+    let cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+packages {
+  ["doc-file"] {
+    paths { "docs" }
+    version {
+      bump = "release"
+      files { new JsonVersionFile { path = "package.json"; key = "version" } }
+    }
+  }
+}
+release { mode = "deterministic"; source = "commits" }
+"#,
+    )
+    .unwrap();
+    let gql = serde_json::json!({
+        "data": { "repository": { "head": {
+            "oid": "head-oid",
+            "q0": {
+                "nodes": [{ "oid": "sha-child-file", "message": "feat: add guide" }],
+                "pageInfo": { "hasNextPage": false, "endCursor": null }
+            }
+        }}}
+    });
+    let (client, _) = queue_client([gql], [("sha-child-file", &["docs/guide.md"][..])]);
+    let by_pkg = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "main",
+            &[build_package_commit_query(&cfg, "doc-file", None)],
+            &cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+    assert!(
+        kazix_core::conventional::resolve_notes_from_commits(&cfg, &[], &by_pkg)
+            .notes
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_keeps_side_branch_commits_across_pages_after_merge() {
+    let cfg = simple_core_cfg();
+    let page1 = serde_json::json!({
+        "data": { "repository": {
+            "head": {
+                "oid": "merge-oid",
+                "q0": {
+                    "nodes": [
+                        { "oid": "merge-oid", "message": "Merge pull request #9", "parents": { "totalCount": 2 } },
+                        { "oid": "released-shared", "message": "fix: already released", "parents": { "totalCount": 1 } }
+                    ],
+                    "pageInfo": { "hasNextPage": true, "endCursor": "merge-page-2" }
+                },
+                "q1": {
+                    "nodes": [{ "oid": "cutoff-base-oid", "message": "chore: release 0.1.0", "parents": { "totalCount": 1 } }],
+                    "pageInfo": { "hasNextPage": false, "endCursor": null }
+                }
+            },
+            "b0": {
+                "oid": "cutoff-base-oid",
+                "q0": {
+                    "nodes": [{ "oid": "cutoff-base-oid" }, { "oid": "released-shared" }],
+                    "pageInfo": { "hasNextPage": true, "endCursor": "base-page-2" }
+                },
+                "q1": {
+                    "nodes": [{ "oid": "cutoff-base-oid" }],
+                    "pageInfo": { "hasNextPage": false, "endCursor": null }
+                }
+            }
+        }}
+    });
+    let base_p2 = gql_target_page(serde_json::json!([{ "oid": "older-released" }]), None);
+    let head_p2 = gql_target_page(
+        serde_json::json!([{ "oid": "older-released", "message": "fix(core): ancient release", "parents": { "totalCount": 1 } }]),
+        Some("merge-page-3"),
+    );
+    let head_p3 = gql_target_page(
+        serde_json::json!([
+            { "oid": "side-branch-feat", "message": "feat(core): from side branch", "parents": { "totalCount": 1 } },
+            { "oid": "cutoff-base-oid", "message": "chore: release 0.1.0", "parents": { "totalCount": 1 } }
+        ]),
+        None,
+    );
+
+    let (client, recorded) = queue_client([page1, base_p2, head_p2, head_p3], []);
+    let merged = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "merge-oid",
+            &[build_package_commit_query(
+                &cfg,
+                "core",
+                Some("core@0.1.0".into()),
+            )],
+            &cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+    assert_eq!(merged["core"].len(), 1);
+    assert_eq!(merged["core"][0].sha, "side-branch-feat");
+    assert!(
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r.url.ends_with("/graphql")),
+        "expected 0 REST detail fetches for exact-prefix merge history"
+    );
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_stops_linearly_at_released_merge_commit() {
+    let cfg = simple_core_cfg();
+    let gql = serde_json::json!({
+        "data": { "repository": {
+            "head": {
+                "oid": "new-linear-oid",
+                "q0": {
+                    "nodes": [
+                        { "oid": "new-linear-oid", "message": "feat(core): new linear commit", "parents": { "totalCount": 1 } },
+                        { "oid": "released-merge-oid", "message": "Merge pull request #5", "parents": { "totalCount": 2 } }
+                    ],
+                    "pageInfo": { "hasNextPage": true, "endCursor": "should-not-fetch-head" }
+                },
+                "q1": {
+                    "nodes": [{ "oid": "released-merge-oid", "message": "Merge pull request #5", "parents": { "totalCount": 2 } }],
+                    "pageInfo": { "hasNextPage": false, "endCursor": null }
+                }
+            },
+            "b0": {
+                "oid": "released-merge-oid",
+                "q0": {
+                    "nodes": [{ "oid": "released-merge-oid" }],
+                    "pageInfo": { "hasNextPage": true, "endCursor": "should-not-fetch-base" }
+                },
+                "q1": {
+                    "nodes": [{ "oid": "released-merge-oid" }],
+                    "pageInfo": { "hasNextPage": false, "endCursor": null }
+                }
+            }
+        }}
+    });
+    let (client, _) = queue_client([gql], []);
+    let by_pkg = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "new-linear-oid",
+            &[build_package_commit_query(
+                &cfg,
+                "core",
+                Some("core@0.1.0".into()),
+            )],
+            &cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+    assert_eq!(by_pkg["core"].len(), 1);
+    assert_eq!(by_pkg["core"][0].sha, "new-linear-oid");
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_skips_merge_commit_found_on_later_base_page() {
+    let cfg = simple_core_cfg();
+    let page1 = serde_json::json!({
+        "data": { "repository": {
+            "head": {
+                "oid": "released-merge-p2",
+                "q0": {
+                    "nodes": [{ "oid": "released-merge-p2", "message": "feat(core): merge already on base page 2", "parents": { "totalCount": 2 } }],
+                    "pageInfo": { "hasNextPage": false, "endCursor": null }
+                },
+                "q1": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } }
+            },
+            "b0": {
+                "oid": "cutoff-base-oid",
+                "q0": {
+                    "nodes": [{ "oid": "cutoff-base-oid" }],
+                    "pageInfo": { "hasNextPage": true, "endCursor": "base-p2" }
+                },
+                "q1": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } }
+            }
+        }}
+    });
+    let base_p2 = gql_target_page(serde_json::json!([{ "oid": "released-merge-p2" }]), None);
+    let (client, _) = queue_client([page1, base_p2], []);
+    let by_pkg = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "released-merge-p2",
+            &[build_package_commit_query(
+                &cfg,
+                "core",
+                Some("core@0.1.0".into()),
+            )],
+            &cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+    assert!(by_pkg["core"].is_empty());
 }
 
 #[tokio::test]

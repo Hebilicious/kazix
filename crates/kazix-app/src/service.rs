@@ -15,7 +15,7 @@ use kazix_core::config::{
     Config, RELEASE_BRANCH_PREFIX, ReleaseBranchTarget, ReleaseSource, directory_of, matches_glob,
     parse_release_branch, retired_json_config_error, retired_snapshot_config_error,
 };
-use kazix_core::conventional::{CommitRecord, resolve_notes_from_commits};
+use kazix_core::conventional::resolve_notes_from_commits;
 use kazix_core::file_commit::FileChange;
 use kazix_core::notes::{Note, is_valid_note_slug, note_name_of, parse_note};
 use kazix_core::pkl::{
@@ -30,7 +30,7 @@ use crate::crypto::{mint_app_jwt, verify_oidc_jwt, verify_webhook_signature};
 use crate::error::AppError;
 use crate::github_api::{
     AppEnvConfig, CheckRunConclusion, CheckRunRequest, CompareFile, CreatePrRequest,
-    CreateReleaseRequest, GitHubClient, JwksProvider, TreeUpdateEntry,
+    CreateReleaseRequest, GitHubClient, JwksProvider, TreeUpdateEntry, build_package_commit_query,
 };
 
 pub const PR_STATUS_COMMENT_MARKER: &str = "<!-- kazix-app:pr-status -->";
@@ -446,8 +446,7 @@ async fn handle_push_payload(
                 .iter()
                 .any(|n| !is_unversioned_only_note(&cfg, n));
 
-        let mut commit_cache: BTreeMap<Option<String>, Vec<CommitRecord>> = BTreeMap::new();
-        let mut commits_by_package: IndexMap<String, Vec<CommitRecord>> = IndexMap::new();
+        let mut commit_queries = Vec::new();
 
         for (pkg_name, pkg_cfg) in &cfg.packages {
             if pkg_cfg.version.is_none() {
@@ -465,25 +464,20 @@ async fn handle_push_payload(
             let cutoff = latest_tag
                 .map(str::to_owned)
                 .or_else(|| cfg.release.bootstrap_sha.clone());
-            let commits = if let Some(cached) = commit_cache.get(&cutoff) {
-                cached.clone()
-            } else {
-                let fetched = rt
-                    .github
-                    .list_commits_since(
-                        &read_token,
-                        owner,
-                        repo,
-                        cutoff.as_deref(),
-                        &payload.after,
-                        &cfg.release.commit_types,
-                    )
-                    .await?;
-                commit_cache.insert(cutoff.clone(), fetched.clone());
-                fetched
-            };
-            commits_by_package.insert(pkg_name.clone(), commits);
+            commit_queries.push(build_package_commit_query(&cfg, pkg_name, cutoff));
         }
+
+        let commits_by_package = rt
+            .github
+            .list_package_commits(
+                &read_token,
+                owner,
+                repo,
+                &payload.after,
+                &commit_queries,
+                &cfg.release.commit_types,
+            )
+            .await?;
 
         let resolved = resolve_notes_from_commits(&cfg, &explicit_notes, &commits_by_package);
         metadata.note_metadata = resolved.note_metadata;

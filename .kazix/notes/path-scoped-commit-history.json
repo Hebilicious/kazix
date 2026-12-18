@@ -1,0 +1,7 @@
+{
+  "summary": "Query path-scoped commit history via batched GitHub GraphQL in kazix-app to eliminate the 250-commit compare truncation and 50-commit detail cap for infrequently released packages.",
+  "kind": "improvement",
+  "changes": {
+    "kazix": "patch"
+  }
+}

@@ -1,11 +1,11 @@
 //! Async GitHub REST/Git Data API and JWKS client traits plus transport-backed and Cloudflare Worker implementations.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 
 use indexmap::IndexMap;
-use kazix_core::config::CommitTypeRule;
+use kazix_core::config::{CommitTypeRule, Config};
 use kazix_core::conventional::{CommitRecord, parse_conventional_commit_with_rules};
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AppError>> + '
 
 pub const GITHUB_JWKS_URL: &str = "https://token.actions.githubusercontent.com/.well-known/jwks";
 const FALLBACK_NOTES_DIR: &str = ".kazix/notes";
+const GRAPHQL_PAGE_SIZE: usize = 100;
 
 #[derive(Debug, Clone)]
 pub struct AppEnvConfig {
@@ -166,6 +167,192 @@ pub trait HttpTransport {
 
 pub trait JwksProvider {
     fn fetch_jwks(&self, url: &str) -> BoxFuture<'_, Vec<JwkKey>>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackagePathFilter {
+    pub path: Option<String>,
+    pub exact_synthetic: Option<String>,
+    pub excluded_changelog: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageCommitQuery {
+    pub package: String,
+    pub cutoff: Option<String>,
+    pub filters: Vec<PackagePathFilter>,
+}
+
+fn has_glob_meta(segment: &str) -> bool {
+    segment.contains(['*', '?', '[', ']', '{', '}'])
+}
+
+fn literal_dir_prefix(glob: &str) -> Option<String> {
+    let trimmed = glob.trim_start_matches("./").trim_end_matches('/');
+    let mut parts = Vec::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || has_glob_meta(seg) {
+            break;
+        }
+        parts.push(seg);
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn glob_could_overlap_prefix(raw_glob: &str, prefix: &str) -> bool {
+    let clean = raw_glob
+        .trim_start_matches('!')
+        .trim_start_matches("./")
+        .trim_end_matches('/');
+    if clean == "**" || clean.is_empty() {
+        return false;
+    }
+    let slash_prefix = format!("{prefix}/");
+    match literal_dir_prefix(clean) {
+        Some(other_prefix) => {
+            if other_prefix == prefix || other_prefix.starts_with(&slash_prefix) {
+                return true;
+            }
+            has_glob_meta(clean) && prefix.starts_with(&format!("{other_prefix}/"))
+        }
+        None => has_glob_meta(clean),
+    }
+}
+
+fn path_entry_overlaps_prefix(entry: &str, prefix: &str) -> bool {
+    let clean = entry.trim_start_matches("./").trim_end_matches('/');
+    if clean.is_empty() || clean == "**" {
+        return true;
+    }
+    if has_glob_meta(clean) {
+        return glob_could_overlap_prefix(clean, prefix);
+    }
+    clean == prefix
+        || clean.starts_with(&format!("{prefix}/"))
+        || prefix.starts_with(&format!("{clean}/"))
+}
+
+fn is_exclusive_prefix(config: &Config, pkg_name: &str, prefix: &str) -> bool {
+    let probe = format!("{prefix}/__kazix_path_match__");
+    if config.package_of(&probe) != Some(pkg_name) {
+        return false;
+    }
+    for (other_name, other_cfg) in &config.packages {
+        if other_name == pkg_name {
+            continue;
+        }
+        if other_cfg
+            .paths
+            .iter()
+            .any(|glob| glob_could_overlap_prefix(glob, prefix))
+        {
+            return false;
+        }
+    }
+    if path_entry_overlaps_prefix(&config.notes, prefix)
+        || path_entry_overlaps_prefix(&config.releases, prefix)
+        || config
+            .release
+            .modules
+            .as_deref()
+            .is_some_and(|modules| path_entry_overlaps_prefix(modules, prefix))
+        || config
+            .derived
+            .iter()
+            .any(|derived| path_entry_overlaps_prefix(derived, prefix))
+    {
+        return false;
+    }
+    true
+}
+
+pub fn build_package_commit_query(
+    config: &Config,
+    pkg_name: &str,
+    cutoff: Option<String>,
+) -> PackageCommitQuery {
+    let pkg_cfg = config.packages.get(pkg_name);
+    let paths = pkg_cfg.map(|p| p.paths.as_slice()).unwrap_or(&[]);
+    let pkg_changelog = pkg_cfg
+        .and_then(|p| p.changelog.as_deref())
+        .map(|c| c.trim_start_matches("./"));
+    let has_negation = paths.iter().any(|g| g.starts_with('!'));
+    let mut filters = Vec::new();
+    let mut has_root = false;
+
+    for raw in paths {
+        if raw.starts_with('!') {
+            continue;
+        }
+        let clean = raw.trim_start_matches("./");
+        if clean == "**" || clean.is_empty() {
+            has_root = true;
+            break;
+        }
+        if let Some(prefix) = clean.strip_suffix("/**") {
+            let prefix = prefix.trim_end_matches('/');
+            if !prefix.is_empty() && !has_glob_meta(prefix) {
+                let exclusive = !has_negation && is_exclusive_prefix(config, pkg_name, prefix);
+                let exact_synthetic = exclusive.then(|| format!("{prefix}/__kazix_path_match__"));
+                let excluded_changelog = if exclusive {
+                    pkg_changelog
+                        .filter(|c| *c == prefix || c.starts_with(&format!("{prefix}/")))
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
+                filters.push(PackagePathFilter {
+                    path: Some(prefix.to_owned()),
+                    exact_synthetic,
+                    excluded_changelog,
+                });
+                continue;
+            }
+        }
+        match literal_dir_prefix(clean) {
+            Some(prefix) => filters.push(PackagePathFilter {
+                path: Some(prefix),
+                exact_synthetic: None,
+                excluded_changelog: None,
+            }),
+            None => {
+                has_root = true;
+                break;
+            }
+        }
+    }
+
+    if has_root || filters.is_empty() {
+        return PackageCommitQuery {
+            package: pkg_name.to_owned(),
+            cutoff,
+            filters: vec![PackagePathFilter {
+                path: None,
+                exact_synthetic: None,
+                excluded_changelog: None,
+            }],
+        };
+    }
+
+    let mut deduped: Vec<PackagePathFilter> = Vec::new();
+    for filter in filters {
+        if let Some(existing) = deduped.iter_mut().find(|e| e.path == filter.path) {
+            if filter.exact_synthetic.is_none() {
+                existing.exact_synthetic = None;
+                existing.excluded_changelog = None;
+            } else if existing.exact_synthetic.is_some() && existing.excluded_changelog.is_none() {
+                existing.excluded_changelog = filter.excluded_changelog;
+            }
+        } else {
+            deduped.push(filter);
+        }
+    }
+
+    PackageCommitQuery {
+        package: pkg_name.to_owned(),
+        cutoff,
+        filters: deduped,
+    }
 }
 
 pub trait GitHubClient {
@@ -351,15 +538,15 @@ pub trait GitHubClient {
 
     fn list_tags(&self, token: &str, owner: &str, repo: &str) -> BoxFuture<'_, Vec<String>>;
 
-    fn list_commits_since(
+    fn list_package_commits(
         &self,
         token: &str,
         owner: &str,
         repo: &str,
-        base_ref: Option<&str>,
         head_ref: &str,
+        queries: &[PackageCommitQuery],
         commit_types: &IndexMap<String, CommitTypeRule>,
-    ) -> BoxFuture<'_, Vec<CommitRecord>>;
+    ) -> BoxFuture<'_, IndexMap<String, Vec<CommitRecord>>>;
 }
 
 pub struct GitHubRestClient<T> {
@@ -389,6 +576,15 @@ fn encode_path_segments(path: &str) -> String {
         .map(|seg| urlencoding::encode(seg).into_owned())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+struct HistoryPageRequest<'a> {
+    owner: &'a str,
+    repo: &'a str,
+    expr: &'a str,
+    path: Option<&'a str>,
+    cursor: &'a str,
+    node_fields: &'a str,
 }
 
 impl<T: HttpTransport> GitHubRestClient<T> {
@@ -596,6 +792,97 @@ impl<T: HttpTransport> GitHubRestClient<T> {
             }
         }
         Ok(found)
+    }
+
+    async fn post_graphql_repository(
+        &self,
+        token: &str,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<serde_json::Value, AppError> {
+        #[derive(Deserialize)]
+        struct GqlErr {
+            message: String,
+        }
+        #[derive(Deserialize)]
+        struct GqlEnvelope {
+            data: Option<serde_json::Value>,
+            #[serde(default)]
+            errors: Vec<GqlErr>,
+        }
+
+        let body = serde_json::json!({
+            "query": query,
+            "variables": variables,
+        });
+        let (_, resp): (u16, Option<GqlEnvelope>) = self
+            .github_request(
+                HttpMethod::Post,
+                "/graphql",
+                Some(token),
+                "application/json",
+                Some(&body),
+            )
+            .await?;
+        let resp =
+            resp.ok_or_else(|| AppError::Upstream("empty GitHub GraphQL response".into()))?;
+        if !resp.errors.is_empty() {
+            let msgs: Vec<&str> = resp.errors.iter().map(|e| e.message.as_str()).collect();
+            return Err(AppError::Upstream(format!(
+                "GitHub GraphQL error: {}",
+                msgs.join("; ")
+            )));
+        }
+        resp.data
+            .and_then(|mut d| d.get_mut("repository").map(serde_json::Value::take))
+            .ok_or_else(|| AppError::Upstream("GitHub GraphQL response missing repository".into()))
+    }
+
+    async fn fetch_graphql_history_page<R: for<'de> Deserialize<'de>>(
+        &self,
+        token: &str,
+        req: HistoryPageRequest<'_>,
+    ) -> Result<R, AppError> {
+        let mut vars = serde_json::Map::from_iter([
+            (
+                "owner".into(),
+                serde_json::Value::String(req.owner.to_owned()),
+            ),
+            (
+                "name".into(),
+                serde_json::Value::String(req.repo.to_owned()),
+            ),
+            (
+                "expr".into(),
+                serde_json::Value::String(req.expr.to_owned()),
+            ),
+            (
+                "cursor".into(),
+                serde_json::Value::String(req.cursor.to_owned()),
+            ),
+        ]);
+        let (path_decl, path_arg) = match req.path {
+            Some(p) => {
+                vars.insert("path".into(), serde_json::Value::String(p.to_owned()));
+                (", $path: String!", ", path: $path")
+            }
+            None => ("", ""),
+        };
+        let query = format!(
+            "query($owner: String!, $name: String!, $expr: String!, $cursor: String!{path_decl}) {{ repository(owner: $owner, name: $name) {{ target: object(expression: $expr) {{ ... on Commit {{ q: history(first: {GRAPHQL_PAGE_SIZE}, after: $cursor{path_arg}) {{ nodes {{ {} }} pageInfo {{ hasNextPage endCursor }} }} }} }} }} }}",
+            req.node_fields
+        );
+        let repo_obj = self
+            .post_graphql_repository(token, &query, serde_json::Value::Object(vars))
+            .await?;
+        let next_val = repo_obj
+            .get("target")
+            .and_then(|t| t.get("q"))
+            .ok_or_else(|| {
+                AppError::Upstream("GraphQL pagination response missing target.q".into())
+            })?;
+        serde_json::from_value(next_val.clone())
+            .map_err(|e| AppError::Upstream(format!("invalid GraphQL history page: {e}")))
     }
 }
 
@@ -1393,41 +1680,51 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         })
     }
 
-    fn list_commits_since(
+    fn list_package_commits(
         &self,
         token: &str,
         owner: &str,
         repo: &str,
-        base_ref: Option<&str>,
         head_ref: &str,
+        queries: &[PackageCommitQuery],
         commit_types: &IndexMap<String, CommitTypeRule>,
-    ) -> BoxFuture<'_, Vec<CommitRecord>> {
+    ) -> BoxFuture<'_, IndexMap<String, Vec<CommitRecord>>> {
         let tok = token.to_owned();
         let owner = owner.to_owned();
         let repo = repo.to_owned();
-        let base_owned = base_ref.map(str::to_owned);
         let head_owned = head_ref.to_owned();
+        let queries = queries.to_vec();
         let commit_types = commit_types.clone();
         Box::pin(async move {
+            const MAX_HISTORY_PAGES: usize = 10;
+            const GRAPHQL_PATH_CHUNK: usize = 24;
             const MAX_COMMIT_DETAIL_FETCHES: usize = 50;
-            const COMMIT_LIST_MAX_PAGES: usize = 5;
-            const COMMIT_LIST_PER_PAGE: usize = 100;
 
             #[derive(Deserialize)]
-            struct CommitMessage {
+            #[serde(rename_all = "camelCase")]
+            struct ParentCount {
+                total_count: usize,
+            }
+            #[derive(Deserialize)]
+            struct HistoryNode {
+                oid: String,
+                #[serde(default)]
                 message: String,
+                #[serde(default)]
+                parents: Option<ParentCount>,
             }
             #[derive(Deserialize)]
-            struct CommitSummary {
-                sha: String,
-                commit: CommitMessage,
+            #[serde(rename_all = "camelCase")]
+            struct PageInfo {
+                has_next_page: bool,
+                end_cursor: Option<String>,
             }
             #[derive(Deserialize)]
-            struct CompareCommitsResp {
+            #[serde(rename_all = "camelCase")]
+            struct HistoryConn {
                 #[serde(default)]
-                commits: Vec<CommitSummary>,
-                #[serde(default)]
-                total_commits: Option<usize>,
+                nodes: Vec<HistoryNode>,
+                page_info: Option<PageInfo>,
             }
             #[derive(Deserialize)]
             struct CommitFile {
@@ -1438,81 +1735,370 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                 #[serde(default)]
                 files: Vec<CommitFile>,
             }
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum HistoryScanState {
+                Linear,
+                MergeSeen,
+                Done,
+            }
 
-            let raw_commits: Vec<CommitSummary> = if let Some(base) = base_owned {
-                let encoded_base = urlencoding::encode(&base);
-                let encoded_head = urlencoding::encode(&head_owned);
-                let path = format!("/repos/{owner}/{repo}/compare/{encoded_base}...{encoded_head}");
-                let (_, parsed): (u16, Option<CompareCommitsResp>) = self
-                    .github_request::<(), CompareCommitsResp>(
-                        HttpMethod::Get,
-                        &path,
-                        Some(&tok),
-                        "application/vnd.github+json",
-                        None,
-                    )
-                    .await?;
-                let resp = parsed.ok_or_else(|| {
-                    AppError::Upstream(format!("GitHub compare {base}...{head_owned} not found"))
-                })?;
-                if resp
-                    .total_commits
-                    .is_some_and(|total| total > resp.commits.len())
-                {
-                    return Err(AppError::Upstream(format!(
-                        "GitHub compare {base}...{head_owned} truncated ({} of {} commits returned); add explicit release notes or narrow range with release.bootstrapSha",
-                        resp.commits.len(),
-                        resp.total_commits.unwrap_or(resp.commits.len()),
-                    )));
+            if queries.is_empty() {
+                return Ok(IndexMap::new());
+            }
+
+            type CutoffPathKey = (Option<String>, Option<String>);
+            type CommitSummaryEntry = (String, String);
+
+            let mut unique_pairs: Vec<CutoffPathKey> = Vec::new();
+            let mut push_pair = |key: CutoffPathKey| {
+                if !unique_pairs.contains(&key) {
+                    unique_pairs.push(key);
                 }
-                let mut items = resp.commits;
-                items.reverse();
-                items
-            } else {
-                let encoded_head = urlencoding::encode(&head_owned);
-                let mut all_commits = Vec::new();
-                for page in 1..=COMMIT_LIST_MAX_PAGES {
-                    let path = format!(
-                        "/repos/{owner}/{repo}/commits?sha={encoded_head}&per_page={COMMIT_LIST_PER_PAGE}&page={page}"
-                    );
-                    let (_, parsed): (u16, Option<Vec<CommitSummary>>) = self
-                        .github_request::<(), Vec<CommitSummary>>(
-                            HttpMethod::Get,
-                            &path,
-                            Some(&tok),
-                            "application/vnd.github+json",
-                            None,
-                        )
-                        .await?;
-                    let batch = parsed.unwrap_or_default();
-                    let batch_len = batch.len();
-                    all_commits.extend(batch);
-                    if batch_len < COMMIT_LIST_PER_PAGE {
-                        break;
-                    }
-                    if page == COMMIT_LIST_MAX_PAGES {
-                        return Err(AppError::Upstream(format!(
-                            "commit history at `{head_owned}` exceeds {} commits without a tag or release.bootstrapSha cutoff",
-                            COMMIT_LIST_MAX_PAGES * COMMIT_LIST_PER_PAGE,
-                        )));
-                    }
-                }
-                all_commits
             };
+            for query in &queries {
+                for filter in &query.filters {
+                    push_pair((query.cutoff.clone(), filter.path.clone()));
+                    if filter.exact_synthetic.is_some()
+                        && let Some(excluded) = &filter.excluded_changelog
+                    {
+                        push_pair((query.cutoff.clone(), Some(excluded.clone())));
+                    }
+                }
+            }
 
-            let mut records = Vec::new();
-            for item in raw_commits {
-                if parse_conventional_commit_with_rules(&item.commit.message, &commit_types)
-                    .is_none()
-                {
-                    continue;
+            let mut unreleased_by_pair: HashMap<CutoffPathKey, Vec<CommitSummaryEntry>> =
+                HashMap::new();
+
+            for chunk in unique_pairs.chunks(GRAPHQL_PATH_CHUNK) {
+                let mut distinct_paths: Vec<Option<String>> = Vec::new();
+                let mut distinct_cutoffs: Vec<String> = Vec::new();
+                let mut cutoff_paths: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+
+                for (cutoff, path) in chunk {
+                    let path_idx = match distinct_paths.iter().position(|p| p == path) {
+                        Some(idx) => idx,
+                        None => {
+                            distinct_paths.push(path.clone());
+                            distinct_paths.len() - 1
+                        }
+                    };
+                    if let Some(c) = cutoff {
+                        let cutoff_idx = match distinct_cutoffs.iter().position(|x| x == c) {
+                            Some(idx) => idx,
+                            None => {
+                                distinct_cutoffs.push(c.clone());
+                                distinct_cutoffs.len() - 1
+                            }
+                        };
+                        cutoff_paths.entry(cutoff_idx).or_default().insert(path_idx);
+                    }
                 }
-                if records.len() >= MAX_COMMIT_DETAIL_FETCHES {
-                    return Err(AppError::Upstream(format!(
-                        "conventional commits exceed {MAX_COMMIT_DETAIL_FETCHES} unreleased commits; create a release or set release.bootstrapSha"
-                    )));
+
+                let mut var_decls = vec![
+                    "$owner: String!".to_owned(),
+                    "$name: String!".to_owned(),
+                    "$head: String!".to_owned(),
+                ];
+                let mut vars = serde_json::Map::new();
+                vars.insert("owner".into(), serde_json::Value::String(owner.clone()));
+                vars.insert("name".into(), serde_json::Value::String(repo.clone()));
+                vars.insert(
+                    "head".into(),
+                    serde_json::Value::String(format!("{head_owned}^{{commit}}")),
+                );
+
+                for (i, path) in distinct_paths.iter().enumerate() {
+                    if let Some(p) = path {
+                        var_decls.push(format!("$p{i}: String!"));
+                        vars.insert(format!("p{i}"), serde_json::Value::String(p.clone()));
+                    }
                 }
-                let detail_path = format!("/repos/{owner}/{repo}/commits/{}", item.sha);
+                for (i, cutoff) in distinct_cutoffs.iter().enumerate() {
+                    var_decls.push(format!("$c{i}: String!"));
+                    vars.insert(
+                        format!("c{i}"),
+                        serde_json::Value::String(format!("{cutoff}^{{commit}}")),
+                    );
+                }
+
+                let mut head_fields = String::from("oid ");
+                for (i, path) in distinct_paths.iter().enumerate() {
+                    let path_arg = if path.is_some() {
+                        format!(", path: $p{i}")
+                    } else {
+                        String::new()
+                    };
+                    head_fields.push_str(&format!(
+                        "q{i}: history(first: {GRAPHQL_PAGE_SIZE}{path_arg}) {{ nodes {{ oid message parents {{ totalCount }} }} pageInfo {{ hasNextPage endCursor }} }} "
+                    ));
+                }
+
+                let mut base_blocks = String::new();
+                for (ci, path_indices) in &cutoff_paths {
+                    let mut fields = String::from("oid ");
+                    for pi in path_indices {
+                        let path_arg = if distinct_paths[*pi].is_some() {
+                            format!(", path: $p{pi}")
+                        } else {
+                            String::new()
+                        };
+                        fields.push_str(&format!(
+                            "q{pi}: history(first: {GRAPHQL_PAGE_SIZE}{path_arg}) {{ nodes {{ oid }} pageInfo {{ hasNextPage endCursor }} }} "
+                        ));
+                    }
+                    base_blocks.push_str(&format!(
+                        "b{ci}: object(expression: $c{ci}) {{ ... on Commit {{ {fields}}} }} "
+                    ));
+                }
+
+                let gql_query = format!(
+                    "query({}) {{ repository(owner: $owner, name: $name) {{ head: object(expression: $head) {{ ... on Commit {{ {head_fields}}} }} {base_blocks}}} }}",
+                    var_decls.join(", ")
+                );
+                let repo_obj = self
+                    .post_graphql_repository(&tok, &gql_query, serde_json::Value::Object(vars))
+                    .await?;
+                let head_obj = repo_obj
+                    .get("head")
+                    .filter(|v| !v.is_null())
+                    .ok_or_else(|| {
+                        AppError::Upstream(format!(
+                            "head commit `{head_owned}` not found in {owner}/{repo}"
+                        ))
+                    })?;
+                let head_oid = head_obj
+                    .get("oid")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+
+                for (cutoff, path) in chunk {
+                    let pi = distinct_paths.iter().position(|p| p == path).unwrap();
+                    let head_conn_val = head_obj.get(format!("q{pi}")).ok_or_else(|| {
+                        AppError::Upstream(format!("GraphQL response missing head.q{pi}"))
+                    })?;
+                    let mut conn: HistoryConn = serde_json::from_value(head_conn_val.clone())
+                        .map_err(|e| AppError::Upstream(format!("invalid GraphQL history: {e}")))?;
+
+                    let mut released_oids: HashSet<String> = HashSet::new();
+                    let mut base_page_info: Option<PageInfo> = None;
+                    if let Some(c) = cutoff {
+                        let ci = distinct_cutoffs.iter().position(|x| x == c).unwrap();
+                        let base_obj = repo_obj
+                            .get(format!("b{ci}"))
+                            .filter(|v| !v.is_null())
+                            .ok_or_else(|| {
+                                AppError::Upstream(format!(
+                                    "cutoff commit or tag `{c}` not found in {owner}/{repo}"
+                                ))
+                            })?;
+                        let base_oid = base_obj
+                            .get("oid")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default();
+                        if !base_oid.is_empty() && base_oid == head_oid {
+                            unreleased_by_pair.insert((cutoff.clone(), path.clone()), Vec::new());
+                            continue;
+                        }
+                        if !base_oid.is_empty() {
+                            released_oids.insert(base_oid.to_owned());
+                        }
+                        if let Some(base_conn_val) = base_obj.get(format!("q{pi}"))
+                            && let Ok(base_conn) =
+                                serde_json::from_value::<HistoryConn>(base_conn_val.clone())
+                        {
+                            for node in base_conn.nodes {
+                                released_oids.insert(node.oid);
+                            }
+                            base_page_info = base_conn.page_info;
+                        }
+                    }
+
+                    let mut collected: Vec<CommitSummaryEntry> = Vec::new();
+                    let mut scan_state = HistoryScanState::Linear;
+                    let mut head_pages = 1usize;
+                    let mut base_pages = 1usize;
+
+                    loop {
+                        for node in conn.nodes {
+                            if released_oids.contains(&node.oid) {
+                                match scan_state {
+                                    HistoryScanState::Linear => {
+                                        scan_state = HistoryScanState::Done;
+                                        break;
+                                    }
+                                    HistoryScanState::MergeSeen => continue,
+                                    HistoryScanState::Done => break,
+                                }
+                            }
+                            if matches!(scan_state, HistoryScanState::Linear)
+                                && node.parents.as_ref().is_some_and(|p| p.total_count > 1)
+                            {
+                                scan_state = HistoryScanState::MergeSeen;
+                                if let Some(c) = cutoff {
+                                    while let Some(b_info) = base_page_info.take() {
+                                        if !b_info.has_next_page {
+                                            break;
+                                        }
+                                        let Some(b_cursor) = b_info.end_cursor else {
+                                            return Err(AppError::Upstream(format!(
+                                                "GitHub GraphQL base history for path {} returned hasNextPage=true without endCursor",
+                                                path.as_deref().unwrap_or("<root>"),
+                                            )));
+                                        };
+                                        if base_pages >= MAX_HISTORY_PAGES {
+                                            return Err(AppError::Upstream(format!(
+                                                "cutoff history for path {} exceeds {} commits during merge traversal",
+                                                path.as_deref().unwrap_or("<root>"),
+                                                MAX_HISTORY_PAGES * GRAPHQL_PAGE_SIZE,
+                                            )));
+                                        }
+                                        base_pages += 1;
+                                        let base_expr = format!("{c}^{{commit}}");
+                                        let next_base: HistoryConn = self
+                                            .fetch_graphql_history_page(
+                                                &tok,
+                                                HistoryPageRequest {
+                                                    owner: &owner,
+                                                    repo: &repo,
+                                                    expr: &base_expr,
+                                                    path: path.as_deref(),
+                                                    cursor: &b_cursor,
+                                                    node_fields: "oid",
+                                                },
+                                            )
+                                            .await?;
+                                        for base_node in next_base.nodes {
+                                            released_oids.insert(base_node.oid);
+                                        }
+                                        base_page_info = next_base.page_info;
+                                    }
+                                }
+                                if released_oids.contains(&node.oid) {
+                                    continue;
+                                }
+                            }
+                            collected.push((node.oid, node.message));
+                        }
+                        if matches!(scan_state, HistoryScanState::Done) {
+                            break;
+                        }
+                        let Some(page_info) = conn.page_info else {
+                            break;
+                        };
+                        if !page_info.has_next_page {
+                            break;
+                        }
+                        let Some(cursor) = page_info.end_cursor else {
+                            return Err(AppError::Upstream(format!(
+                                "GitHub GraphQL history for path {} returned hasNextPage=true without endCursor",
+                                path.as_deref().unwrap_or("<root>"),
+                            )));
+                        };
+                        if head_pages >= MAX_HISTORY_PAGES {
+                            return Err(AppError::Upstream(format!(
+                                "commit history for path {} exceeds {} commits without reaching cutoff; create a release or set release.bootstrapSha",
+                                path.as_deref().unwrap_or("<root>"),
+                                MAX_HISTORY_PAGES * GRAPHQL_PAGE_SIZE,
+                            )));
+                        }
+                        head_pages += 1;
+
+                        let head_expr = format!("{head_owned}^{{commit}}");
+                        conn = self
+                            .fetch_graphql_history_page(
+                                &tok,
+                                HistoryPageRequest {
+                                    owner: &owner,
+                                    repo: &repo,
+                                    expr: &head_expr,
+                                    path: path.as_deref(),
+                                    cursor: &cursor,
+                                    node_fields: "oid message parents { totalCount }",
+                                },
+                            )
+                            .await?;
+                    }
+
+                    unreleased_by_pair.insert((cutoff.clone(), path.clone()), collected);
+                }
+            }
+
+            struct CandidateEntry {
+                sha: String,
+                message: String,
+                synthetics: Vec<String>,
+                all_exact: bool,
+            }
+
+            let mut pkg_candidates: IndexMap<String, Vec<CandidateEntry>> = IndexMap::new();
+            let mut sha_needs_exact_detail: IndexMap<String, bool> = IndexMap::new();
+
+            for query in &queries {
+                let mut by_sha: IndexMap<String, CandidateEntry> = IndexMap::new();
+                for filter in &query.filters {
+                    let key = (query.cutoff.clone(), filter.path.clone());
+                    let Some(commits) = unreleased_by_pair.get(&key) else {
+                        continue;
+                    };
+                    let excluded_shas: HashSet<&str> = filter
+                        .exact_synthetic
+                        .as_ref()
+                        .and(filter.excluded_changelog.as_ref())
+                        .and_then(|excluded| {
+                            unreleased_by_pair.get(&(query.cutoff.clone(), Some(excluded.clone())))
+                        })
+                        .into_iter()
+                        .flatten()
+                        .map(|(sha, _)| sha.as_str())
+                        .collect();
+                    for (sha, message) in commits {
+                        if parse_conventional_commit_with_rules(message, &commit_types).is_none() {
+                            continue;
+                        }
+                        let entry = by_sha.entry(sha.clone()).or_insert_with(|| CandidateEntry {
+                            sha: sha.clone(),
+                            message: message.clone(),
+                            synthetics: Vec::new(),
+                            all_exact: true,
+                        });
+                        match &filter.exact_synthetic {
+                            Some(synth) if !excluded_shas.contains(sha.as_str()) => {
+                                if !entry.synthetics.contains(synth) {
+                                    entry.synthetics.push(synth.clone());
+                                }
+                            }
+                            _ => {
+                                entry.all_exact = false;
+                            }
+                        }
+                    }
+                }
+                for entry in by_sha.values() {
+                    let prev = sha_needs_exact_detail
+                        .entry(entry.sha.clone())
+                        .or_insert(false);
+                    if !entry.all_exact {
+                        *prev = true;
+                    }
+                }
+                pkg_candidates.insert(query.package.clone(), by_sha.into_values().collect());
+            }
+
+            let shas_to_fetch: Vec<String> = sha_needs_exact_detail
+                .iter()
+                .filter(|&(_, needs_detail)| *needs_detail)
+                .map(|(sha, _)| sha.clone())
+                .collect();
+            if shas_to_fetch.len() > MAX_COMMIT_DETAIL_FETCHES {
+                return Err(AppError::Upstream(format!(
+                    "conventional commits exceed {MAX_COMMIT_DETAIL_FETCHES} unreleased commits needing file inspection; create a release or set release.bootstrapSha"
+                )));
+            }
+
+            let mut files_by_sha: HashMap<String, Vec<String>> = HashMap::new();
+            for sha in shas_to_fetch {
+                let detail_path = format!("/repos/{owner}/{repo}/commits/{sha}");
                 let (_, detail): (u16, Option<CommitDetailResp>) = self
                     .github_request::<(), CommitDetailResp>(
                         HttpMethod::Get,
@@ -1525,13 +2111,29 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                 let files = detail
                     .map(|d| d.files.into_iter().map(|f| f.filename).collect())
                     .unwrap_or_default();
-                records.push(CommitRecord {
-                    sha: item.sha,
-                    message: item.commit.message,
-                    files,
-                });
+                files_by_sha.insert(sha, files);
             }
-            Ok(records)
+
+            let mut result: IndexMap<String, Vec<CommitRecord>> = IndexMap::new();
+            for (pkg, entries) in pkg_candidates {
+                let records = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let files = files_by_sha
+                            .get(&entry.sha)
+                            .cloned()
+                            .unwrap_or(entry.synthetics);
+                        CommitRecord {
+                            sha: entry.sha,
+                            message: entry.message,
+                            files,
+                        }
+                    })
+                    .collect();
+                result.insert(pkg, records);
+            }
+
+            Ok(result)
         })
     }
 }
