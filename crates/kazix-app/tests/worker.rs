@@ -2876,6 +2876,87 @@ release { mode = "deterministic"; source = "commits" }
 }
 
 #[tokio::test]
+async fn rest_client_list_package_commits_stops_linearly_at_released_merge_commit() {
+    let simple_cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+packages { ["core"] = module.npmPackage("packages/core") }
+release { mode = "deterministic"; source = "commits" }
+"#,
+    )
+    .unwrap();
+    let gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "head": {
+                    "oid": "new-linear-oid",
+                    "q0": {
+                        "nodes": [
+                            { "oid": "new-linear-oid", "message": "feat(core): new linear commit", "parents": { "totalCount": 1 } },
+                            { "oid": "released-merge-oid", "message": "Merge pull request #5", "parents": { "totalCount": 2 } }
+                        ],
+                        "pageInfo": { "hasNextPage": true, "endCursor": "should-not-fetch-head" }
+                    },
+                    "q1": {
+                        "nodes": [
+                            { "oid": "released-merge-oid", "message": "Merge pull request #5", "parents": { "totalCount": 2 } }
+                        ],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                },
+                "b0": {
+                    "oid": "released-merge-oid",
+                    "q0": {
+                        "nodes": [
+                            { "oid": "released-merge-oid" }
+                        ],
+                        "pageInfo": { "hasNextPage": true, "endCursor": "should-not-fetch-base" }
+                    },
+                    "q1": {
+                        "nodes": [
+                            { "oid": "released-merge-oid" }
+                        ],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                }
+            }
+        }
+    });
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let client = GitHubRestClient::with_transport(QueueHttpTransport {
+        graphql_responses: Mutex::new(std::collections::VecDeque::from([HttpResponse {
+            status: 200,
+            body: gql.to_string(),
+        }])),
+        rest_responses: BTreeMap::new(),
+        recorded: Arc::clone(&recorded),
+    });
+    let by_pkg = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "new-linear-oid",
+            &[build_package_commit_query(
+                &simple_cfg,
+                "core",
+                Some("core@0.1.0".into()),
+            )],
+            &simple_cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+    assert_eq!(by_pkg["core"].len(), 1);
+    assert_eq!(by_pkg["core"][0].sha, "new-linear-oid");
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        1,
+        "stopping linearly at a released merge commit must not paginate base or head"
+    );
+}
+
+#[tokio::test]
 async fn push_and_merged_pr_webhooks_handle_tag_only_go_module_from_github_tags() {
     let app_keys = generate_ephemeral_rsa_keys("app-key");
     let mut state = MockGitHubState {
