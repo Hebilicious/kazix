@@ -32,6 +32,8 @@ pnpm dlx wrangler deploy
 
 Set `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET`, and `GITHUB_APP_PRIVATE_KEY` (PKCS#1 or PKCS#8 PEM) as Worker secrets via `pnpm dlx wrangler secret put <NAME>`.
 
+In `Hebilicious/kazix`, stable releases deploy `kazix-app` automatically from [`.github/workflows/release.yml`](../../.github/workflows/release.yml) using the `CLOUDFLARE_API_TOKEN` repository secret (`Workers Scripts Write`) and `CLOUDFLARE_ACCOUNT_ID` repository variable.
+
 ## Entry commands
 
 ```sh

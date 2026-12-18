@@ -1,0 +1,7 @@
+{
+  "summary": "Automate kazix-app Cloudflare Worker deployment on stable releases",
+  "kind": "internal",
+  "changes": {
+    "tooling": "patch"
+  }
+}
