@@ -970,11 +970,6 @@ where
         checked_paths.push(file.path());
         versions.insert(version);
     }
-    if versions.is_empty() && !definition.files.is_empty() {
-        return Err(format!(
-            "{name} has no existing version files (all configured files are optional and missing)"
-        ));
-    }
     if versions.len() > 1 {
         let found: Vec<&str> = versions.iter().map(String::as_str).collect();
         return Err(format!(
@@ -1009,11 +1004,6 @@ where
         let version = read_version(file, &text)?;
         checked_paths.push(file.path());
         versions.insert(version);
-    }
-    if versions.is_empty() && !definition.files.is_empty() {
-        return Err(format!(
-            "{name} has no existing version files (all configured files are optional and missing)"
-        ));
     }
     if versions.len() > 1 {
         let found: Vec<&str> = versions.iter().map(String::as_str).collect();
