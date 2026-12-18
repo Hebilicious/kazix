@@ -13,6 +13,7 @@ components = ["clippy", "rustfmt"]
 targets = ["wasm32-unknown-unknown"]
 
 [plugins.tools]
+nu = "https://raw.githubusercontent.com/Hebilicious/proto-plugins/main/plugins/nu/nu.toml"
 pkl = "https://raw.githubusercontent.com/milesj/proto-plugins/refs/heads/master/pkl.toml"
 actionlint = "file://./tools/proto/actionlint.toml"
 wasm-bindgen = "file://./tools/proto/wasm-bindgen.toml"
