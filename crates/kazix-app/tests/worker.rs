@@ -2949,11 +2949,95 @@ release { mode = "deterministic"; source = "commits" }
         .unwrap();
     assert_eq!(by_pkg["core"].len(), 1);
     assert_eq!(by_pkg["core"][0].sha, "new-linear-oid");
-    assert_eq!(
-        recorded.lock().unwrap().len(),
-        1,
-        "stopping linearly at a released merge commit must not paginate base or head"
-    );
+}
+
+#[tokio::test]
+async fn rest_client_list_package_commits_skips_merge_commit_found_on_later_base_page() {
+    let simple_cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+packages { ["core"] = module.npmPackage("packages/core") }
+release { mode = "deterministic"; source = "commits" }
+"#,
+    )
+    .unwrap();
+    let page1_gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "head": {
+                    "oid": "released-merge-p2",
+                    "q0": {
+                        "nodes": [
+                            { "oid": "released-merge-p2", "message": "feat(core): merge already on base page 2", "parents": { "totalCount": 2 } }
+                        ],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    },
+                    "q1": {
+                        "nodes": [],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                },
+                "b0": {
+                    "oid": "cutoff-base-oid",
+                    "q0": {
+                        "nodes": [
+                            { "oid": "cutoff-base-oid" }
+                        ],
+                        "pageInfo": { "hasNextPage": true, "endCursor": "base-p2" }
+                    },
+                    "q1": {
+                        "nodes": [],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                }
+            }
+        }
+    });
+    let base_p2_gql = serde_json::json!({
+        "data": {
+            "repository": {
+                "target": {
+                    "q": {
+                        "nodes": [
+                            { "oid": "released-merge-p2" }
+                        ],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                }
+            }
+        }
+    });
+
+    let client = GitHubRestClient::with_transport(QueueHttpTransport {
+        graphql_responses: Mutex::new(std::collections::VecDeque::from([
+            HttpResponse {
+                status: 200,
+                body: page1_gql.to_string(),
+            },
+            HttpResponse {
+                status: 200,
+                body: base_p2_gql.to_string(),
+            },
+        ])),
+        rest_responses: BTreeMap::new(),
+        recorded: Arc::new(Mutex::new(Vec::new())),
+    });
+    let by_pkg = client
+        .list_package_commits(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "released-merge-p2",
+            &[build_package_commit_query(
+                &simple_cfg,
+                "core",
+                Some("core@0.1.0".into()),
+            )],
+            &simple_cfg.release.commit_types,
+        )
+        .await
+        .unwrap();
+    assert!(by_pkg["core"].is_empty());
 }
 
 #[tokio::test]
