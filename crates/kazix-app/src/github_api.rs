@@ -173,7 +173,7 @@ pub trait JwksProvider {
 pub struct PackagePathFilter {
     pub path: Option<String>,
     pub exact_synthetic: Option<String>,
-    pub excluded_paths: Vec<String>,
+    pub excluded_changelog: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,34 +294,26 @@ pub fn build_package_commit_query(
             if !prefix.is_empty() && !has_glob_meta(prefix) {
                 let exclusive = !has_negation && is_exclusive_prefix(config, pkg_name, prefix);
                 let exact_synthetic = exclusive.then(|| format!("{prefix}/__kazix_path_match__"));
-                let mut excluded_paths = Vec::new();
-                if exclusive
-                    && let Some(changelog) = pkg_changelog
-                    && (changelog == prefix || changelog.starts_with(&format!("{prefix}/")))
-                {
-                    excluded_paths.push(changelog.to_owned());
-                }
+                let excluded_changelog = if exclusive {
+                    pkg_changelog
+                        .filter(|c| *c == prefix || c.starts_with(&format!("{prefix}/")))
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
                 filters.push(PackagePathFilter {
                     path: Some(prefix.to_owned()),
                     exact_synthetic,
-                    excluded_paths,
+                    excluded_changelog,
                 });
                 continue;
             }
-        }
-        if !has_glob_meta(clean) {
-            filters.push(PackagePathFilter {
-                path: Some(clean.to_owned()),
-                exact_synthetic: None,
-                excluded_paths: Vec::new(),
-            });
-            continue;
         }
         match literal_dir_prefix(clean) {
             Some(prefix) => filters.push(PackagePathFilter {
                 path: Some(prefix),
                 exact_synthetic: None,
-                excluded_paths: Vec::new(),
+                excluded_changelog: None,
             }),
             None => {
                 has_root = true;
@@ -337,7 +329,7 @@ pub fn build_package_commit_query(
             filters: vec![PackagePathFilter {
                 path: None,
                 exact_synthetic: None,
-                excluded_paths: Vec::new(),
+                excluded_changelog: None,
             }],
         };
     }
@@ -347,13 +339,9 @@ pub fn build_package_commit_query(
         if let Some(existing) = deduped.iter_mut().find(|e| e.path == filter.path) {
             if filter.exact_synthetic.is_none() {
                 existing.exact_synthetic = None;
-                existing.excluded_paths.clear();
-            } else if existing.exact_synthetic.is_some() {
-                for excluded in filter.excluded_paths {
-                    if !existing.excluded_paths.contains(&excluded) {
-                        existing.excluded_paths.push(excluded);
-                    }
-                }
+                existing.excluded_changelog = None;
+            } else if existing.exact_synthetic.is_some() && existing.excluded_changelog.is_none() {
+                existing.excluded_changelog = filter.excluded_changelog;
             }
         } else {
             deduped.push(filter);
@@ -806,11 +794,12 @@ impl<T: HttpTransport> GitHubRestClient<T> {
         Ok(found)
     }
 
-    async fn fetch_graphql_history_page<R: for<'de> Deserialize<'de>>(
+    async fn post_graphql_repository(
         &self,
         token: &str,
-        req: HistoryPageRequest<'_>,
-    ) -> Result<R, AppError> {
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<serde_json::Value, AppError> {
         #[derive(Deserialize)]
         struct GqlErr {
             message: String,
@@ -822,37 +811,9 @@ impl<T: HttpTransport> GitHubRestClient<T> {
             errors: Vec<GqlErr>,
         }
 
-        let (query, vars) = if let Some(p) = req.path {
-            (
-                format!(
-                    "query($owner: String!, $name: String!, $expr: String!, $path: String!, $cursor: String!) {{ repository(owner: $owner, name: $name) {{ target: object(expression: $expr) {{ ... on Commit {{ q: history(first: {GRAPHQL_PAGE_SIZE}, after: $cursor, path: $path) {{ nodes {{ {} }} pageInfo {{ hasNextPage endCursor }} }} }} }} }} }}",
-                    req.node_fields
-                ),
-                serde_json::json!({
-                    "owner": req.owner,
-                    "name": req.repo,
-                    "expr": req.expr,
-                    "path": p,
-                    "cursor": req.cursor,
-                }),
-            )
-        } else {
-            (
-                format!(
-                    "query($owner: String!, $name: String!, $expr: String!, $cursor: String!) {{ repository(owner: $owner, name: $name) {{ target: object(expression: $expr) {{ ... on Commit {{ q: history(first: {GRAPHQL_PAGE_SIZE}, after: $cursor) {{ nodes {{ {} }} pageInfo {{ hasNextPage endCursor }} }} }} }} }} }}",
-                    req.node_fields
-                ),
-                serde_json::json!({
-                    "owner": req.owner,
-                    "name": req.repo,
-                    "expr": req.expr,
-                    "cursor": req.cursor,
-                }),
-            )
-        };
         let body = serde_json::json!({
             "query": query,
-            "variables": vars,
+            "variables": variables,
         });
         let (_, resp): (u16, Option<GqlEnvelope>) = self
             .github_request(
@@ -863,8 +824,8 @@ impl<T: HttpTransport> GitHubRestClient<T> {
                 Some(&body),
             )
             .await?;
-        let resp = resp
-            .ok_or_else(|| AppError::Upstream("empty GitHub GraphQL pagination response".into()))?;
+        let resp =
+            resp.ok_or_else(|| AppError::Upstream("empty GitHub GraphQL response".into()))?;
         if !resp.errors.is_empty() {
             let msgs: Vec<&str> = resp.errors.iter().map(|e| e.message.as_str()).collect();
             return Err(AppError::Upstream(format!(
@@ -872,11 +833,50 @@ impl<T: HttpTransport> GitHubRestClient<T> {
                 msgs.join("; ")
             )));
         }
-        let next_val = resp
-            .data
-            .as_ref()
-            .and_then(|d| d.get("repository"))
-            .and_then(|r| r.get("target"))
+        resp.data
+            .and_then(|mut d| d.get_mut("repository").map(serde_json::Value::take))
+            .ok_or_else(|| AppError::Upstream("GitHub GraphQL response missing repository".into()))
+    }
+
+    async fn fetch_graphql_history_page<R: for<'de> Deserialize<'de>>(
+        &self,
+        token: &str,
+        req: HistoryPageRequest<'_>,
+    ) -> Result<R, AppError> {
+        let mut vars = serde_json::Map::from_iter([
+            (
+                "owner".into(),
+                serde_json::Value::String(req.owner.to_owned()),
+            ),
+            (
+                "name".into(),
+                serde_json::Value::String(req.repo.to_owned()),
+            ),
+            (
+                "expr".into(),
+                serde_json::Value::String(req.expr.to_owned()),
+            ),
+            (
+                "cursor".into(),
+                serde_json::Value::String(req.cursor.to_owned()),
+            ),
+        ]);
+        let (path_decl, path_arg) = match req.path {
+            Some(p) => {
+                vars.insert("path".into(), serde_json::Value::String(p.to_owned()));
+                (", $path: String!", ", path: $path")
+            }
+            None => ("", ""),
+        };
+        let query = format!(
+            "query($owner: String!, $name: String!, $expr: String!, $cursor: String!{path_decl}) {{ repository(owner: $owner, name: $name) {{ target: object(expression: $expr) {{ ... on Commit {{ q: history(first: {GRAPHQL_PAGE_SIZE}, after: $cursor{path_arg}) {{ nodes {{ {} }} pageInfo {{ hasNextPage endCursor }} }} }} }} }} }}",
+            req.node_fields
+        );
+        let repo_obj = self
+            .post_graphql_repository(token, &query, serde_json::Value::Object(vars))
+            .await?;
+        let next_val = repo_obj
+            .get("target")
             .and_then(|t| t.get("q"))
             .ok_or_else(|| {
                 AppError::Upstream("GraphQL pagination response missing target.q".into())
@@ -1701,16 +1701,6 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
             const MAX_COMMIT_DETAIL_FETCHES: usize = 50;
 
             #[derive(Deserialize)]
-            struct GraphQlError {
-                message: String,
-            }
-            #[derive(Deserialize)]
-            struct GraphQlResp {
-                data: Option<serde_json::Value>,
-                #[serde(default)]
-                errors: Vec<GraphQlError>,
-            }
-            #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct ParentCount {
                 total_count: usize,
@@ -1768,10 +1758,10 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
             for query in &queries {
                 for filter in &query.filters {
                     push_pair((query.cutoff.clone(), filter.path.clone()));
-                    if filter.exact_synthetic.is_some() {
-                        for excluded in &filter.excluded_paths {
-                            push_pair((query.cutoff.clone(), Some(excluded.clone())));
-                        }
+                    if filter.exact_synthetic.is_some()
+                        && let Some(excluded) = &filter.excluded_changelog
+                    {
+                        push_pair((query.cutoff.clone(), Some(excluded.clone())));
                     }
                 }
             }
@@ -1833,30 +1823,28 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
 
                 let mut head_fields = String::from("oid ");
                 for (i, path) in distinct_paths.iter().enumerate() {
-                    if path.is_some() {
-                        head_fields.push_str(&format!(
-                            "q{i}: history(first: {GRAPHQL_PAGE_SIZE}, path: $p{i}) {{ nodes {{ oid message parents {{ totalCount }} }} pageInfo {{ hasNextPage endCursor }} }} "
-                        ));
+                    let path_arg = if path.is_some() {
+                        format!(", path: $p{i}")
                     } else {
-                        head_fields.push_str(&format!(
-                            "q{i}: history(first: {GRAPHQL_PAGE_SIZE}) {{ nodes {{ oid message parents {{ totalCount }} }} pageInfo {{ hasNextPage endCursor }} }} "
-                        ));
-                    }
+                        String::new()
+                    };
+                    head_fields.push_str(&format!(
+                        "q{i}: history(first: {GRAPHQL_PAGE_SIZE}{path_arg}) {{ nodes {{ oid message parents {{ totalCount }} }} pageInfo {{ hasNextPage endCursor }} }} "
+                    ));
                 }
 
                 let mut base_blocks = String::new();
                 for (ci, path_indices) in &cutoff_paths {
                     let mut fields = String::from("oid ");
                     for pi in path_indices {
-                        if distinct_paths[*pi].is_some() {
-                            fields.push_str(&format!(
-                                "q{pi}: history(first: {GRAPHQL_PAGE_SIZE}, path: $p{pi}) {{ nodes {{ oid }} pageInfo {{ hasNextPage endCursor }} }} "
-                            ));
+                        let path_arg = if distinct_paths[*pi].is_some() {
+                            format!(", path: $p{pi}")
                         } else {
-                            fields.push_str(&format!(
-                                "q{pi}: history(first: {GRAPHQL_PAGE_SIZE}) {{ nodes {{ oid }} pageInfo {{ hasNextPage endCursor }} }} "
-                            ));
-                        }
+                            String::new()
+                        };
+                        fields.push_str(&format!(
+                            "q{pi}: history(first: {GRAPHQL_PAGE_SIZE}{path_arg}) {{ nodes {{ oid }} pageInfo {{ hasNextPage endCursor }} }} "
+                        ));
                     }
                     base_blocks.push_str(&format!(
                         "b{ci}: object(expression: $c{ci}) {{ ... on Commit {{ {fields}}} }} "
@@ -1867,36 +1855,9 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                     "query({}) {{ repository(owner: $owner, name: $name) {{ head: object(expression: $head) {{ ... on Commit {{ {head_fields}}} }} {base_blocks}}} }}",
                     var_decls.join(", ")
                 );
-                let body = serde_json::json!({
-                    "query": gql_query,
-                    "variables": serde_json::Value::Object(vars),
-                });
-
-                let (_, resp): (u16, Option<GraphQlResp>) = self
-                    .github_request(
-                        HttpMethod::Post,
-                        "/graphql",
-                        Some(&tok),
-                        "application/json",
-                        Some(&body),
-                    )
+                let repo_obj = self
+                    .post_graphql_repository(&tok, &gql_query, serde_json::Value::Object(vars))
                     .await?;
-                let resp =
-                    resp.ok_or_else(|| AppError::Upstream("empty GitHub GraphQL response".into()))?;
-                if !resp.errors.is_empty() {
-                    let msgs: Vec<&str> = resp.errors.iter().map(|e| e.message.as_str()).collect();
-                    return Err(AppError::Upstream(format!(
-                        "GitHub GraphQL error: {}",
-                        msgs.join("; ")
-                    )));
-                }
-                let repo_obj = resp
-                    .data
-                    .as_ref()
-                    .and_then(|d| d.get("repository"))
-                    .ok_or_else(|| {
-                        AppError::Upstream("GitHub GraphQL response missing repository".into())
-                    })?;
                 let head_obj = repo_obj
                     .get("head")
                     .filter(|v| !v.is_null())
@@ -2080,20 +2041,17 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                     let Some(commits) = unreleased_by_pair.get(&key) else {
                         continue;
                     };
-                    let excluded_shas: HashSet<&str> = if filter.exact_synthetic.is_some() {
-                        filter
-                            .excluded_paths
-                            .iter()
-                            .filter_map(|excluded| {
-                                unreleased_by_pair
-                                    .get(&(query.cutoff.clone(), Some(excluded.clone())))
-                            })
-                            .flatten()
-                            .map(|(sha, _)| sha.as_str())
-                            .collect()
-                    } else {
-                        HashSet::new()
-                    };
+                    let excluded_shas: HashSet<&str> = filter
+                        .exact_synthetic
+                        .as_ref()
+                        .and(filter.excluded_changelog.as_ref())
+                        .and_then(|excluded| {
+                            unreleased_by_pair.get(&(query.cutoff.clone(), Some(excluded.clone())))
+                        })
+                        .into_iter()
+                        .flatten()
+                        .map(|(sha, _)| sha.as_str())
+                        .collect();
                     for (sha, message) in commits {
                         if parse_conventional_commit_with_rules(message, &commit_types).is_none() {
                             continue;
