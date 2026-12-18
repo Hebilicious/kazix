@@ -1,0 +1,18 @@
+[package]
+name = "kazix-core-wasm"
+description = "WebAssembly bindings for evaluating kazix.pkl natively via kazix-core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kazix-core = { path = "../kazix-core", default-features = false }
+serde_json.workspace = true
+wasm-bindgen.workspace = true
+
+[dev-dependencies]
+kazix-core = { path = "../kazix-core" }

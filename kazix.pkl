@@ -4,9 +4,16 @@ packages {
   ["kazix"] {
     paths {
       "crates/*/src/**"
+      "crates/*/examples/**"
       "crates/*/Cargo.toml"
       "Cargo.toml"
       "Cargo.lock"
+      "packages/kazix-core/src/**"
+      "packages/kazix-core/scripts/**"
+      "packages/kazix-core/package.json"
+      "packages/kazix-core/pnpm-lock.yaml"
+      "packages/kazix-core/pnpm-workspace.yaml"
+      "packages/kazix-core/tsconfig.json"
       "pkl/Kazix.pkl"
       "pkl/PklProject"
       "pkl/version.txt"
@@ -24,11 +31,15 @@ packages {
           table = "workspace.package"
           key = "version"
         }
-        for (crate in List("kazix-core", "kazix-cli", "kazix-app")) {
+        for (crate in List("kazix-core", "kazix-cli", "kazix-app", "kazix-core-wasm")) {
           new CargoLockVersionFile {
             path = "Cargo.lock"
             `package` = crate
           }
+        }
+        new JsonVersionFile {
+          path = "packages/kazix-core/package.json"
+          key = "version"
         }
         new PatternVersionFile {
           path = "pkl/version.txt"
@@ -47,10 +58,18 @@ packages {
     ".github/**"
     ".agents/**"
     ".moon/**"
+    ".gitignore"
+    ".prototools"
     "evals/**"
     "tools/**"
     "crates/*/tests/**"
+    "packages/kazix-core/tests/**"
+    "packages/kazix-core/moon.yml"
+    "packages/kazix-core/README.md"
+    "crates/*/moon.yml"
+    "crates/*/README.md"
     "kazix.pkl"
+    "moon.yml"
     "*.md"
   })
 }
@@ -66,5 +85,12 @@ branchCheck {
 }
 
 app {
-  oidcToken = false
+  oidcToken = true
+  allowedRefs {
+    "refs/tags/v*"
+    "refs/heads/main"
+  }
+  allowedWorkflows {
+    ".github/workflows/release.yml"
+  }
 }

@@ -6,6 +6,9 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -15,38 +18,47 @@ jobs:
     name: Check and test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: "1.99.0"
-          components: clippy, rustfmt
-          targets: wasm32-unknown-unknown
+          fetch-depth: 0
+
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+        env:
+          PROTO_GITHUB_TOKEN: ${{ github.token }}
+        with:
+          auto-install: false
+          cache: true
+          cache-version: ci-v2-rust-pkl
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.prototools', 'rust-toolchain.toml') }}
+
+      - name: Install proto toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          proto trust .prototools
+          for tool in rust moon pkl actionlint; do
+            proto install --yes --quiet "$tool"
+          done
+          if ! cargo --version >/dev/null 2>&1; then
+            rust_version="$(sed -n 's/^rust = "\([^"]*\)"/\1/p' .prototools)"
+            rustup toolchain uninstall "$rust_version" || true
+            rustup toolchain install "$rust_version" --profile minimal --component clippy --component rustfmt --target wasm32-unknown-unknown
+          fi
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install pkl and actionlint
-        shell: bash
-        run: |
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL "https://github.com/apple/pkl/releases/download/0.33.1/pkl-linux-amd64" -o "$HOME/.local/bin/pkl"
-          chmod +x "$HOME/.local/bin/pkl"
-          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" | tar -xz -C "$HOME/.local/bin" actionlint
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Check Clippy lints
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check formatting and Clippy lints
+        run: moon run root:check
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: moon run root:test
 
       - name: Check wasm32 portability
-        run: |
-          cargo check -p kazix-core --no-default-features --target wasm32-unknown-unknown
-          cargo check -p kazix-app --target wasm32-unknown-unknown
+        run: moon run root:wasm
 
       - name: Lint GitHub workflows and action
         run: |
@@ -57,11 +69,50 @@ jobs:
           fi
 
       - name: Validate Pkl schema package
+        run: moon run pkl:test
+
+  kazix-core-js:
+    name: Build and test @kazix/core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+        env:
+          PROTO_GITHUB_TOKEN: ${{ github.token }}
+        with:
+          auto-install: false
+          cache: true
+          cache-version: ci-v2-kazix-core-js
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.prototools', 'rust-toolchain.toml') }}
+
+      - name: Install proto toolchains
+        shell: bash
         run: |
-          if [ -f pkl/PklProject ]; then
-            pkl project package --skip-publish-check pkl
-            pkl eval pkl/Kazix.pkl > /dev/null
-            for example in pkl/examples/*.pkl; do
-              [ -f "$example" ] && pkl eval "$example" > /dev/null
-            done
+          set -euo pipefail
+          proto trust .prototools
+          for tool in rust moon nu node pnpm wasm-bindgen wasm-opt; do
+            proto install --yes --quiet "$tool"
+          done
+          if ! cargo --version >/dev/null 2>&1; then
+            rust_version="$(sed -n 's/^rust = "\([^"]*\)"/\1/p' .prototools)"
+            rustup toolchain uninstall "$rust_version" || true
+            rustup toolchain install "$rust_version" --profile minimal --target wasm32-unknown-unknown
           fi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: kazix-core-js
+
+      - name: Install @kazix/core dependencies
+        working-directory: packages/kazix-core
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and test @kazix/core
+        run: moon run kazix-core-js:test

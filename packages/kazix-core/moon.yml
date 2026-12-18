@@ -1,0 +1,53 @@
+language: "typescript"
+layer: "library"
+
+project:
+  title: "kazix-core-js"
+  description: "Published @kazix/core npm package wrapping kazix-core-wasm with TypeScript declarations and Node.js repo loading."
+
+tasks:
+  build:
+    description: "Compile kazix-core-wasm, optimize .wasm with wasm-opt, verify generated TypeScript declarations, and build dist/."
+    command: "nu"
+    args: ["scripts/build.nu"]
+    inputs:
+      - "package.json"
+      - "tsconfig.json"
+      - "scripts/**"
+      - "src/**/*.ts"
+      - "/LICENSE"
+      - "/Cargo.toml"
+      - "/crates/kazix-core/Cargo.toml"
+      - "/crates/kazix-core/src/**/*.rs"
+      - "/crates/kazix-core-wasm/Cargo.toml"
+      - "/crates/kazix-core-wasm/src/**/*.rs"
+      - "/crates/kazix-core-wasm/examples/**/*.rs"
+      - "/pkl/Kazix.pkl"
+    outputs:
+      - "dist"
+      - "LICENSE"
+    toolchains: ["system"]
+
+  generate-types:
+    description: "Regenerate checked-in src/config.ts from kazix-core's Config JSON Schema without touching dist/."
+    script: "cargo run -q --manifest-path ../../Cargo.toml -p kazix-core-wasm --example emit_schema | node scripts/generate-types.mjs --schema-stdin"
+    options:
+      cache: false
+      runInCI: false
+    toolchains: ["system"]
+
+  test:
+    description: "Build @kazix/core and run Node.js parity, import, security, trap-recovery, and packed-tarball tests."
+    command: "node"
+    args: ["--test", "tests/config.test.mjs"]
+    deps: ["build"]
+    tags: ["candidate"]
+    inputs:
+      - "package.json"
+      - "dist/**"
+      - "LICENSE"
+      - "README.md"
+      - "tests/**"
+      - "/kazix.pkl"
+      - "/pkl/examples/*.pkl"
+    toolchains: ["system"]

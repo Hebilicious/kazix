@@ -13,7 +13,19 @@ pub const CONFIG_JSON_PATH: &str = "kazix.json";
 pub const CONFIG_PKL_PATH: &str = "kazix.pkl";
 pub const CONFIG_SNAPSHOT_PATH: &str = ".kazix/config.json";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum BumpLevel {
     Patch,
@@ -31,21 +43,23 @@ impl BumpLevel {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum BumpTiming {
     Branch,
     Release,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ReleaseMode {
     Authored,
     Deterministic,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum CascadeBump {
     #[default]
@@ -55,10 +69,6 @@ pub enum CascadeBump {
 }
 
 impl CascadeBump {
-    pub fn is_default(&self) -> bool {
-        matches!(self, Self::Patch)
-    }
-
     pub fn as_bump_level(self) -> Option<BumpLevel> {
         match self {
             Self::Patch => Some(BumpLevel::Patch),
@@ -68,7 +78,9 @@ impl CascadeBump {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReleaseSource {
     #[default]
@@ -77,18 +89,14 @@ pub enum ReleaseSource {
     NotesOrCommits,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum PrStrategy {
     #[default]
     Combined,
     PerPackage,
-}
-
-impl PrStrategy {
-    pub fn is_default(&self) -> bool {
-        matches!(self, Self::Combined)
-    }
 }
 
 pub const RELEASE_BRANCH_PREFIX: &str = "kazix-release";
@@ -117,7 +125,7 @@ pub fn parse_release_branch<'a>(head: &'a str, base: &str) -> Option<ReleaseBran
     (!pkg.is_empty()).then_some(ReleaseBranchTarget::Package(pkg))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "format", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum VersionFile {
     Json {
@@ -132,7 +140,7 @@ pub enum VersionFile {
     CargoLock {
         path: String,
         package: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default)]
         optional: bool,
     },
     Yaml {
@@ -166,7 +174,7 @@ impl VersionFile {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VersionConfig {
     pub bump: BumpTiming,
@@ -174,7 +182,9 @@ pub struct VersionConfig {
     pub files: Vec<VersionFile>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreMajorConfig {
     #[serde(default)]
@@ -183,13 +193,7 @@ pub struct PreMajorConfig {
     pub minor_as_patch: bool,
 }
 
-impl PreMajorConfig {
-    pub fn is_default(&self) -> bool {
-        !self.major_as_minor && !self.minor_as_patch
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackageConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,7 +201,7 @@ pub struct PackageConfig {
     pub paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<VersionConfig>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub depends_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changelog: Option<String>,
@@ -223,14 +227,14 @@ impl PackageConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReleaseLanguage {
     pub tag: String,
     pub since: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReleaseTemplates {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -241,7 +245,9 @@ pub struct ReleaseTemplates {
     pub pr_body: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum CommitBump {
     Major,
@@ -266,7 +272,7 @@ fn default_commit_note_kind() -> NoteKind {
     NoteKind::Improvement
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommitTypeRule {
     #[serde(default)]
@@ -275,11 +281,11 @@ pub struct CommitTypeRule {
     pub kind: NoteKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub hide: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReleaseConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,7 +298,7 @@ pub struct ReleaseConfig {
     pub mode: Option<ReleaseMode>,
     #[serde(default)]
     pub source: ReleaseSource,
-    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[serde(default)]
     pub commit_types: IndexMap<String, CommitTypeRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap_sha: Option<String>,
@@ -300,42 +306,42 @@ pub struct ReleaseConfig {
     pub modules: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub areas: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub languages: Vec<ReleaseLanguage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_version_command: Option<String>,
-    #[serde(default, skip_serializing_if = "PreMajorConfig::is_default")]
+    #[serde(default)]
     pub pre_major: PreMajorConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prerelease: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_as: Option<String>,
-    #[serde(default, skip_serializing_if = "CascadeBump::is_default")]
+    #[serde(default)]
     pub cascade_bump: CascadeBump,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<bool>,
-    #[serde(default, skip_serializing_if = "PrStrategy::is_default")]
+    #[serde(default)]
     pub pr_strategy: PrStrategy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub templates: Option<ReleaseTemplates>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BranchCheckConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     #[serde(default)]
     pub skip_unversioned_only: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub skip_branches: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub skip_authors: Vec<String>,
     #[serde(default)]
     pub pr_comment: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppConfig {
     #[serde(default = "default_true")]
@@ -344,11 +350,11 @@ pub struct AppConfig {
     pub webhook_release_pr: bool,
     #[serde(default = "default_true")]
     pub oidc_token: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub release_branches: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub allowed_refs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub allowed_workflows: Vec<String>,
 }
 
@@ -376,7 +382,9 @@ impl Default for AppConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum VersionGroupMode {
     #[default]
@@ -384,7 +392,7 @@ pub enum VersionGroupMode {
     Linked,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VersionGroupConfig {
     #[serde(default)]
@@ -398,7 +406,7 @@ pub struct VersionGroupConfig {
     pub replace_package_tags: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
     #[serde(default = "default_base")]
@@ -408,9 +416,9 @@ pub struct Config {
     #[serde(default = "default_releases")]
     pub releases: String,
     pub packages: IndexMap<String, PackageConfig>,
-    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[serde(default)]
     pub groups: IndexMap<String, VersionGroupConfig>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub derived: Vec<String>,
     #[serde(default)]
     pub release: ReleaseConfig,
@@ -418,6 +426,14 @@ pub struct Config {
     pub branch_check: BranchCheckConfig,
     #[serde(default)]
     pub app: AppConfig,
+}
+
+pub fn config_serialize_json_schema() -> serde_json::Value {
+    let schema = schemars::generate::SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<Config>();
+    serde_json::to_value(schema).expect("Config JSON schema serializes")
 }
 
 fn default_true() -> bool {

@@ -1,0 +1,21 @@
+name = "wasm-opt"
+type = "cli"
+
+[platform.linux]
+download-file = "binaryen-version_{versionMajor}-{arch}-linux.tar.gz"
+exe-path = "binaryen-version_{versionMajor}/bin/wasm-opt"
+
+[platform.macos]
+download-file = "binaryen-version_{versionMajor}-{arch}-macos.tar.gz"
+exe-path = "binaryen-version_{versionMajor}/bin/wasm-opt"
+
+[install]
+download-url = "https://github.com/WebAssembly/binaryen/releases/download/version_{versionMajor}/{download_file}"
+
+[install.arch]
+x86_64 = "x86_64"
+aarch64 = "aarch64"
+
+[resolve]
+git-url = "https://github.com/WebAssembly/binaryen"
+version-pattern = "^version_(?<major>\\d+)$"
