@@ -301,7 +301,6 @@ release {
     ];
 
     let resolved = resolve_notes_from_history(&cfg, &[], &history, &IndexMap::new()).unwrap();
-    // perf (non-breaking) is ignored; refactor, chore (hidden), and perf! remain.
     assert_eq!(resolved.notes.len(), 3);
     assert!(
         resolved
