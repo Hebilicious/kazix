@@ -33,33 +33,33 @@ def main [] {
   }
 
   with-env { RUSTFLAGS: $rustflags } {
-    ^cargo build --manifest-path ($repo_root | path join "Cargo.toml") -p kazix-config-wasm --profile wasm-release --target wasm32-unknown-unknown
+    ^cargo build --manifest-path ($repo_root | path join "Cargo.toml") -p kazix-core-wasm --profile wasm-release --target wasm32-unknown-unknown
   }
 
   rm -rf $dist_dir
   mkdir $dist_dir
 
-  let wasm_in = ($repo_root | path join "target" "wasm32-unknown-unknown" "wasm-release" "kazix_config_wasm.wasm")
+  let wasm_in = ($repo_root | path join "target" "wasm32-unknown-unknown" "wasm-release" "kazix_core_wasm.wasm")
   ^wasm-bindgen --target bundler --out-dir $dist_dir $wasm_in
 
-  rm -f ($dist_dir | path join "kazix_config_wasm.js") ($dist_dir | path join "kazix_config_wasm.d.ts")
+  rm -f ($dist_dir | path join "kazix_core_wasm.js") ($dist_dir | path join "kazix_core_wasm.d.ts")
 
-  let bg_js_path = ($dist_dir | path join "kazix_config_wasm_bg.js")
+  let bg_js_path = ($dist_dir | path join "kazix_core_wasm_bg.js")
   let bg_js = (open --raw $bg_js_path)
   let target_setter = "export function __wbg_set_wasm(val) {\n    wasm = val;\n}"
   if not ($bg_js | str contains $target_setter) {
     error make {
-      msg: "generated kazix_config_wasm_bg.js did not contain expected __wbg_set_wasm setter; update build.nu for the new wasm-bindgen output"
+      msg: "generated kazix_core_wasm_bg.js did not contain expected __wbg_set_wasm setter; update build.nu for the new wasm-bindgen output"
     }
   }
   let patched_setter = "export function __wbg_set_wasm(val) {\n    wasm = val;\n    cachedDataViewMemory0 = null;\n    cachedUint8ArrayMemory0 = null;\n}"
   $bg_js | str replace $target_setter $patched_setter | save -f $bg_js_path
 
-  let wasm_out = ($dist_dir | path join "kazix_config_wasm_bg.wasm")
+  let wasm_out = ($dist_dir | path join "kazix_core_wasm_bg.wasm")
   ^wasm-opt -Oz --strip-debug --strip-producers --strip-dwarf --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue -o $wasm_out $wasm_out
 
   let schema_json = (
-    ^cargo run -q --manifest-path ($repo_root | path join "Cargo.toml") -p kazix-config-wasm --example emit_schema
+    ^cargo run -q --manifest-path ($repo_root | path join "Cargo.toml") -p kazix-core-wasm --example emit_schema
   )
   $schema_json | save -f ($dist_dir | path join "schema.json")
 

@@ -1,5 +1,5 @@
 [package]
-name = "kazix-config-wasm"
+name = "kazix-core-wasm"
 description = "WebAssembly bindings for evaluating kazix.pkl natively via kazix-core."
 version.workspace = true
 edition.workspace = true

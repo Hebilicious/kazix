@@ -1,13 +1,13 @@
-# `@kazix/config`
+# `@kazix/core`
 
-Pure-WebAssembly evaluator for `kazix.pkl`, compiled from `kazix-core` (`pklr` + bundled `Kazix.pkl`). Runs offline in Node.js with zero native `pkl` binary and zero network fetches.
+Pure-WebAssembly JavaScript and TypeScript bindings for `kazix-core`, including offline `kazix.pkl` evaluation (`pklr` + bundled `Kazix.pkl`) with zero native `pkl` binary and zero network fetches.
 
 ## Usage
 
 ### Evaluate Pkl source directly
 
 ```ts
-import { evalConfig } from "@kazix/config";
+import { evalConfig } from "@kazix/core";
 
 const config = evalConfig(`
 amends "kazix:/Kazix.pkl"
@@ -20,7 +20,7 @@ packages {
 With virtual repo-relative imports:
 
 ```ts
-import { evalConfig } from "@kazix/config";
+import { evalConfig } from "@kazix/core";
 
 const config = evalConfig(entrySource, {
   path: "kazix.pkl",
@@ -33,7 +33,7 @@ const config = evalConfig(entrySource, {
 ### Load from a repository directory in Node.js
 
 ```ts
-import { loadConfig } from "@kazix/config/node";
+import { loadConfig } from "@kazix/core/node";
 
 const config = loadConfig(process.cwd());
 ```
@@ -43,17 +43,17 @@ const config = loadConfig(process.cwd());
 ### Custom runtimes (precompiled `WebAssembly.Module`)
 
 ```ts
-import { evalConfig, initSync } from "@kazix/config";
+import { evalConfig, initSync } from "@kazix/core";
 
 initSync({ module: compiledWasmModule });
 const config = evalConfig(source);
 ```
 
-Pin `@kazix/config` to the same version as your `kazix` CLI: the bundled `Kazix.pkl` schema always matches `schemaVersion()`.
+Pin `@kazix/core` to the same version as your `kazix` CLI: the bundled `Kazix.pkl` schema always matches `schemaVersion()`.
 
 ## Development
 
 ```sh
-moon run kazix-config:build
-moon run kazix-config:test
+moon run kazix-core-js:build
+moon run kazix-core-js:test
 ```

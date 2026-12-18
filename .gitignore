@@ -14,4 +14,4 @@ node_modules/
 .wrangler/
 .out/
 crates/kazix-app/build/
-packages/kazix-config/LICENSE
+packages/kazix-core/LICENSE

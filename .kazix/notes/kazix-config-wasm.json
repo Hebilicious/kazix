@@ -1,8 +1,0 @@
-{
-  "summary": "Publish the @kazix/config pure-WASM npm package (backed by kazix-config-wasm) with generated TypeScript declarations and Node.js repository loading.",
-  "kind": "feature",
-  "changes": {
-    "kazix": "minor",
-    "tooling": "patch"
-  }
-}

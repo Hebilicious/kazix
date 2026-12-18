@@ -71,8 +71,8 @@ jobs:
       - name: Validate Pkl schema package
         run: moon run pkl:test
 
-  kazix-config:
-    name: Build and test @kazix/config
+  kazix-core-js:
+    name: Build and test @kazix/core
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,7 +85,7 @@ jobs:
         with:
           auto-install: false
           cache: true
-          cache-version: ci-v2-kazix-config
+          cache-version: ci-v2-kazix-core-js
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -108,11 +108,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: kazix-config
+          key: kazix-core-js
 
-      - name: Install @kazix/config dependencies
-        working-directory: packages/kazix-config
+      - name: Install @kazix/core dependencies
+        working-directory: packages/kazix-core
         run: pnpm install --frozen-lockfile
 
-      - name: Build and test @kazix/config
-        run: moon run kazix-config:test
+      - name: Build and test @kazix/core
+        run: moon run kazix-core-js:test

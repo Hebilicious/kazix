@@ -309,7 +309,7 @@ jobs:
           echo "Updated ${floating_tag} -> ${sha}"
 
   publish-npm:
-    name: Publish @kazix/config to npm
+    name: Publish @kazix/core to npm
     needs: publish
     runs-on: ubuntu-latest
     permissions:
@@ -332,14 +332,14 @@ jobs:
           tag="${INPUT_TAG:-$REF_NAME}"
           version="${tag#v}"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-          if [ ! -f packages/kazix-config/package.json ]; then
+          if [ ! -f packages/kazix-core/package.json ]; then
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping npm publish: packages/kazix-config does not exist at ${tag}"
+            echo "Skipping npm publish: packages/kazix-core does not exist at ${tag}"
             exit 0
           fi
-          pkg_version="$(jq -r '.version' packages/kazix-config/package.json)"
+          pkg_version="$(jq -r '.version' packages/kazix-core/package.json)"
           if [ "$pkg_version" != "$version" ]; then
-            echo "packages/kazix-config/package.json version (${pkg_version}) does not match release tag version (${version})" >&2
+            echo "packages/kazix-core/package.json version (${pkg_version}) does not match release tag version (${version})" >&2
             exit 1
           fi
           echo "present=true" >> "$GITHUB_OUTPUT"
@@ -351,7 +351,7 @@ jobs:
         with:
           auto-install: false
           cache: true
-          cache-version: release-v2-kazix-config
+          cache-version: release-v2-kazix-core-js
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.meta.outputs.present == 'true'
@@ -367,7 +367,7 @@ jobs:
           proto trust .prototools
           proto install --yes --quiet node
 
-      - name: Check whether @kazix/config version is already published
+      - name: Check whether @kazix/core version is already published
         id: check
         if: steps.meta.outputs.present == 'true'
         shell: bash
@@ -377,9 +377,9 @@ jobs:
           set -euo pipefail
           err_file="$(mktemp)"
           trap 'rm -f "$err_file"' EXIT
-          if npm view "@kazix/config@${VERSION}" version >/dev/null 2>"$err_file"; then
+          if npm view "@kazix/core@${VERSION}" version >/dev/null 2>"$err_file"; then
             echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "@kazix/config@${VERSION} is already published on npm; skipping"
+            echo "@kazix/core@${VERSION} is already published on npm; skipping"
           elif grep -q 'E404' "$err_file"; then
             echo "published=false" >> "$GITHUB_OUTPUT"
           else
@@ -404,17 +404,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: steps.meta.outputs.present == 'true' && steps.check.outputs.published == 'false'
         with:
-          key: release-kazix-config
+          key: release-kazix-core-js
 
-      - name: Build and verify @kazix/config
+      - name: Build and verify @kazix/core
         if: steps.meta.outputs.present == 'true' && steps.check.outputs.published == 'false'
         run: |
-          pnpm --dir packages/kazix-config install --frozen-lockfile
-          moon run kazix-config:test
+          pnpm --dir packages/kazix-core install --frozen-lockfile
+          moon run kazix-core-js:test
 
-      - name: Publish @kazix/config via npm Trusted Publishing
+      - name: Publish @kazix/core via npm Trusted Publishing
         if: steps.meta.outputs.present == 'true' && steps.check.outputs.published == 'false'
-        working-directory: packages/kazix-config
+        working-directory: packages/kazix-core
         shell: bash
         env:
           VERSION: ${{ steps.meta.outputs.version }}

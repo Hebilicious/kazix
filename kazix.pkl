@@ -8,12 +8,12 @@ packages {
       "crates/*/Cargo.toml"
       "Cargo.toml"
       "Cargo.lock"
-      "packages/kazix-config/src/**"
-      "packages/kazix-config/scripts/**"
-      "packages/kazix-config/package.json"
-      "packages/kazix-config/pnpm-lock.yaml"
-      "packages/kazix-config/pnpm-workspace.yaml"
-      "packages/kazix-config/tsconfig.json"
+      "packages/kazix-core/src/**"
+      "packages/kazix-core/scripts/**"
+      "packages/kazix-core/package.json"
+      "packages/kazix-core/pnpm-lock.yaml"
+      "packages/kazix-core/pnpm-workspace.yaml"
+      "packages/kazix-core/tsconfig.json"
       "pkl/Kazix.pkl"
       "pkl/PklProject"
       "pkl/version.txt"
@@ -31,14 +31,14 @@ packages {
           table = "workspace.package"
           key = "version"
         }
-        for (crate in List("kazix-core", "kazix-cli", "kazix-app", "kazix-config-wasm")) {
+        for (crate in List("kazix-core", "kazix-cli", "kazix-app", "kazix-core-wasm")) {
           new CargoLockVersionFile {
             path = "Cargo.lock"
             `package` = crate
           }
         }
         new JsonVersionFile {
-          path = "packages/kazix-config/package.json"
+          path = "packages/kazix-core/package.json"
           key = "version"
         }
         new PatternVersionFile {
@@ -63,9 +63,9 @@ packages {
     "evals/**"
     "tools/**"
     "crates/*/tests/**"
-    "packages/kazix-config/tests/**"
-    "packages/kazix-config/moon.yml"
-    "packages/kazix-config/README.md"
+    "packages/kazix-core/tests/**"
+    "packages/kazix-core/moon.yml"
+    "packages/kazix-core/README.md"
     "crates/*/moon.yml"
     "crates/*/README.md"
     "kazix.pkl"

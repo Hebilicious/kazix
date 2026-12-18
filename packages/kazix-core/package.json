@@ -1,13 +1,13 @@
 {
-  "name": "@kazix/config",
+  "name": "@kazix/core",
   "version": "0.4.0",
-  "description": "Pure-WASM Pkl configuration evaluator for kazix.pkl with zero native pkl binary and zero network fetches.",
+  "description": "Pure-WASM JavaScript and TypeScript bindings for kazix-core, including offline kazix.pkl evaluation with zero native pkl binary and zero network fetches.",
   "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Hebilicious/kazix.git",
-    "directory": "packages/kazix-config"
+    "directory": "packages/kazix-core"
   },
   "homepage": "https://github.com/Hebilicious/kazix#readme",
   "bugs": "https://github.com/Hebilicious/kazix/issues",
@@ -31,7 +31,7 @@
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
     },
-    "./wasm": "./dist/kazix_config_wasm_bg.wasm",
+    "./wasm": "./dist/kazix_core_wasm_bg.wasm",
     "./schema.json": "./dist/schema.json"
   },
   "files": [

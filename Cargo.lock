@@ -1540,15 +1540,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kazix-config-wasm"
-version = "0.4.0"
-dependencies = [
- "kazix-core",
- "serde_json",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "kazix-core"
 version = "0.4.0"
 dependencies = [
@@ -1570,6 +1561,15 @@ dependencies = [
  "time",
  "tokio",
  "toml_edit",
+]
+
+[[package]]
+name = "kazix-core-wasm"
+version = "0.4.0"
+dependencies = [
+ "kazix-core",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

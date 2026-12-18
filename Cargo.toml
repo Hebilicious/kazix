@@ -3,7 +3,7 @@ members = [
     "crates/kazix-core",
     "crates/kazix-cli",
     "crates/kazix-app",
-    "crates/kazix-config-wasm",
+    "crates/kazix-core-wasm",
 ]
 resolver = "3"
 

@@ -31,7 +31,7 @@ const emitSchemaBin = (() => {
       "--manifest-path",
       path.join(repoRoot, "Cargo.toml"),
       "-p",
-      "kazix-config-wasm",
+      "kazix-core-wasm",
       "--example",
       "emit_schema",
     ],
@@ -291,7 +291,7 @@ console.log(JSON.stringify({ first, second, trappedCauseIsRuntimeError, afterTra
 });
 
 test("loadConfig resolves triple-dot ancestor imports and dot-dot-prefixed directory names identically to native Rust", () => {
-  withTempDir("kazix-config-imports-", (root) => {
+  withTempDir("kazix-core-imports-", (root) => {
     mkdirSync(path.join(root, "shared"), { recursive: true });
     mkdirSync(path.join(root, "..shared"), { recursive: true });
     mkdirSync(path.join(root, "packages", "web"), { recursive: true });
@@ -332,7 +332,7 @@ packages {
 });
 
 test("loadConfig refuses symlink escapes, invalid UTF-8, retired json configs (including ./kazix.pkl), and missing entries", () => {
-  withTempDir("kazix-config-sec-", (outer) => {
+  withTempDir("kazix-core-sec-", (outer) => {
     const repo = path.join(outer, "repo");
     mkdirSync(repo, { recursive: true });
     const secretFile = path.join(outer, "secret.pkl");
@@ -433,7 +433,7 @@ packages { ["app"] { paths { "src/**" } } }
 
 test("pure default entrypoint resolves zero node: modules at runtime and supports precompiled WebAssembly.Module initSync", () => {
   const indexUrl = pathToFileURL(path.join(distDir, "index.js")).href;
-  const wasmPath = path.join(distDir, "kazix_config_wasm_bg.wasm");
+  const wasmPath = path.join(distDir, "kazix_core_wasm_bg.wasm");
   const kazixPklPath = path.join(repoRoot, "kazix.pkl");
 
   const stdout = execFileSync(
@@ -475,7 +475,7 @@ console.log(JSON.stringify(cfg));
 });
 
 test("packed npm tarball works via root-only ESM, root-only CJS, /node subpath, and TypeScript declarations", (t) => {
-  withTempDir("kazix-config-pack-", (tmp) => {
+  withTempDir("kazix-core-pack-", (tmp) => {
     const tgzName = execFileSync("npm", ["pack", "--pack-destination", tmp, "--silent"], {
       cwd: pkgDir,
       encoding: "utf8",
@@ -487,7 +487,7 @@ test("packed npm tarball works via root-only ESM, root-only CJS, /node subpath, 
 
     const tgzPath = path.join(tmp, tgzName);
     const consumerDir = path.join(tmp, "consumer");
-    const installedPkgDir = path.join(consumerDir, "node_modules", "@kazix", "config");
+    const installedPkgDir = path.join(consumerDir, "node_modules", "@kazix", "core");
     mkdirSync(installedPkgDir, { recursive: true });
     execFileSync("tar", ["-xzf", tgzPath, "--strip-components=1", "-C", installedPkgDir]);
 
@@ -502,7 +502,7 @@ test("packed npm tarball works via root-only ESM, root-only CJS, /node subpath, 
         `
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { evalConfig, schemaVersion } from "@kazix/config";
+import { evalConfig, schemaVersion } from "@kazix/core";
 const t0 = performance.now();
 const cfg = evalConfig(readFileSync(${JSON.stringify(path.join(repoRoot, "kazix.pkl"))}, "utf8"));
 const coldMs = performance.now() - t0;
@@ -531,7 +531,7 @@ console.log(JSON.stringify({ version: schemaVersion(), cfg, coldMs, warmMs }));
         `
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
-const rootPkg = require("@kazix/config");
+const rootPkg = require("@kazix/core");
 const cfg = rootPkg.evalConfig(readFileSync(${JSON.stringify(path.join(repoRoot, "kazix.pkl"))}, "utf8"));
 assert.equal(rootPkg.schemaVersion(), ${JSON.stringify(pkgJson.version)});
 console.log(JSON.stringify(cfg));
@@ -546,7 +546,7 @@ console.log(JSON.stringify(cfg));
       [
         "-e",
         `
-const { loadConfig } = require("@kazix/config/node");
+const { loadConfig } = require("@kazix/core/node");
 console.log(JSON.stringify(loadConfig(${JSON.stringify(repoRoot)})));
 `,
       ],
@@ -583,8 +583,8 @@ console.log(JSON.stringify(loadConfig(${JSON.stringify(repoRoot)})));
   type InitSyncOptions,
   type KazixConfig,
   type WasmInitInput,
-} from "@kazix/config";
-import { loadConfig } from "@kazix/config/node";
+} from "@kazix/core";
+import { loadConfig } from "@kazix/core/node";
 
 declare const compiled: WebAssembly.Module;
 declare const rawBytes: Uint8Array;
@@ -611,12 +611,12 @@ void err;
 });
 
 test("optimized WASM artifact stays within size budget", (t) => {
-  const wasmBytes = readFileSync(path.join(distDir, "kazix_config_wasm_bg.wasm"));
+  const wasmBytes = readFileSync(path.join(distDir, "kazix_core_wasm_bg.wasm"));
   const gzipped = gzipSync(wasmBytes, { level: 9 });
   const rawMiB = wasmBytes.byteLength / (1024 * 1024);
   const gzMiB = gzipped.byteLength / (1024 * 1024);
   t.diagnostic(
-    `kazix_config_wasm_bg.wasm: ${rawMiB.toFixed(2)} MiB raw (${wasmBytes.byteLength} B), ${gzMiB.toFixed(2)} MiB gzipped (${gzipped.byteLength} B)`,
+    `kazix_core_wasm_bg.wasm: ${rawMiB.toFixed(2)} MiB raw (${wasmBytes.byteLength} B), ${gzMiB.toFixed(2)} MiB gzipped (${gzipped.byteLength} B)`,
   );
   assert.ok(
     wasmBytes.byteLength <= 3.5 * 1024 * 1024,

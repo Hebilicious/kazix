@@ -1,4 +1,4 @@
-import * as bg from "./kazix_config_wasm_bg.js";
+import * as bg from "./kazix_core_wasm_bg.js";
 import type { KazixConfig } from "./config.js";
 import { KazixConfigError, toKazixConfigError } from "./error.js";
 
@@ -30,7 +30,7 @@ function instantiate(compiled: WebAssembly.Module): void {
     }
   }
   const instance = new WebAssembly.Instance(compiled, {
-    "./kazix_config_wasm_bg.js": imports,
+    "./kazix_core_wasm_bg.js": imports,
   });
   bg.__wbg_set_wasm(instance.exports);
   const start = instance.exports.__wbindgen_start;
@@ -65,8 +65,8 @@ function ensureInitialized(): void {
   }
   if (defaultLoader === null) {
     throw new KazixConfigError(
-      "@kazix/config WebAssembly module is not initialized; call initSync({ module }) with the compiled .wasm module or bytes first",
-      "@kazix/config",
+      "@kazix/core WebAssembly module is not initialized; call initSync({ module }) with the compiled .wasm module or bytes first",
+      "@kazix/core",
     );
   }
   const compiled = toCompiledModule(defaultLoader());
@@ -114,7 +114,7 @@ export function parseEvaluatedConfig(rawJson: string, sourceName: string): Kazix
 }
 
 export function schemaVersion(): string {
-  return runWithTrapRecovery("@kazix/config", () => bg.schema_version());
+  return runWithTrapRecovery("@kazix/core", () => bg.schema_version());
 }
 
 export function evalConfigJsonRaw(

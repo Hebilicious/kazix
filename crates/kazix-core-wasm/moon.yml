@@ -1,0 +1,32 @@
+language: "rust"
+layer: "library"
+
+project:
+  title: "kazix-core-wasm"
+  description: "WebAssembly cdylib bindings exposing kazix-core to JavaScript and TypeScript."
+
+tasks:
+  check:
+    description: "Check formatting, Clippy lints, and wasm32 portability for kazix-core-wasm."
+    script: "cargo fmt -p kazix-core-wasm -- --check && cargo clippy -p kazix-core-wasm --all-targets -- -D warnings && cargo check -p kazix-core-wasm --target wasm32-unknown-unknown"
+    inputs:
+      - "Cargo.toml"
+      - "src/**/*.rs"
+      - "examples/**/*.rs"
+      - "/crates/kazix-core/Cargo.toml"
+      - "/crates/kazix-core/src/**/*.rs"
+      - "/pkl/Kazix.pkl"
+    toolchains: ["system"]
+
+  test:
+    description: "Run native unit tests for kazix-core-wasm."
+    command: "cargo"
+    args: ["test", "-p", "kazix-core-wasm"]
+    tags: ["candidate"]
+    inputs:
+      - "Cargo.toml"
+      - "src/**/*.rs"
+      - "/crates/kazix-core/Cargo.toml"
+      - "/crates/kazix-core/src/**/*.rs"
+      - "/pkl/Kazix.pkl"
+    toolchains: ["system"]
