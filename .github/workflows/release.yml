@@ -439,7 +439,7 @@ jobs:
   deploy-worker:
     name: Deploy kazix-app Worker
     needs: publish
-    if: github.repository == 'Hebilicious/kazix' && !contains(inputs.tag || github.ref_name, '-')
+    if: github.repository == 'Hebilicious/kazix'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -450,17 +450,22 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - name: Check Worker config presence
+      - name: Check Worker deploy eligibility
         id: meta
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "present=$([ -f crates/kazix-app/cloudflare.config.ts ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          core="${TAG%%+*}"
+          if [[ "$core" != *-* ]] && [ -f crates/kazix-app/cloudflare.config.ts ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
-        if: steps.meta.outputs.present == 'true'
+        if: steps.meta.outputs.deploy == 'true'
         env:
           PROTO_GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -469,13 +474,13 @@ jobs:
           cache-version: release-v2-kazix-app-worker
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.meta.outputs.present == 'true'
+        if: steps.meta.outputs.deploy == 'true'
         with:
           path: ~/.rustup
           key: rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.prototools', 'rust-toolchain.toml') }}
 
       - name: Install toolchains via proto
-        if: steps.meta.outputs.present == 'true'
+        if: steps.meta.outputs.deploy == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -492,17 +497,18 @@ jobs:
           fi
 
       - uses: Swatinem/rust-cache@v2
-        if: steps.meta.outputs.present == 'true'
+        if: steps.meta.outputs.deploy == 'true'
         with:
           key: release-kazix-app-worker
 
       - name: Deploy kazix-app via cf
-        if: steps.meta.outputs.present == 'true'
+        if: steps.meta.outputs.deploy == 'true'
         working-directory: crates/kazix-app
         env:
+          TAG: ${{ steps.meta.outputs.tag }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CF_SEND_TELEMETRY: "false"
         run: |
           pnpm install --frozen-lockfile
-          pnpm exec cf deploy --force --tag "${{ steps.meta.outputs.tag }}" --message "Release ${{ steps.meta.outputs.tag }}"
+          pnpm exec cf deploy --force --tag "$TAG" --message "Release $TAG"
