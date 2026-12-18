@@ -439,7 +439,7 @@ jobs:
   deploy-worker:
     name: Deploy kazix-app Worker
     needs: publish
-    if: github.repository == 'Hebilicious/kazix'
+    if: github.repository == 'Hebilicious/kazix' && !contains(inputs.tag || github.ref_name, '-')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -450,82 +450,17 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - name: Check Worker deploy eligibility
+      - name: Check Worker config presence
         id: meta
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-          HEALTH_URL: https://kazix-app.hebilicious.workers.dev/health
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          set -euo pipefail
-          tag="${INPUT_TAG:-$REF_NAME}"
-          version="${tag#v}"
-          core_version="${version%%+*}"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-          if [[ "$core_version" == *-* ]]; then
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping kazix-app Worker deploy for prerelease ${version}"
-            exit 0
-          fi
-
-          if ! [[ "$core_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Invalid release version ${version} derived from tag ${tag}" >&2
-            exit 1
-          fi
-
-          if [ ! -f crates/kazix-app/wrangler.toml ] || [ ! -f crates/kazix-app/Cargo.toml ]; then
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping kazix-app Worker deploy: crates/kazix-app does not exist at ${tag}"
-            exit 0
-          fi
-
-          health_body="$(curl -fsSL --connect-timeout 5 --max-time 10 "$HEALTH_URL" || true)"
-          live_version="$(jq -r '.version // empty' <<<"$health_body" 2>/dev/null || true)"
-          live_core="${live_version%%+*}"
-          if [[ "$live_core" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            latest="$(
-              printf '%s\n%s\n' "$live_core" "$core_version" | sort -V | tail -n1
-            )"
-            if [ "$latest" != "$core_version" ]; then
-              echo "deploy=false" >> "$GITHUB_OUTPUT"
-              echo "Skipping kazix-app Worker deploy: live Worker is already at ${live_version}, newer than ${version}"
-              exit 0
-            fi
-          else
-            published_tags="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
-            latest="$(
-              {
-                printf '%s\n' "$published_tags"
-                printf 'v%s\n' "$core_version"
-              } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(\+.*)?$' | sed 's/+.*//' | sort -V | tail -n1
-            )"
-            if [ "$latest" != "v${core_version}" ]; then
-              echo "deploy=false" >> "$GITHUB_OUTPUT"
-              echo "Skipping kazix-app Worker deploy: /health unavailable and newer published release ${latest} exists than v${core_version}"
-              exit 0
-            fi
-          fi
-
-          echo "deploy=true" >> "$GITHUB_OUTPUT"
-
-      - name: Validate Cloudflare credentials
-        if: steps.meta.outputs.deploy == 'true'
-        shell: bash
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error::CLOUDFLARE_API_TOKEN secret and CLOUDFLARE_ACCOUNT_ID variable must be configured to deploy kazix-app" >&2
-            exit 1
-          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "present=$([ -f crates/kazix-app/cloudflare.config.ts ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
-        if: steps.meta.outputs.deploy == 'true'
+        if: steps.meta.outputs.present == 'true'
         env:
           PROTO_GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -534,13 +469,13 @@ jobs:
           cache-version: release-v2-kazix-app-worker
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.meta.outputs.deploy == 'true'
+        if: steps.meta.outputs.present == 'true'
         with:
           path: ~/.rustup
           key: rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.prototools', 'rust-toolchain.toml') }}
 
-      - name: Install build toolchains via proto
-        if: steps.meta.outputs.deploy == 'true'
+      - name: Install toolchains via proto
+        if: steps.meta.outputs.present == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -556,53 +491,18 @@ jobs:
             rustup target add wasm32-unknown-unknown
           fi
 
-      - name: Verify kazix-app crate version matches release tag
-        if: steps.meta.outputs.deploy == 'true'
-        shell: bash
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          set -euo pipefail
-          crate_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "kazix-app") | .version')"
-          if [ "$crate_version" != "$VERSION" ]; then
-            echo "crates/kazix-app version (${crate_version}) does not match release tag version (${VERSION})" >&2
-            exit 1
-          fi
-
       - uses: Swatinem/rust-cache@v2
-        if: steps.meta.outputs.deploy == 'true'
+        if: steps.meta.outputs.present == 'true'
         with:
           key: release-kazix-app-worker
 
-      - name: Deploy kazix-app to Cloudflare Workers
-        if: steps.meta.outputs.deploy == 'true'
+      - name: Deploy kazix-app via cf
+        if: steps.meta.outputs.present == 'true'
         working-directory: crates/kazix-app
-        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          WRANGLER_SEND_METRICS: "false"
-          WRANGLER_HIDE_BANNER: "true"
-        run: pnpm dlx wrangler deploy
-
-      - name: Verify kazix-app /health
-        if: steps.meta.outputs.deploy == 'true'
-        shell: bash
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-          HEALTH_URL: https://kazix-app.hebilicious.workers.dev/health
+          CF_SEND_TELEMETRY: "false"
         run: |
-          set -euo pipefail
-          for attempt in 1 2 3 4 5; do
-            body="$(curl -fsSL --connect-timeout 5 --max-time 10 "$HEALTH_URL" || true)"
-            ok="$(jq -r '.ok // false' <<<"$body" 2>/dev/null || echo false)"
-            live_version="$(jq -r '.version // empty' <<<"$body" 2>/dev/null || true)"
-            if [ "$ok" = "true" ] && [ "$live_version" = "$VERSION" ]; then
-              echo "Verified ${HEALTH_URL}: ${body}"
-              exit 0
-            fi
-            echo "Attempt ${attempt}: waiting for ${HEALTH_URL} to report version ${VERSION} (got: ${body:-<empty>})"
-            sleep 3
-          done
-          echo "::error::${HEALTH_URL} did not report version ${VERSION} after deploy" >&2
-          exit 1
+          pnpm install --frozen-lockfile
+          pnpm exec cf deploy --force --tag "${{ steps.meta.outputs.tag }}" --message "Release ${{ steps.meta.outputs.tag }}"

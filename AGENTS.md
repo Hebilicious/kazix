@@ -22,7 +22,7 @@
 - **Write repository scripts in Nushell (`.nu`, pinned in `.prototools`) instead of bash whenever possible**, and run every script through Moon (`moon run <project>:<task>`).
 - Rust: pinned in `.prototools` and `rust-toolchain.toml`. Never set `CARGO_TARGET_DIR` or `--target-dir`; use Cargo profiles (`--profile <name>`) inside the managed `target/`.
 - Every code project has a `moon.yml` and a `README.md`.
-- Cloudflare Workers (`crates/kazix-app`): build and deploy via `wrangler` (`pnpm dlx wrangler deploy`).
+- Cloudflare Workers (`crates/kazix-app`): build and deploy via `cf` (`pnpm exec cf deploy`).
 
 ## Worktrees and branches
 - Every session works in its own worktree (`.worktrees/<branch>`) on its own branch.

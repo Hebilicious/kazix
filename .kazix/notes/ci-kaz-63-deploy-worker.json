@@ -1,7 +1,8 @@
 {
-  "summary": "Automate kazix-app Cloudflare Worker deployment on stable releases",
-  "kind": "internal",
+  "summary": "Migrate kazix-app to cf deploy and automate Worker deployment on stable releases",
+  "kind": "improvement",
   "changes": {
+    "kazix": "patch",
     "tooling": "patch"
   }
 }
