@@ -976,27 +976,16 @@ packages {
 #[test]
 fn optional_lockfile_fails_loudly_when_present_but_unreadable_in_repository() {
     let dir = tempfile::tempdir().unwrap();
-    let run = |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .current_dir(dir.path())
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?} failed");
-    };
-    run(&["init", "-q"]);
-    run(&["config", "user.email", "test@example.com"]);
-    run(&["config", "user.name", "Test"]);
-
-    let pkl_source = r#"
+    let cfg = kazix_core::pkl::eval_pkl_source(
+        r#"
 amends "kazix:/Kazix.pkl"
 
 packages {
   ["crate-a"] = module.cargoPackage("crates/crate-a", "crate-a")
 }
-"#;
-    std::fs::write(dir.path().join("kazix.pkl"), pkl_source).unwrap();
-    let cfg = kazix_core::pkl::eval_pkl_source(pkl_source).unwrap();
+"#,
+    )
+    .unwrap();
 
     std::fs::create_dir_all(dir.path().join("crates/crate-a")).unwrap();
     std::fs::write(
@@ -1005,7 +994,9 @@ packages {
     )
     .unwrap();
 
-    let repo = kazix_core::repository::Repository::open(dir.path()).unwrap();
+    let repo = kazix_core::repository::Repository {
+        root: dir.path().to_path_buf(),
+    };
     assert!(repo.check_optional_version_files_readable(&cfg).is_ok());
     let rewritten_missing = repo.version_changes(&cfg, "crate-a", "0.2.0", &[]).unwrap();
     assert_eq!(rewritten_missing.len(), 1);
