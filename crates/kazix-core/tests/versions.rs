@@ -69,6 +69,7 @@ fn versions_preserves_cargo_lock_entries() {
     let file = VersionFile::CargoLock {
         path: "Cargo.lock".into(),
         package: "solver".into(),
+        optional: false,
     };
     let before = "[[package]]\nname = \"serde\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"solver\"\nversion = \"0.1.0\"\n";
     assert_eq!(read_version(&file, before).unwrap(), "0.1.0");
@@ -858,6 +859,121 @@ release {
     assert_eq!(fresh_plan.packages[0].current_version, "0.0.0");
     assert_eq!(fresh_plan.packages[0].next_version, "0.1.0");
     assert_eq!(fresh_plan.packages[0].tag, "v0.1.0");
+}
+
+#[test]
+fn cargo_package_preset_syncs_lockfile_when_present_and_skips_when_absent() {
+    let pkl = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["with-lock"] = module.cargoPackage("crates/with-lock", "with-lock")
+  ["without-lock"] = module.cargoPackage("crates/without-lock", "without-lock")
+}
+
+release {
+  mode = "deterministic"
+}
+"#;
+    let cfg = kazix_core::pkl::eval_pkl_source(pkl).unwrap();
+
+    let mut files = std::collections::BTreeMap::from([
+        (
+            "crates/with-lock/Cargo.toml".to_owned(),
+            "[package]\nname = \"with-lock\"\nversion = \"0.2.0\"\n".to_owned(),
+        ),
+        (
+            "crates/with-lock/Cargo.lock".to_owned(),
+            "[[package]]\nname = \"with-lock\"\nversion = \"0.2.0\"\n".to_owned(),
+        ),
+        (
+            "crates/without-lock/Cargo.toml".to_owned(),
+            "[package]\nname = \"without-lock\"\nversion = \"0.3.0\"\n".to_owned(),
+        ),
+    ]);
+
+    let versions = kazix_core::versions::check_versions(&cfg, |p| files.get(p).cloned()).unwrap();
+    assert_eq!(versions["with-lock"].as_deref(), Some("0.2.0"));
+    assert_eq!(versions["without-lock"].as_deref(), Some("0.3.0"));
+
+    // A stale lockfile when present is still caught as a disagreement.
+    files.insert(
+        "crates/with-lock/Cargo.lock".to_owned(),
+        "[[package]]\nname = \"with-lock\"\nversion = \"0.1.0\"\n".to_owned(),
+    );
+    let err = kazix_core::versions::check_versions(&cfg, |p| files.get(p).cloned()).unwrap_err();
+    assert!(
+        err.iter().any(|m| m.contains("version files disagree")),
+        "expected disagreement error, got {err:?}"
+    );
+
+    // Restore matching lockfile and verify release updates both Cargo.toml and Cargo.lock
+    // for `with-lock` while skipping missing Cargo.lock for `without-lock`.
+    files.insert(
+        "crates/with-lock/Cargo.lock".to_owned(),
+        "[[package]]\nname = \"with-lock\"\nversion = \"0.2.0\"\n".to_owned(),
+    );
+    let notes = vec![Note {
+        name: "bump-both".into(),
+        summary: "Bump both crates.".into(),
+        details: None,
+        kind: NoteKind::Fix,
+        changes: IndexMap::from([
+            ("with-lock".to_owned(), BumpLevel::Patch),
+            ("without-lock".to_owned(), BumpLevel::Patch),
+        ]),
+        drops: Vec::new(),
+        release_as: IndexMap::new(),
+    }];
+    let computed = compute_deterministic_release_full(
+        &cfg,
+        |p| files.get(p).cloned(),
+        &notes,
+        "2026-12-18",
+        &ReleasePlanOptions::default(),
+        &ChangelogMetadata::default(),
+    )
+    .unwrap();
+
+    let by_path: std::collections::BTreeMap<&str, &str> = computed
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            FileChange::Write { path, text } => Some((path.as_str(), text.as_str())),
+            FileChange::Remove { .. } => None,
+        })
+        .collect();
+    assert!(by_path["crates/with-lock/Cargo.toml"].contains("version = \"0.2.1\""));
+    assert!(by_path["crates/with-lock/Cargo.lock"].contains("version = \"0.2.1\""));
+    assert!(by_path["crates/without-lock/Cargo.toml"].contains("version = \"0.3.1\""));
+    assert!(!by_path.contains_key("crates/without-lock/Cargo.lock"));
+
+    let all_optional_err = kazix_core::pkl::eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["broken"] {
+    paths { "crates/broken/**" }
+    version {
+      bump = "release"
+      files {
+        new CargoLockVersionFile {
+          path = "crates/broken/Cargo.lock"
+          `package` = "broken"
+          optional = true
+        }
+      }
+    }
+  }
+}
+"#,
+    )
+    .unwrap_err();
+    assert!(
+        all_optional_err.contains("at least one non-optional version file"),
+        "expected non-optional error, got {all_optional_err}"
+    );
 }
 
 proptest! {

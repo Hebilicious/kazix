@@ -393,6 +393,7 @@ impl Repository {
             .map(|v| v.files.as_slice())
             .unwrap_or(&[]);
 
+        let mut wrote_any = false;
         for file in files {
             let existing = match by_path.get(file.path()) {
                 Some(FileChange::Write { text, .. }) => Some(text.clone()),
@@ -400,11 +401,15 @@ impl Repository {
                 None => self.file_in_tree(file.path()),
             };
             let Some(text) = existing else {
+                if file.is_optional() {
+                    continue;
+                }
                 problems.push(format!("{} does not exist", file.path()));
                 continue;
             };
             match write_version(file, &text, version) {
                 Ok(rewritten) => {
+                    wrote_any = true;
                     by_path.insert(
                         file.path().to_owned(),
                         FileChange::Write {
@@ -415,6 +420,11 @@ impl Repository {
                 }
                 Err(problem) => problems.push(problem),
             }
+        }
+        if !files.is_empty() && !wrote_any && problems.is_empty() {
+            problems.push(format!(
+                "{name} has no existing version files to update (all configured files are optional and missing)"
+            ));
         }
 
         if problems.is_empty() {

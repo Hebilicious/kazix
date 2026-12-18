@@ -130,6 +130,8 @@ pub enum VersionFile {
     CargoLock {
         path: String,
         package: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        optional: bool,
     },
     Yaml {
         path: String,
@@ -155,6 +157,10 @@ impl VersionFile {
             | Self::Xml { path, .. }
             | Self::Pattern { path, .. } => path,
         }
+    }
+
+    pub fn is_optional(&self) -> bool {
+        matches!(self, Self::CargoLock { optional: true, .. })
     }
 }
 
@@ -547,6 +553,11 @@ pub fn validate_config(source_name: &str, config: &Config) -> Result<(), String>
                 .map_err(|err| format!("{source_name}: packages.{name}.releaseAs: {err}"))?;
         }
         if let Some(version) = &pkg.version {
+            if !version.files.is_empty() && version.files.iter().all(VersionFile::is_optional) {
+                return Err(format!(
+                    "{source_name}: packages.{name}.version.files must contain at least one non-optional version file"
+                ));
+            }
             let mut seen_files = HashSet::new();
             for file in &version.files {
                 validate_version_file(source_name, name, file)?;
@@ -786,7 +797,7 @@ fn version_file_identity(file: &VersionFile) -> (&'static str, String, &str, &st
             table.as_str(),
             key.as_str(),
         ),
-        VersionFile::CargoLock { path, package } => (
+        VersionFile::CargoLock { path, package, .. } => (
             "cargo-lock",
             normalize_version_file_path(path),
             package.as_str(),
@@ -830,7 +841,7 @@ fn validate_version_file(
                 ));
             }
         }
-        VersionFile::CargoLock { path, package } => {
+        VersionFile::CargoLock { path, package, .. } => {
             if path.trim().is_empty() || package.trim().is_empty() {
                 return Err(format!(
                     "{source_name}: packages.{pkg_name}.version file cargo-lock requires non-empty path and package"
