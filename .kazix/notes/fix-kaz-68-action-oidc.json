@@ -1,0 +1,8 @@
+{
+  "summary": "Resolve OIDC tokens in-process in the composite action and include non-secret GitHub API failure headers in gh errors",
+  "kind": "fix",
+  "changes": {
+    "kazix": "patch",
+    "tooling": "patch"
+  }
+}

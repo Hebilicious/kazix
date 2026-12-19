@@ -927,14 +927,166 @@ fn view_existing_release(
 fn run_gh(root: &Path, args: &[&str]) -> Result<String, Vec<String>> {
     let output = Command::new("gh")
         .args(args)
+        .env("GH_DEBUG", "api")
         .current_dir(root)
         .output()
         .map_err(|e| vec![format!("failed to invoke gh {}: {e}", args.join(" "))])?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        let detail = if stderr.is_empty() { stdout } else { stderr };
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = format_gh_failure(&stderr, &stdout);
         return Err(vec![format!("gh {} failed: {detail}", args.join(" "))]);
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+const SAFE_GH_DIAGNOSTIC_HEADERS: &[&str] = &[
+    "x-accepted-github-permissions:",
+    "x-accepted-oauth-scopes:",
+    "x-oauth-scopes:",
+    "x-github-request-id:",
+];
+
+pub(crate) fn format_gh_failure(stderr: &str, stdout: &str) -> String {
+    let trimmed_err = stderr.trim();
+    if trimmed_err.is_empty() {
+        return stdout.trim().to_owned();
+    }
+
+    let last_request_start = ["* Request at ", "* Request to "]
+        .iter()
+        .filter_map(|marker| {
+            let prefixed = format!("\n{marker}");
+            stderr
+                .rfind(&prefixed)
+                .map(|i| i + 1)
+                .or_else(|| stderr.starts_with(marker).then_some(0))
+        })
+        .max();
+
+    let Some(start) = last_request_start else {
+        return trimmed_err.to_owned();
+    };
+
+    let last_block = &stderr[start..];
+    let mut headers = Vec::new();
+    for line in last_block.lines() {
+        let Some(rest) = line.strip_prefix("< ") else {
+            continue;
+        };
+        let lower = rest.to_ascii_lowercase();
+        if SAFE_GH_DIAGNOSTIC_HEADERS
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+        {
+            headers.push(rest.trim().to_owned());
+        }
+    }
+
+    let trailing = last_block
+        .rfind("* Request took ")
+        .and_then(|idx| {
+            last_block[idx..]
+                .find('\n')
+                .map(|nl| &last_block[idx + nl + 1..])
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let message = match trailing {
+        Some(msg) => msg.to_owned(),
+        None => {
+            let out = stdout.trim();
+            if out.is_empty() {
+                "gh command failed".to_owned()
+            } else {
+                out.to_owned()
+            }
+        }
+    };
+
+    if headers.is_empty() {
+        message
+    } else {
+        format!("{message} [{}]", headers.join("; "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_gh_failure;
+
+    #[test]
+    fn format_gh_failure_extracts_final_request_headers_without_leaking_auth() {
+        let stderr = "\
+* Request at 2026-12-20 04:08:49 +0700
+* Request to https://api.github.com/graphql
+> POST /graphql HTTP/1.1
+> Authorization: token ghs_secret_1
+< HTTP/2.0 200 OK
+< X-Github-Request-Id: GQL-REQ-1
+* Request took 11ms
+* Request at 2026-12-20 04:08:49 +0700
+* Request to https://api.github.com/repos/owner/repo/releases
+> POST /repos/owner/repo/releases HTTP/1.1
+> Authorization: token ghs_secret_2
+< HTTP/2.0 403 Forbidden
+< X-Accepted-Github-Permissions: contents=write
+< X-Github-Request-Id: REST-REQ-403
+* Request took 3ms
+HTTP 403: Resource not accessible by integration (https://api.github.com/repos/owner/repo/releases)
+";
+        let formatted = format_gh_failure(stderr, "");
+        assert_eq!(
+            formatted,
+            "HTTP 403: Resource not accessible by integration (https://api.github.com/repos/owner/repo/releases) [X-Accepted-Github-Permissions: contents=write; X-Github-Request-Id: REST-REQ-403]"
+        );
+        assert!(!formatted.contains("ghs_secret"));
+        assert!(!formatted.contains("GQL-REQ-1"));
+    }
+
+    #[test]
+    fn format_gh_failure_preserves_plain_stderr_and_stdout_fallback() {
+        assert_eq!(
+            format_gh_failure("HTTP 403: forbidden\n", ""),
+            "HTTP 403: forbidden"
+        );
+        assert_eq!(format_gh_failure("   ", "stdout detail\n"), "stdout detail");
+    }
+
+    #[test]
+    fn format_gh_failure_strips_trace_on_transport_error() {
+        let stderr = "\
+* Request at 2026-12-20 04:08:49 +0700
+> POST /api/graphql HTTP/1.1
+> Authorization: token ghs_secret
+* tls: first record does not look like a TLS handshake
+* Request took 1ms
+Post \"https://api.github.com/graphql\": tls: handshake failed
+";
+        assert_eq!(
+            format_gh_failure(stderr, ""),
+            "Post \"https://api.github.com/graphql\": tls: handshake failed"
+        );
+    }
+
+    #[test]
+    fn format_gh_failure_never_leaks_request_body_on_truncated_trace() {
+        let stderr = "\
+* Request to https://api.github.com/repos/owner/repo/releases
+> POST /repos/owner/repo/releases HTTP/1.1
+> Authorization: token ghs_secret
+
+{\"body\":\"sensitive-request-payload\"}
+< HTTP/2.0 403 Forbidden
+< X-Github-Request-Id: REQ-TRUNC
+";
+        let formatted = format_gh_failure(stderr, "");
+        assert_eq!(
+            formatted,
+            "gh command failed [X-Github-Request-Id: REQ-TRUNC]"
+        );
+        assert!(!formatted.contains("sensitive-request-payload"));
+        assert!(!formatted.contains("ghs_secret"));
+    }
 }
