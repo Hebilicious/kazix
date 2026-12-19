@@ -94,7 +94,14 @@ mod worker_entry {
                     now_secs,
                 };
                 match handle_webhook(&rt, &event, &signature, &body).await {
-                    Ok(resp) => Response::from_json(&resp),
+                    Ok(resp) => {
+                        worker::console_log!(
+                            "POST /webhook event={} status={}",
+                            event,
+                            resp.status
+                        );
+                        Response::from_json(&resp)
+                    }
                     Err(e) => json_error_response(&e),
                 }
             })
@@ -119,7 +126,15 @@ mod worker_entry {
                     now_secs,
                 };
                 match handle_oidc_token_exchange(&rt, &auth, &body).await {
-                    Ok(resp) => Response::from_json(&resp),
+                    Ok(resp) => {
+                        worker::console_log!(
+                            "POST /token ok repo={} ref={} expires_at={}",
+                            resp.repository,
+                            resp.git_ref,
+                            resp.expires_at
+                        );
+                        Response::from_json(&resp)
+                    }
                     Err(e) => json_error_response(&e),
                 }
             })
