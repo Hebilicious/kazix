@@ -1,8 +1,0 @@
-{
-  "summary": "Extract only BREAKING CHANGE and BREAKING-CHANGE footers into commit-derived changelog details instead of copying full commit bodies",
-  "kind": "fix",
-  "changes": {
-    "kazix": "patch",
-    "tooling": "patch"
-  }
-}
