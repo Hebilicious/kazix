@@ -90,41 +90,40 @@ fn is_git_trailer(line: &str) -> bool {
     false
 }
 
-fn finish_breaking_block(lines: Vec<&str>) -> Option<String> {
-    let first = lines.first()?;
-    let first_val = strip_breaking_footer_prefix(first)?.trim();
-    let has_continuation = lines[1..].iter().any(|l| !l.trim().is_empty());
-    if first_val.is_empty() && !has_continuation {
-        return None;
-    }
-    let text = lines
-        .into_iter()
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_owned();
-    (!text.is_empty()).then_some(text)
-}
-
 fn extract_breaking_change_details(body_lines: &[&str]) -> Option<String> {
     let mut blocks = Vec::new();
-    let mut current: Option<Vec<&str>> = None;
-    let mut flush = |active: &mut Option<Vec<&str>>| {
-        if let Some(block) = active.take().and_then(finish_breaking_block) {
-            blocks.push(block);
+    let mut current: Vec<&str> = Vec::new();
+    let mut flush = |lines: &mut Vec<&str>| {
+        if let Some((&first, rest)) = lines.split_first() {
+            let has_value = !strip_breaking_footer_prefix(first)
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+                || rest.iter().any(|l| !l.trim().is_empty());
+            if has_value {
+                blocks.push(
+                    lines
+                        .iter()
+                        .map(|l| l.trim_end())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .trim()
+                        .to_owned(),
+                );
+            }
+            lines.clear();
         }
     };
 
     for &line in body_lines {
         if strip_breaking_footer_prefix(line).is_some() {
             flush(&mut current);
-            current = Some(vec![line.trim_start()]);
-        } else if current.is_some() {
+            current.push(line.trim_start());
+        } else if !current.is_empty() {
             if is_git_trailer(line) {
                 flush(&mut current);
-            } else if let Some(lines) = current.as_mut() {
-                lines.push(line);
+            } else {
+                current.push(line);
             }
         }
     }
