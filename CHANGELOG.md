@@ -1,5 +1,11 @@
 # kazix
 
+## 0.6.0 (2026-12-19)
+
+### Features
+
+- Add kazix schema command, shrink skill config reference to behavioral rules, and document webhook mode vs Actions + OIDC
+
 ## 0.5.1 (2026-12-18)
 
 ### Improvements
