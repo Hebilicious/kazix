@@ -75,17 +75,12 @@ fn is_git_trailer(line: &str) -> bool {
         .bytes()
         .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
         .count();
-    let (token, rest) = line.split_at(token_len);
+    let rest = &line[token_len..];
     if let Some(after_colon) = rest.strip_prefix(':') {
-        return after_colon.is_empty()
-            || after_colon.starts_with(char::is_whitespace)
-            || after_colon.starts_with('#')
-            || (token.contains('-')
-                && !after_colon.starts_with("//")
-                && !after_colon.starts_with(':'));
+        return !after_colon.starts_with("//") && !after_colon.starts_with(':');
     }
-    if let Some(after_space) = rest.strip_prefix(' ') {
-        let trimmed = after_space.trim_start_matches(' ');
+    if rest.starts_with(char::is_whitespace) {
+        let trimmed = rest.trim_start();
         return trimmed.starts_with('#')
             && trimmed
                 .as_bytes()

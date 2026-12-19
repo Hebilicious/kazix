@@ -110,12 +110,14 @@ fn parses_conventional_commit_types_breaking_changes_and_pr_links() {
     assert_eq!(empty_breaking.details, None);
 
     let compact_trailers = parse_conventional_commit(
-        "feat(api): drop v1\n\nBREAKING CHANGE: removed v1 endpoint.\nSigned-off-by:Alice <alice@example.com>\nBREAKING-CHANGE: removed v2 endpoint.\nRefs:#123",
+        "feat(api): drop v1\n\nBREAKING CHANGE: removed v1 endpoint.\nSigned-off-by:Alice <alice@example.com>\nBREAKING-CHANGE: removed v2 endpoint.\nRefs:KAZ-70\nBREAKING CHANGE: removed v3 endpoint.\nRefs\t#123",
     )
     .unwrap();
     assert_eq!(
         compact_trailers.details.as_deref(),
-        Some("BREAKING CHANGE: removed v1 endpoint.\n\nBREAKING-CHANGE: removed v2 endpoint.")
+        Some(
+            "BREAKING CHANGE: removed v1 endpoint.\n\nBREAKING-CHANGE: removed v2 endpoint.\n\nBREAKING CHANGE: removed v3 endpoint."
+        )
     );
 
     assert!(parse_conventional_commit("chore: update lockfile").is_none());
