@@ -161,7 +161,7 @@ Run only one release PR writer per repository. Running `kazix ci release-pr` in 
 | **Webhook mode** (default) | `app { webhookReleasePr = true }` | `kazix-app` updates `kazix-release/<base>` on push and publishes tags and GitHub Releases when it merges | Private repositories (zero Actions minutes) and standard repositories that need no post-version commands or custom workflow YAML |
 | **Actions + OIDC** | `app { webhookReleasePr = false; oidcToken = true; allowedRefs { ... }; allowedWorkflows { ... } }` | GitHub Actions runs `kazix ci release-pr` and `kazix github release` using a token from `POST /token` | Repositories that need `postVersionCommand` (`cargo fmt`, lockfile regeneration, codegen), overlapping path globs, or full local git history |
 
-Setting `app.webhookReleasePr = false` disables both webhook release PR updates and webhook tag/release publication on merged release PRs, while keeping `POST /token` OIDC exchange and PR branch checks active. You can still combine `webhookReleasePr = true` with `oidcToken = true` when Actions only uses `/token` for tag-triggered asset uploads or floating tags, not for `kazix ci release-pr`.
+Setting `app.webhookReleasePr = false` disables both webhook release PR updates and webhook tag/release publication on merged release PRs, while keeping `POST /token` OIDC exchange and PR branch checks active. You can still combine `webhookReleasePr = true` with `oidcToken = true` when Actions only uses `/token` for tag-triggered asset uploads or floating tags (include the matching tag glob in `app.allowedRefs`, such as `"refs/tags/v*"`, since `allowedRefs` defaults to the default branch only), not for `kazix ci release-pr`.
 
 <a id="release-modes"></a>
 
@@ -252,7 +252,7 @@ Optional `branchCheck` policy controls (`enabled`, `skipUnversionedOnly`, `skipB
 
 ## GitHub Action
 
-Run `kazix ci release-pr` on pushes to `main` using the composite action in [`action.yml`](action.yml):
+Run `kazix ci release-pr` (and `kazix github release` when `app.webhookReleasePr = false`) on pushes to `main` using the composite action in [`action.yml`](action.yml):
 
 ```yaml
 on:
@@ -275,11 +275,17 @@ jobs:
       - uses: Hebilicious/kazix@v1
         with:
           version: "0.5.1"
+          command: github release
+          oidc-url: https://<your-kazix-app>.workers.dev
+
+      - uses: Hebilicious/kazix@v1
+        with:
+          version: "0.5.1"
           oidc-url: https://<your-kazix-app>.workers.dev
           post-version-command: cargo fmt --all
 ```
 
-See [`action/`](action/README.md) for all action inputs and outputs.
+Set `app.webhookReleasePr = false` in `kazix.pkl` when using this workflow so `kazix-app` does not race on the release PR or duplicate publication. See [`action/`](action/README.md) for all action inputs and outputs.
 
 <a id="hosted-github-app"></a>
 
@@ -288,7 +294,7 @@ See [`action/`](action/README.md) for all action inputs and outputs.
 [`crates/kazix-app`](crates/kazix-app/README.md) runs Kazix on Cloudflare Workers as a GitHub App compiled from the same `kazix-core` crate (`default-features = false`, `wasm32-unknown-unknown`). Install it once on `All repositories`:
 
 - Repositories without `kazix.pkl` return an instant `200` no-op after a single read-only tree check.
-- Deterministic repositories get automatic `kazix-release/<base>` PR updates via the Git Data API on every push.
+- When `app.webhookReleasePr = true` (default), deterministic repositories get automatic `kazix-release/<base>` PR updates via the Git Data API on pushes to configured release branches.
 - `POST /token` exchanges a GitHub Actions OIDC JWT (verified via RS256 JWKS) for a short-lived single-repository installation token, scoped to `allowedRefs` (default branch only unless opted in) and `allowedWorkflows`.
 - `kazix.pkl` and its repo-relative `.pkl` imports are evaluated directly inside the Worker in pure Rust/WASM using the bundled `Kazix.pkl` schema, with no JSON snapshot files or external `pkl` binary needed.
 

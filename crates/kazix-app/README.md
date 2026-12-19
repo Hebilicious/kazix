@@ -15,7 +15,7 @@ Pick one release PR writer per repository so `kazix-app` and GitHub Actions do n
 - **Webhook mode (`app.webhookReleasePr = true`, default):** Use for private repositories (zero GitHub Actions minutes) and standard repositories that need no post-version commands. `kazix-app` updates `kazix-release/<base>` on push and publishes tags and GitHub Releases when that PR merges.
 - **Actions + OIDC (`app.webhookReleasePr = false`, `app.oidcToken = true`):** Use for repositories that need `postVersionCommand` (such as `cargo fmt`, lockfile regeneration, or codegen), overlapping path globs, or full local git history. Setting `webhookReleasePr = false` turns off both push release-PR webhooks and merged-PR publication in `kazix-app` while keeping `POST /token` and PR branch checks active; GitHub Actions owns `kazix ci release-pr` and `kazix github release`.
 
-If you use webhook mode for release PRs and also need `POST /token` in a tag-triggered release workflow (for example, uploading binaries or updating a floating major tag), keep `webhookReleasePr = true` with `oidcToken = true` and do not run `kazix ci release-pr` in Actions.
+If you use webhook mode for release PRs and also need `POST /token` in a tag-triggered release workflow (for example, uploading binaries or updating a floating major tag), keep `webhookReleasePr = true` with `oidcToken = true`, add the tag glob to `app.allowedRefs` (for example `"refs/tags/v*"`, since `allowedRefs` defaults to the default branch only) and `app.allowedWorkflows`, and do not run `kazix ci release-pr` in Actions.
 
 ## Endpoints
 

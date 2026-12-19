@@ -98,6 +98,6 @@ Run only one release PR writer per repository:
 
 - **Webhook mode (`app.webhookReleasePr = true`, default):** Use for private repositories (zero GitHub Actions minutes) and standard repositories that need no `postVersionCommand`. Do not run `kazix ci release-pr` in GitHub Actions while `webhookReleasePr = true`.
 - **Actions + OIDC (`app.webhookReleasePr = false`, `app.oidcToken = true`):** Use for repositories that need `postVersionCommand`, overlapping path globs, or full local git history. Setting `webhookReleasePr = false` disables both push release-PR updates and merged-PR tag/release publication in `kazix-app` while keeping `POST /token` and PR branch checks active; run `kazix ci release-pr` and `kazix github release` from Actions.
-- **Webhook release PRs + tag-triggered OIDC workflows:** Keep `webhookReleasePr = true` and `oidcToken = true`, gate `allowedRefs` and `allowedWorkflows` to the tag-triggered release workflow (for example `.github/workflows/release.yml`), and do not run `kazix ci release-pr` in Actions.
+- **Webhook release PRs + tag-triggered OIDC workflows:** Keep `webhookReleasePr = true` and `oidcToken = true`, add the tag glob to `allowedRefs` (for example `"refs/tags/v*"`, since `allowedRefs` defaults to the default branch only) and gate `allowedWorkflows` to the tag-triggered release workflow (for example `.github/workflows/release.yml`), and do not run `kazix ci release-pr` in Actions.
 
 Note: `package` is a Pkl keyword and must be backticked as `` `package` `` in `release` and `CargoLockVersionFile`.
