@@ -1147,10 +1147,19 @@ impl Config {
         }
     }
 
-    pub fn release_tag_for(&self, package: &str, version: &str) -> String {
+    pub fn package_tag_for(&self, package: &str, version: &str) -> String {
         self.release_tag_template(package)
             .replace("{package}", package)
             .replace("{version}", version)
+    }
+
+    pub fn release_tag_for(&self, package: &str, version: &str) -> String {
+        if let Some(name) = self.baseline_group(package)
+            && let Some(tag) = self.group_tag_for(name, version)
+        {
+            return tag;
+        }
+        self.package_tag_for(package, version)
     }
 
     pub fn parse_release_tag(&self, package: &str, tag: &str) -> Option<semver::Version> {
