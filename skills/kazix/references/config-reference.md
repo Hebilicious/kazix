@@ -7,7 +7,7 @@ Kazix evaluates `kazix.pkl` natively in pure Rust and WebAssembly with no extern
 Amend the canonical schema package (or `"kazix:/Kazix.pkl"` for bundled resolution):
 
 ```pkl
-amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.2.0#/Kazix.pkl"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.5.1#/Kazix.pkl"
 ```
 
 ## Package presets
@@ -20,6 +20,8 @@ Package matching runs in declaration order, so place narrower or `tooling` packa
 | `module.jsrPackage` | `(dir: String)` | `<dir>/**`, `jsr.json` (`release` bump), `CHANGELOG.md` |
 | `module.cargoPackage` | `(dir: String, crateName: String)` | `src/**` + `Cargo.toml`, `Cargo.toml` (`release` bump) and optional `<dir>/Cargo.lock`, `CHANGELOG.md` |
 | `module.cargoWorkspacePackage` | `(dir: String, crateName: String, lockfile: String)` | `src/**` + `Cargo.toml`, updates `Cargo.toml` and `Cargo.lock`, `CHANGELOG.md` |
+| `module.pythonPackage` | `(dir: String)` | `<dir>/**`, `pyproject.toml` (`[project] version`, `release` bump), `CHANGELOG.md` |
+| `module.goModule` | `(dir: String)` | `<dir>/**`, tag-derived version (`<dir>/v{version}`, `release` bump), `CHANGELOG.md` |
 | `module.webApp` | `(dir: String)` | `<dir>/**`, `package.json` (`release` bump), no `CHANGELOG.md` |
 | `module.toolingPackage` | `(globs: Listing<String>)` | Unversioned package; notes fold into `### Internal` on the next release |
 
@@ -37,6 +39,8 @@ Package matching runs in declaration order, so place narrower or `tooling` packa
 | `JsonVersionFile` | `path`, `key` (dotted path) | `package.json`, `jsr.json` |
 | `TomlVersionFile` | `path`, `table`, `key` | `Cargo.toml` (`table = "package"`) |
 | `CargoLockVersionFile` | `path`, `` `package` `` (optional: `optional = true` skips when absent) | `Cargo.lock` |
+| `YamlVersionFile` | `path`, `key` (dotted path) | `action.yml`, YAML manifests |
+| `XmlVersionFile` | `path`, `xpath` | XML manifests |
 | `PatternVersionFile` | `path`, `pattern` (must contain `(?<version>...)`) | Version constants in source files |
 
 ## Publication
@@ -66,7 +70,7 @@ release {
   modules = "src/releases"    // optional TS release module output directory
   areas { "CLI"; "API" }      // optional required bold prefixes in authored lists
   languages {
-    new ReleaseLanguage { tag = "fr"; since = "0.2.0" }
+    new ReleaseLanguage { tag = "fr"; since = "0.5.1" }
   }
   postVersionCommand = "cargo fmt --all"
 }
@@ -81,11 +85,19 @@ branchCheck {
 
 app {
   enabled = true
-  webhookReleasePr = true
+  webhookReleasePr = false    // disable webhook PR writer when Actions runs kazix ci release-pr
   oidcToken = true
   allowedRefs { "refs/heads/main" }
   allowedWorkflows { ".github/workflows/kazix-release.yml" }
 }
 ```
+
+## Choosing webhook mode vs Actions + OIDC
+
+Run only one release PR writer per repository:
+
+- **Webhook mode (`app.webhookReleasePr = true`, default):** Use for private repositories (zero GitHub Actions minutes) and standard repositories that need no `postVersionCommand`. Do not run `kazix ci release-pr` in GitHub Actions while `webhookReleasePr = true`.
+- **Actions + OIDC (`app.webhookReleasePr = false`, `app.oidcToken = true`):** Use for repositories that need `postVersionCommand`, overlapping path globs, or full local git history. Setting `webhookReleasePr = false` disables both push release-PR updates and merged-PR tag/release publication in `kazix-app` while keeping `POST /token` and PR branch checks active; run `kazix ci release-pr` and `kazix github release` from Actions.
+- **Webhook release PRs + tag-triggered OIDC workflows:** Keep `webhookReleasePr = true` and `oidcToken = true`, gate `allowedRefs` and `allowedWorkflows` to the tag-triggered release workflow (for example `.github/workflows/release.yml`), and do not run `kazix ci release-pr` in Actions.
 
 Note: `package` is a Pkl keyword and must be backticked as `` `package` `` in `release` and `CargoLockVersionFile`.

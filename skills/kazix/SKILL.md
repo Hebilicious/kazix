@@ -67,6 +67,9 @@ Read the `problems` array from `kazix check` stdout and fix the exact cause:
 ## 4. Scaffold or edit `kazix.pkl`
 
 - Initialize a new repository with `kazix init` (writes `kazix.pkl`, a starter `.github/workflows/kazix-release.yml`, and optionally installs `.agents/skills/kazix` with `--install-skill`).
+- Choose one release PR writer in `app`:
+  - **Webhook mode (`app.webhookReleasePr = true`, default):** Use for private repositories (zero Actions minutes) and standard repositories that need no `postVersionCommand`. Do not also run `kazix ci release-pr` in GitHub Actions.
+  - **Actions + OIDC (`app.webhookReleasePr = false`, `app.oidcToken = true`):** Use for repositories that need `postVersionCommand`, overlapping path globs, or full local git history. Setting `webhookReleasePr = false` disables webhook release PR updates and merged-PR publication in `kazix-app`, so GitHub Actions owns both `kazix ci release-pr` and `kazix github release`.
 - In `pnpm`, `npm`, `yarn`, or `Cargo` monorepos, synchronize explicit `packages` and internal `dependsOn` entries with `kazix workspace sync` and verify against drift with `kazix workspace check`.
 - Before editing `kazix.pkl` presets, version file targets, `release`, `branchCheck`, or `app` blocks, read [`references/config-reference.md`](references/config-reference.md).
 - After any `kazix.pkl` edit, verify evaluation and manifest parity with `kazix versions check` and `kazix release plan`.

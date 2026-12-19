@@ -56,7 +56,7 @@ curl -fsSL https://github.com/Hebilicious/kazix/releases/latest/download/install
 Or pin it in `.prototools` via the [proto plugin](proto/kazix.toml):
 
 ```toml
-kazix = "0.2.0"
+kazix = "0.5.1"
 
 [plugins.tools]
 kazix = "https://raw.githubusercontent.com/Hebilicious/kazix/main/proto/kazix.toml"
@@ -67,7 +67,7 @@ kazix = "https://raw.githubusercontent.com/Hebilicious/kazix/main/proto/kazix.to
 Use typed presets in [`kazix.pkl`](pkl/README.md):
 
 ```pkl
-amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.2.0#/Kazix.pkl"
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.5.1#/Kazix.pkl"
 
 packages {
   ["core"] = module.npmPackage("packages/core")
@@ -151,6 +151,17 @@ feature branch ──(kazix note add / kazix check)──▶ main
                                                      │
                                          merge release PR ──▶ App or kazix github release
 ```
+
+### Choose webhook mode or Actions + OIDC
+
+Run only one release PR writer per repository. Running `kazix ci release-pr` in GitHub Actions while `app.webhookReleasePr = true` causes `kazix-app` and Actions to race on the same `kazix-release/<base>` branch.
+
+| Mode | `kazix.pkl` setting | Release PR and merge publication | Best for |
+| --- | --- | --- | --- |
+| **Webhook mode** (default) | `app { webhookReleasePr = true }` | `kazix-app` updates `kazix-release/<base>` on push and publishes tags and GitHub Releases when it merges | Private repositories (zero Actions minutes) and standard repositories that need no post-version commands or custom workflow YAML |
+| **Actions + OIDC** | `app { webhookReleasePr = false; oidcToken = true; allowedRefs { ... }; allowedWorkflows { ... } }` | GitHub Actions runs `kazix ci release-pr` and `kazix github release` using a token from `POST /token` | Repositories that need `postVersionCommand` (`cargo fmt`, lockfile regeneration, codegen), overlapping path globs, or full local git history |
+
+Setting `app.webhookReleasePr = false` disables both webhook release PR updates and webhook tag/release publication on merged release PRs, while keeping `POST /token` OIDC exchange and PR branch checks active. You can still combine `webhookReleasePr = true` with `oidcToken = true` when Actions only uses `/token` for tag-triggered asset uploads or floating tags, not for `kazix ci release-pr`.
 
 <a id="release-modes"></a>
 
@@ -263,7 +274,7 @@ jobs:
 
       - uses: Hebilicious/kazix@v1
         with:
-          version: "0.2.0"
+          version: "0.5.1"
           oidc-url: https://<your-kazix-app>.workers.dev
           post-version-command: cargo fmt --all
 ```

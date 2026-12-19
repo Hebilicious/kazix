@@ -1,0 +1,8 @@
+{
+  "summary": "Document webhook mode vs Actions + OIDC decision guide and complete Pkl preset reference",
+  "kind": "improvement",
+  "changes": {
+    "kazix": "patch",
+    "tooling": "patch"
+  }
+}
