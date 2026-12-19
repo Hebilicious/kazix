@@ -133,7 +133,7 @@ kazix release accept
 }
 ```
 
-`kazix release notes` defaults to Markdown. Pass `--json` for JSON. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when a check fails. See [`crates/kazix-cli`](crates/kazix-cli/README.md) for all capabilities and aliases.
+`kazix release notes` defaults to Markdown and `kazix schema` defaults to Pkl; both accept `--json`. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when a check fails. See [`crates/kazix-cli`](crates/kazix-cli/README.md) for all capabilities and aliases.
 
 ## How releases flow
 
@@ -246,7 +246,7 @@ Kazix supports six format-preserving version target types in any combination per
 | `xml` | Element or attribute XPath | XML manifest |
 | `pattern` | Regex with `(?<version>...)` capture | Version constants in `.ts`, `.rs`, or config files |
 
-Optional `branchCheck` policy controls (`enabled`, `skipUnversionedOnly`, `skipBranches`, `skipAuthors`, `prComment`) keep branch enforcement scoped strictly to the repositories and branches that want it. Full schema presets live in [`pkl/Kazix.pkl`](pkl/Kazix.pkl).
+Optional `branchCheck` policy controls (`enabled`, `skipUnversionedOnly`, `skipBranches`, `skipAuthors`, `prComment`) keep branch enforcement scoped strictly to the repositories and branches that want it. Run `kazix schema` (or read [`pkl/Kazix.pkl`](pkl/Kazix.pkl)) for all presets and config fields.
 
 <a id="github-action"></a>
 

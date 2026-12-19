@@ -1,9 +1,11 @@
 /// Canonical Pkl configuration schema and presets for Kazix.
 ///
-/// Amend this module in `kazix.pkl` at the root of your repository:
+/// Amend this module in `kazix.pkl` at the root of your repository (use
+/// `"kazix:/Kazix.pkl"` for bundled resolution, or the pinned `packageUri`
+/// printed by `kazix schema --json`):
 ///
 /// ```pkl
-/// amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.2.0#/Kazix.pkl"
+/// amends "kazix:/Kazix.pkl"
 ///
 /// packages {
 ///   ["core"] = module.npmPackage("packages/core")

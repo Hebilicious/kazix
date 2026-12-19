@@ -1,8 +1,8 @@
 {
-  "summary": "Document webhook mode vs Actions + OIDC decision guide and complete Pkl preset reference",
-  "kind": "improvement",
+  "summary": "Add kazix schema command, shrink skill config reference to behavioral rules, and document webhook mode vs Actions + OIDC",
+  "kind": "feature",
   "changes": {
-    "kazix": "patch",
+    "kazix": "minor",
     "tooling": "patch"
   }
 }
