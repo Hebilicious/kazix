@@ -950,11 +950,19 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
             "repositories": [repo_name],
             "permissions": permissions,
         });
+        #[cfg(target_arch = "wasm32")]
+        let repo_log = repo_name.to_owned();
         Box::pin(async move {
             #[derive(Deserialize)]
             struct TokenResp {
                 token: String,
                 expires_at: String,
+                #[cfg(target_arch = "wasm32")]
+                #[serde(default)]
+                permissions: BTreeMap<String, String>,
+                #[cfg(target_arch = "wasm32")]
+                #[serde(default)]
+                repository_selection: Option<String>,
             }
             let (_, parsed): (u16, Option<TokenResp>) = self
                 .github_request(
@@ -968,6 +976,14 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
             let tok = parsed.ok_or_else(|| {
                 AppError::Upstream("empty installation token response".to_owned())
             })?;
+            #[cfg(target_arch = "wasm32")]
+            worker::console_log!(
+                "minted installation token installation_id={} repo={} selection={:?} permissions={:?}",
+                installation_id,
+                repo_log,
+                tok.repository_selection,
+                tok.permissions
+            );
             Ok((tok.token, tok.expires_at))
         })
     }
