@@ -953,10 +953,16 @@ pub(crate) fn format_gh_failure(stderr: &str, stdout: &str) -> String {
         return stdout.trim().to_owned();
     }
 
-    let last_request_start = stderr
-        .rfind("\n* Request at ")
-        .map(|i| i + 1)
-        .or_else(|| stderr.starts_with("* Request at ").then_some(0));
+    let last_request_start = ["* Request at ", "* Request to "]
+        .iter()
+        .filter_map(|marker| {
+            let prefixed = format!("\n{marker}");
+            stderr
+                .rfind(&prefixed)
+                .map(|i| i + 1)
+                .or_else(|| stderr.starts_with(marker).then_some(0))
+        })
+        .max();
 
     let Some(start) = last_request_start else {
         return trimmed_err.to_owned();
@@ -989,24 +995,18 @@ pub(crate) fn format_gh_failure(stderr: &str, stdout: &str) -> String {
 
     let message = match trailing {
         Some(msg) => msg.to_owned(),
-        None => last_block
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|line| {
-                !line.is_empty()
-                    && !line.starts_with("* ")
-                    && !line.starts_with("> ")
-                    && !line.starts_with("< ")
-            })
-            .map(str::to_owned)
-            .unwrap_or_else(|| stdout.trim().to_owned()),
+        None => {
+            let out = stdout.trim();
+            if out.is_empty() {
+                "gh command failed".to_owned()
+            } else {
+                out.to_owned()
+            }
+        }
     };
 
     if headers.is_empty() {
         message
-    } else if message.is_empty() {
-        format!("[{}]", headers.join("; "))
     } else {
         format!("{message} [{}]", headers.join("; "))
     }
@@ -1068,5 +1068,25 @@ Post \"https://api.github.com/graphql\": tls: handshake failed
             format_gh_failure(stderr, ""),
             "Post \"https://api.github.com/graphql\": tls: handshake failed"
         );
+    }
+
+    #[test]
+    fn format_gh_failure_never_leaks_request_body_on_truncated_trace() {
+        let stderr = "\
+* Request to https://api.github.com/repos/owner/repo/releases
+> POST /repos/owner/repo/releases HTTP/1.1
+> Authorization: token ghs_secret
+
+{\"body\":\"sensitive-request-payload\"}
+< HTTP/2.0 403 Forbidden
+< X-Github-Request-Id: REQ-TRUNC
+";
+        let formatted = format_gh_failure(stderr, "");
+        assert_eq!(
+            formatted,
+            "gh command failed [X-Github-Request-Id: REQ-TRUNC]"
+        );
+        assert!(!formatted.contains("sensitive-request-payload"));
+        assert!(!formatted.contains("ghs_secret"));
     }
 }
