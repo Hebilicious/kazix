@@ -109,6 +109,15 @@ fn parses_conventional_commit_types_breaking_changes_and_pr_links() {
     assert!(empty_breaking.breaking);
     assert_eq!(empty_breaking.details, None);
 
+    let compact_trailers = parse_conventional_commit(
+        "feat(api): drop v1\n\nBREAKING CHANGE: removed v1 endpoint.\nSigned-off-by:Alice <alice@example.com>\nBREAKING-CHANGE: removed v2 endpoint.\nRefs:#123",
+    )
+    .unwrap();
+    assert_eq!(
+        compact_trailers.details.as_deref(),
+        Some("BREAKING CHANGE: removed v1 endpoint.\n\nBREAKING-CHANGE: removed v2 endpoint.")
+    );
+
     assert!(parse_conventional_commit("chore: update lockfile").is_none());
     assert!(parse_conventional_commit("docs: fix typo in README").is_none());
     assert!(parse_conventional_commit("non-conventional commit message").is_none());

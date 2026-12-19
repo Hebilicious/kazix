@@ -60,11 +60,6 @@ fn trailing_pr_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\s*\(#\d+\)\s*$").unwrap())
 }
 
-fn trailer_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[A-Za-z][A-Za-z0-9-]*(?::(?:\s|$)|\s+#\S+)").unwrap())
-}
-
 fn strip_breaking_footer_prefix(line: &str) -> Option<&str> {
     let trimmed = line.trim_start();
     trimmed
@@ -73,7 +68,31 @@ fn strip_breaking_footer_prefix(line: &str) -> Option<&str> {
 }
 
 fn is_git_trailer(line: &str) -> bool {
-    !line.starts_with(char::is_whitespace) && trailer_regex().is_match(line)
+    if !line.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    let token_len = line
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        .count();
+    let (token, rest) = line.split_at(token_len);
+    if let Some(after_colon) = rest.strip_prefix(':') {
+        return after_colon.is_empty()
+            || after_colon.starts_with(char::is_whitespace)
+            || after_colon.starts_with('#')
+            || (token.contains('-')
+                && !after_colon.starts_with("//")
+                && !after_colon.starts_with(':'));
+    }
+    if let Some(after_space) = rest.strip_prefix(' ') {
+        let trimmed = after_space.trim_start_matches(' ');
+        return trimmed.starts_with('#')
+            && trimmed
+                .as_bytes()
+                .get(1)
+                .is_some_and(|b| !b.is_ascii_whitespace());
+    }
+    false
 }
 
 fn finish_breaking_block(lines: Vec<&str>) -> Option<String> {
@@ -96,33 +115,25 @@ fn finish_breaking_block(lines: Vec<&str>) -> Option<String> {
 fn extract_breaking_change_details(body_lines: &[&str]) -> Option<String> {
     let mut blocks = Vec::new();
     let mut current: Option<Vec<&str>> = None;
+    let mut flush = |active: &mut Option<Vec<&str>>| {
+        if let Some(block) = active.take().and_then(finish_breaking_block) {
+            blocks.push(block);
+        }
+    };
 
     for &line in body_lines {
         if strip_breaking_footer_prefix(line).is_some() {
-            if let Some(lines) = current.take()
-                && let Some(block) = finish_breaking_block(lines)
-            {
-                blocks.push(block);
-            }
+            flush(&mut current);
             current = Some(vec![line.trim_start()]);
-        } else if let Some(lines) = current.as_mut() {
+        } else if current.is_some() {
             if is_git_trailer(line) {
-                if let Some(finished) = current.take()
-                    && let Some(block) = finish_breaking_block(finished)
-                {
-                    blocks.push(block);
-                }
-            } else {
+                flush(&mut current);
+            } else if let Some(lines) = current.as_mut() {
                 lines.push(line);
             }
         }
     }
-
-    if let Some(lines) = current
-        && let Some(block) = finish_breaking_block(lines)
-    {
-        blocks.push(block);
-    }
+    flush(&mut current);
 
     (!blocks.is_empty()).then(|| blocks.join("\n\n"))
 }
