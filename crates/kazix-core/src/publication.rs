@@ -129,7 +129,7 @@ pub fn plan(config: &Config, changes: &[Change]) -> Result<Vec<Target>, String> 
         add(
             c.package.clone(),
             Kind::Package,
-            config.release_tag_for(&c.package, &c.version),
+            config.package_tag_for(&c.package, &c.version),
             config.package_publish(&c.package),
             vec![i],
         )?;

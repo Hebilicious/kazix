@@ -1,0 +1,8 @@
+{
+  "summary": "Use the version group tag in planned package tags, changelog compare links, and Release PR headers when replacePackageTags is enabled",
+  "kind": "fix",
+  "changes": {
+    "kazix": "patch",
+    "tooling": "patch"
+  }
+}

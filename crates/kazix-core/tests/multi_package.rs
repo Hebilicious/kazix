@@ -1,15 +1,20 @@
 use std::path::Path;
 use std::process::Command;
 
-use kazix_core::changelog::{compute_deterministic_release, compute_release_prs, plan_release};
+use indexmap::IndexMap;
+use kazix_core::changelog::{
+    ChangelogMetadata, compute_deterministic_release, compute_deterministic_release_with_metadata,
+    compute_release_prs, plan_release,
+};
 use kazix_core::check::BranchCheckOutcome;
 use kazix_core::config::{
-    BumpLevel, PrStrategy, ReleaseBranchTarget, ReleaseMode, VersionGroupMode,
+    BumpLevel, PrStrategy, Publish, ReleaseBranchTarget, ReleaseMode, VersionGroupMode,
     combined_release_branch, package_release_branch, parse_config, parse_release_branch,
 };
 use kazix_core::file_commit::FileChange;
 use kazix_core::notes::{Note, NoteKind};
 use kazix_core::pkl::eval_pkl_source;
+use kazix_core::publication::{self, Kind as PublicationKind};
 use kazix_core::refusals::Refusable;
 use kazix_core::release_acceptance::accept_release;
 use kazix_core::repository::Repository;
@@ -452,6 +457,8 @@ release {
         plan_alongside.tags,
         vec!["core@1.1.0", "cli@1.1.0", "npm/v1.1.0"]
     );
+    assert_eq!(plan_alongside.packages[0].tag, "core@1.1.0");
+    assert_eq!(plan_alongside.packages[1].tag, "cli@1.1.0");
 
     let replace_cfg = eval_pkl_source(
         r#"
@@ -500,8 +507,134 @@ release {
         }
         _ => None,
     };
-    let plan_replace = plan_release(&replace_cfg, read_all, &[note_both], None).unwrap();
+    let plan_replace = plan_release(
+        &replace_cfg,
+        read_all,
+        std::slice::from_ref(&note_both),
+        None,
+    )
+    .unwrap();
     assert_eq!(plan_replace.tags, vec!["extra@0.2.1", "npm/v1.1.0"]);
+
+    let replace_tags = vec!["npm/v1.0.0".to_owned(), "extra@0.2.0".to_owned()];
+    let mut replace_prev = IndexMap::new();
+    for pkg in ["core", "cli", "extra"] {
+        if let Some(prev) = replace_cfg.find_latest_package_tag(pkg, &replace_tags) {
+            replace_prev.insert(pkg.to_owned(), prev.to_owned());
+        }
+    }
+    let replace_computed = compute_deterministic_release_with_metadata(
+        &replace_cfg,
+        read_all,
+        std::slice::from_ref(&note_both),
+        "2026-12-20",
+        &ChangelogMetadata {
+            repository_url: Some("https://github.com/acme/repo".to_owned()),
+            previous_tags: replace_prev,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let core_cl = replace_computed
+        .changes
+        .iter()
+        .find_map(|c| match c {
+            FileChange::Write { path, text } if path == "packages/core/CHANGELOG.md" => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .expect("core changelog");
+    let extra_cl = replace_computed
+        .changes
+        .iter()
+        .find_map(|c| match c {
+            FileChange::Write { path, text } if path == "packages/extra/CHANGELOG.md" => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .expect("extra changelog");
+    assert!(
+        core_cl.contains(
+            "## [1.1.0](https://github.com/acme/repo/compare/npm/v1.0.0...npm/v1.1.0) (2026-12-20)"
+        ),
+        "{core_cl}"
+    );
+    assert!(!core_cl.contains("core@1.1.0"), "{core_cl}");
+    assert!(
+        extra_cl.contains("## [0.2.1](https://github.com/acme/repo/compare/extra@0.2.0...extra@0.2.1) (2026-12-20)"),
+        "{extra_cl}"
+    );
+    assert!(
+        replace_computed
+            .pr_body
+            .contains("### @scope/core (npm/v1.1.0)"),
+        "{}",
+        replace_computed.pr_body
+    );
+    assert!(
+        replace_computed
+            .pr_body
+            .contains("### @scope/cli (npm/v1.1.0)"),
+        "{}",
+        replace_computed.pr_body
+    );
+    assert!(
+        replace_computed
+            .pr_body
+            .contains("### @scope/extra (extra@0.2.1)"),
+        "{}",
+        replace_computed.pr_body
+    );
+    assert!(
+        !replace_computed.pr_body.contains("core@1.1.0")
+            && !replace_computed.pr_body.contains("cli@1.1.0"),
+        "{}",
+        replace_computed.pr_body
+    );
+
+    let baseline_only_cfg = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli" }
+    tag = "npm/v{version}"
+    publish = "release"
+  }
+}
+
+release {
+  mode = "deterministic"
+  publish = "none"
+}
+"#,
+    )
+    .unwrap();
+    let baseline_plan =
+        plan_release(&baseline_only_cfg, read, std::slice::from_ref(&note), None).unwrap();
+    assert_eq!(baseline_plan.packages[0].tag, "npm/v1.1.0");
+    let pubs = publication::preview(&baseline_only_cfg, &baseline_plan.packages).unwrap();
+    let core_pub = pubs
+        .iter()
+        .find(|p| p.kind == PublicationKind::Package && p.target == "core")
+        .unwrap();
+    let group_pub = pubs
+        .iter()
+        .find(|p| p.kind == PublicationKind::Group && p.target == "npm")
+        .unwrap();
+    assert_eq!(core_pub.policy, Publish::None);
+    assert_eq!(core_pub.tag, "core@1.1.0");
+    assert_eq!(group_pub.policy, Publish::Release);
+    assert_eq!(group_pub.tag, "npm/v1.1.0");
 }
 
 #[test]
