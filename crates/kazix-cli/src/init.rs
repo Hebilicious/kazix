@@ -402,9 +402,9 @@ fn pkl_string(value: &str) -> String {
 }
 
 fn render_kazix_pkl(detected: &DetectedManifest, mode: ReleaseMode, base: &str) -> String {
-    let schema_version = kazix_core::crate_version();
+    let schema_uri = kazix_core::pkl::bundled_schema_package_uri();
     let mut out = format!(
-        "amends \"package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@{schema_version}#/Kazix.pkl\"\n\nbase = {}\n\npackages {{\n",
+        "amends \"{schema_uri}\"\n\nbase = {}\n\npackages {{\n",
         pkl_string(base)
     );
 

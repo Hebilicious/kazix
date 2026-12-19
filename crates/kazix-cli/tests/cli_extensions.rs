@@ -2540,3 +2540,37 @@ release { mode = "deterministic"; publish = "none" }
     assert_eq!(calls.matches("release create ").count(), 1);
     assert_eq!(calls.matches("api repos/owner/repo/git/refs ").count(), 2);
 }
+
+#[test]
+fn schema_command_prints_bundled_pkl_and_json_metadata_outside_git_repo() {
+    let dir = TempDir::new().unwrap();
+    let bin = env!("CARGO_BIN_EXE_kazix");
+
+    let raw = Command::new(bin)
+        .args(["schema"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(raw.status.success(), "{raw:?}");
+    assert_eq!(
+        String::from_utf8(raw.stdout).unwrap().trim_end(),
+        kazix_core::pkl::BUNDLED_KAZIX_SCHEMA.trim_end()
+    );
+
+    let json_out = Command::new(bin)
+        .args(["schema", "--json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(json_out.status.success(), "{json_out:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    let version = kazix_core::crate_version();
+    assert_eq!(parsed["version"], version);
+    assert_eq!(
+        parsed["packageUri"],
+        format!(
+            "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@{version}#/Kazix.pkl"
+        )
+    );
+    assert_eq!(parsed["pkl"], kazix_core::pkl::BUNDLED_KAZIX_SCHEMA);
+}

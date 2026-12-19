@@ -230,6 +230,14 @@ pub struct NotesDropOutput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct SchemaShowOutput {
+    pub version: String,
+    pub package_uri: String,
+    pub pkl: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct VersionsCheckOutput {
     pub versions: BTreeMap<String, String>,
     pub unversioned: Vec<String>,
@@ -901,6 +909,25 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
         Ok(BuildCheckOutput { checked })
     });
 
+    let schema_show = Capability::<PathBuf>::new(
+        "schema.show",
+        "Print the bundled Kazix.pkl schema (default) or use --json for schema metadata.",
+    )
+    .audience(["cli"])
+    .read_only()
+    .output::<SchemaShowOutput>()
+    .views(serde_json::json!({
+        "pkl": {"select": "/pkl", "contentMediaType": "text/plain"}
+    }))
+    .failures::<KazixFailure>()
+    .run(|(), _call| async move {
+        Ok(SchemaShowOutput {
+            version: kazix_core::crate_version().to_owned(),
+            package_uri: kazix_core::pkl::bundled_schema_package_uri(),
+            pkl: kazix_core::pkl::BUNDLED_KAZIX_SCHEMA.to_owned(),
+        })
+    });
+
     let release_notes = Capability::<PathBuf>::new(
         "release.notes",
         "Read notes at a local tag as Markdown (default) or use --json for the full release.",
@@ -1020,6 +1047,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     let cli = serde_json::json!({
         "aliases": {
             "init": {"capability": repo_init.alias_of().1},
+            "schema": {"capability": schema_show.alias_of().1},
             "check": {"capability": branch_check.alias_of().1},
             "pending": {"capability": notes_pending.alias_of().1},
             "drop": {"capability": notes_drop.alias_of().1},
@@ -1027,7 +1055,10 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
             "release": {"capability": release_accept.alias_of().1},
             "github-release": {"capability": github_release.alias_of().1}
         },
-        "preferredViews": {"release.notes": ["markdown"]}
+        "preferredViews": {
+            "release.notes": ["markdown"],
+            "schema.show": ["pkl"]
+        }
     });
 
     App::new()
@@ -1042,6 +1073,7 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
             },
         )
         .capability(repo_init)
+        .capability(schema_show)
         .capability(workspace_sync)
         .capability(workspace_check)
         .capability(branch_check)

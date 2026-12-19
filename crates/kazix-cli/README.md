@@ -1,6 +1,6 @@
 # kazix-cli
 
-Single static `kazix` binary built on [AcidCat](https://github.com/Hebilicious/acidcat) (`acid-cat-core`). `kazix release notes` defaults to Markdown and accepts `--json`. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when policy or validation rejects an operation.
+Single static `kazix` binary built on [AcidCat](https://github.com/Hebilicious/acidcat) (`acid-cat-core`). `kazix release notes` defaults to Markdown and `kazix schema` defaults to Pkl; both accept `--json`. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }` when policy or validation rejects an operation.
 
 ## Install
 
@@ -19,6 +19,7 @@ cargo run -p kazix-cli -- --help
 | Capability | Alias | Purpose |
 | --- | --- | --- |
 | `kazix repo init` | `kazix init` | Scaffold `kazix.pkl`, starter GitHub Actions workflow, and optional `.agents/skills/kazix` skill |
+| `kazix schema show` | `kazix schema` | Print the bundled `Kazix.pkl` schema (default) or schema metadata with `--json` |
 | `kazix workspace sync` | | Discover `pnpm`, `npm`, `yarn`, and `Cargo` workspace packages and `dependsOn` into `kazix.pkl` |
 | `kazix workspace check` | | Refuse when workspace manifests drift from `kazix.pkl` |
 | `kazix branch check` | `kazix check` | Validate branch notes, coverage, and versions against base (`--base`, `--head`, `--strict`) |

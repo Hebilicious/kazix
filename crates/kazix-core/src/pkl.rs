@@ -14,6 +14,13 @@ use crate::config::{CONFIG_PKL_PATH, Config, parse_config_named};
 
 pub const BUNDLED_KAZIX_SCHEMA: &str = include_str!("../../../pkl/Kazix.pkl");
 
+pub fn bundled_schema_package_uri() -> String {
+    format!(
+        "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@{}#/Kazix.pkl",
+        crate::crate_version()
+    )
+}
+
 const VIRTUAL_REPO_ROOT: &str = "/kazix-repo";
 const KAZIX_SCHEME: &str = "kazix";
 const KAZIX_SCHEMA_URI: &str = "kazix:/Kazix.pkl";

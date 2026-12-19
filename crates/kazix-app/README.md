@@ -8,6 +8,15 @@ Cloudflare Worker GitHub App implementing file-gated Release PR automation and G
 - **Sandboxed native Pkl evaluation.** `kazix.pkl` and its repo-relative `.pkl` imports are fetched via the GitHub Contents API and evaluated directly inside Workers in pure Rust/WASM using the bundled `Kazix.pkl` schema, with network, environment, and arbitrary resource reads disabled. Retired `kazix.json` and `.kazix/config.json` files are refused with a `400` migration error.
 - **Scoped OIDC brokering.** `POST /token` verifies RS256 GitHub Actions OIDC tokens against GitHub JWKS before reading repo policy, defaults `allowedRefs` to the repository default branch, checks `allowedWorkflows` against `job_workflow_ref`, and mints a single-repository installation token scoped to `contents: write` and `pull_requests: write`.
 
+## Choosing webhook mode vs Actions + OIDC
+
+Pick one release PR writer per repository so `kazix-app` and GitHub Actions do not edit the same `kazix-release/<base>` branch:
+
+- **Webhook mode (`app.webhookReleasePr = true`, default):** Use for private repositories (zero GitHub Actions minutes) and standard repositories that need no post-version commands. `kazix-app` updates `kazix-release/<base>` on push and publishes tags and GitHub Releases when that PR merges.
+- **Actions + OIDC (`app.webhookReleasePr = false`, `app.oidcToken = true`):** Use for repositories that need `postVersionCommand` (such as `cargo fmt`, lockfile regeneration, or codegen), overlapping path globs, or full local git history. Setting `webhookReleasePr = false` turns off both push release-PR webhooks and merged-PR publication in `kazix-app` while keeping `POST /token` and PR branch checks active; GitHub Actions owns `kazix ci release-pr` and `kazix github release`.
+
+If you use webhook mode for release PRs and also need `POST /token` in a tag-triggered release workflow (for example, uploading binaries or updating a floating major tag), keep `webhookReleasePr = true` with `oidcToken = true`, add the tag glob to `app.allowedRefs` (for example `"refs/tags/v*"`, since `allowedRefs` defaults to the default branch only) and `app.allowedWorkflows`, and do not run `kazix ci release-pr` in Actions.
+
 ## Endpoints
 
 | Route | Auth | Purpose |

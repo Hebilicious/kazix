@@ -1,0 +1,8 @@
+{
+  "summary": "Add kazix schema command, shrink skill config reference to behavioral rules, and document webhook mode vs Actions + OIDC",
+  "kind": "feature",
+  "changes": {
+    "kazix": "minor",
+    "tooling": "patch"
+  }
+}

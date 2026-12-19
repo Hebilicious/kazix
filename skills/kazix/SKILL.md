@@ -5,9 +5,9 @@ description: Manage Kazix change notes, branch checks, version sync, and release
 
 # Kazix
 
-Kazix tracks package changes as JSON files in `.kazix/notes/*.json`, calculates semantic bumps and internal dependency cascades, updates configured version files in place, and publishes releases from `kazix.pkl`. `kazix release notes` defaults to Markdown and accepts `--json`. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }`.
+Kazix tracks package changes as JSON files in `.kazix/notes/*.json`, calculates semantic bumps and internal dependency cascades, updates configured version files in place, and publishes releases from `kazix.pkl`. `kazix release notes` defaults to Markdown and `kazix schema` defaults to Pkl; both accept `--json`. Other commands emit JSON on stdout and exit `0` on success or `1` with `{ "_tag": "refused", "problems": [...] }`.
 
-Discover live command flags and schemas with `kazix list` and `kazix <command> --help`.
+Discover live command flags and schemas with `kazix list`, `kazix <command> --help`, and `kazix schema`.
 
 ## Core rules
 
@@ -67,7 +67,10 @@ Read the `problems` array from `kazix check` stdout and fix the exact cause:
 ## 4. Scaffold or edit `kazix.pkl`
 
 - Initialize a new repository with `kazix init` (writes `kazix.pkl`, a starter `.github/workflows/kazix-release.yml`, and optionally installs `.agents/skills/kazix` with `--install-skill`).
+- Choose one release PR writer in `app`:
+  - **Webhook mode (`app.webhookReleasePr = true`, default):** Use for private repositories (zero Actions minutes) and standard repositories that need no `postVersionCommand`. Do not also run `kazix ci release-pr` in GitHub Actions.
+  - **Actions + OIDC (`app.webhookReleasePr = false`, `app.oidcToken = true`):** Use for repositories that need `postVersionCommand`, overlapping path globs, or full local git history. Setting `webhookReleasePr = false` disables webhook release PR updates and merged-PR publication in `kazix-app`, so GitHub Actions owns both `kazix ci release-pr` and `kazix github release`.
 - In `pnpm`, `npm`, `yarn`, or `Cargo` monorepos, synchronize explicit `packages` and internal `dependsOn` entries with `kazix workspace sync` and verify against drift with `kazix workspace check`.
-- Before editing `kazix.pkl` presets, version file targets, `release`, `branchCheck`, or `app` blocks, read [`references/config-reference.md`](references/config-reference.md).
+- Before editing `kazix.pkl`, run `kazix schema` for the exact presets, version-file classes, and fields of the installed binary, and read [`references/config-reference.md`](references/config-reference.md) for behavioral rules.
 - After any `kazix.pkl` edit, verify evaluation and manifest parity with `kazix versions check` and `kazix release plan`.
 - If a migration configures a post-version command, run it from the repository root with `CI=true` before handoff. Check the output or resulting changes to confirm it completed the intended work.
