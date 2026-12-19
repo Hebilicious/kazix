@@ -1,5 +1,15 @@
 # kazix
 
+## 0.6.1 (2026-12-19)
+
+### Improvements
+
+- Enable Cloudflare Workers Observability logs and non-secret request/permission logging on kazix-app
+
+### Fixes
+
+- Resolve OIDC tokens in-process in the composite action and include non-secret GitHub API failure headers in gh errors
+
 ## 0.6.0 (2026-12-19)
 
 ### Features
