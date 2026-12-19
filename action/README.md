@@ -12,8 +12,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
   id-token: write
 
 jobs:
@@ -38,7 +37,7 @@ When `oidc-url` is omitted, pass an explicit `token` input or let the action fal
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `version` | `"0.3.0"` | Kazix release version without leading `v`, or `"latest"` |
+| `version` | `"0.6.0"` | Kazix release version without leading `v`, or `"latest"` |
 | `command` | `"ci release-pr"` | Kazix command and subcommand to run |
 | `base` | `""` | Base branch override forwarded via `--base` |
 | `token` | `""` | Explicit GitHub token (takes precedence over `oidc-url`) |

@@ -467,12 +467,16 @@ fn upsert_pull_request(
             "--json",
             "number,url",
         ])
+        .env("GH_DEBUG", "api")
         .current_dir(root)
         .output()
         .map_err(|e| vec![format!("failed to invoke gh pr list: {e}")])?;
     if !list_out.status.success() {
-        let stderr = String::from_utf8_lossy(&list_out.stderr).trim().to_owned();
-        return Err(vec![format!("gh pr list failed: {stderr}")]);
+        let detail = crate::github_release::format_gh_failure(
+            &String::from_utf8_lossy(&list_out.stderr),
+            &String::from_utf8_lossy(&list_out.stdout),
+        );
+        return Err(vec![format!("gh pr list failed: {detail}")]);
     }
 
     let existing: Vec<ExistingPr> = serde_json::from_slice(&list_out.stdout)
@@ -490,12 +494,16 @@ fn upsert_pull_request(
                 "--body-file",
                 body_path,
             ])
+            .env("GH_DEBUG", "api")
             .current_dir(root)
             .output()
             .map_err(|e| vec![format!("failed to invoke gh pr edit: {e}")])?;
         if !edit_out.status.success() {
-            let stderr = String::from_utf8_lossy(&edit_out.stderr).trim().to_owned();
-            return Err(vec![format!("gh pr edit failed: {stderr}")]);
+            let detail = crate::github_release::format_gh_failure(
+                &String::from_utf8_lossy(&edit_out.stderr),
+                &String::from_utf8_lossy(&edit_out.stdout),
+            );
+            return Err(vec![format!("gh pr edit failed: {detail}")]);
         }
         return Ok(pr.url.clone());
     }
@@ -513,14 +521,16 @@ fn upsert_pull_request(
             "--body-file",
             body_path,
         ])
+        .env("GH_DEBUG", "api")
         .current_dir(root)
         .output()
         .map_err(|e| vec![format!("failed to invoke gh pr create: {e}")])?;
     if !create_out.status.success() {
-        let stderr = String::from_utf8_lossy(&create_out.stderr)
-            .trim()
-            .to_owned();
-        return Err(vec![format!("gh pr create failed: {stderr}")]);
+        let detail = crate::github_release::format_gh_failure(
+            &String::from_utf8_lossy(&create_out.stderr),
+            &String::from_utf8_lossy(&create_out.stdout),
+        );
+        return Err(vec![format!("gh pr create failed: {detail}")]);
     }
     Ok(String::from_utf8_lossy(&create_out.stdout)
         .trim()

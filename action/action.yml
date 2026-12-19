@@ -145,23 +145,37 @@ runs:
         echo "$cache_dir" >> "$GITHUB_PATH"
         echo "binary=${bin_path}" >> "$GITHUB_OUTPUT"
 
-    - id: token
-      name: Resolve GitHub token
+    - id: run-kazix
+      name: Run kazix
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
+        KAZIX_BIN: ${{ steps.install.outputs.binary }}
+        KAZIX_COMMAND: ${{ inputs.command }}
+        KAZIX_BASE: ${{ inputs.base }}
+        KAZIX_POST_VERSION_COMMAND: ${{ inputs.post-version-command }}
+        KAZIX_ARGS: ${{ inputs.args }}
         INPUT_TOKEN: ${{ inputs.token }}
         OIDC_URL: ${{ inputs.oidc-url }}
         OIDC_AUDIENCE: ${{ inputs.oidc-audience }}
         FALLBACK_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        extract_json_field() {
+          local json="$1"
+          local field="$2"
+          if command -v jq >/dev/null 2>&1; then
+            printf '%s' "$json" | jq -r --arg key "$field" '.[$key] // empty'
+          else
+            printf '%s' "$json" | sed -n "s/.*\"${field}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p"
+          fi
+        }
+
+        resolved_token="$FALLBACK_TOKEN"
         if [ -n "$INPUT_TOKEN" ]; then
           echo "::add-mask::${INPUT_TOKEN}"
-          echo "token=${INPUT_TOKEN}" >> "$GITHUB_OUTPUT"
-          exit 0
-        fi
-
-        if [ -n "$OIDC_URL" ]; then
+          resolved_token="$INPUT_TOKEN"
+        elif [ -n "$OIDC_URL" ]; then
           if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
             echo "id-token: write permission is required for OIDC token exchange" >&2
             exit 1
@@ -171,12 +185,12 @@ runs:
             *\?*) sep="&" ;;
             *) sep="?" ;;
           esac
-          oidc_jwt="$(
+          oidc_resp="$(
             curl -fsSL \
               -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-              "${ACTIONS_ID_TOKEN_REQUEST_URL}${sep}audience=${OIDC_AUDIENCE}" \
-              | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}${sep}audience=${OIDC_AUDIENCE}"
           )"
+          oidc_jwt="$(extract_json_field "$oidc_resp" "value")"
           if [ -z "$oidc_jwt" ]; then
             echo "Failed to acquire GitHub Actions OIDC token" >&2
             exit 1
@@ -189,32 +203,18 @@ runs:
               -d "{\"repository\":\"${GITHUB_REPOSITORY}\"}" \
               "${OIDC_URL%/}/token"
           )"
-          minted="$(printf '%s' "$resp" | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+          minted="$(extract_json_field "$resp" "token")"
           if [ -z "$minted" ]; then
             echo "Kazix App /token exchange returned no token" >&2
             exit 1
           fi
           echo "::add-mask::${minted}"
-          echo "token=${minted}" >> "$GITHUB_OUTPUT"
-          exit 0
+          resolved_token="$minted"
         fi
 
-        echo "token=${FALLBACK_TOKEN}" >> "$GITHUB_OUTPUT"
+        export GH_TOKEN="$resolved_token"
+        export GITHUB_TOKEN="$resolved_token"
 
-    - id: run-kazix
-      name: Run kazix
-      shell: bash
-      working-directory: ${{ inputs.working-directory }}
-      env:
-        KAZIX_BIN: ${{ steps.install.outputs.binary }}
-        KAZIX_COMMAND: ${{ inputs.command }}
-        KAZIX_BASE: ${{ inputs.base }}
-        KAZIX_POST_VERSION_COMMAND: ${{ inputs.post-version-command }}
-        KAZIX_ARGS: ${{ inputs.args }}
-        GH_TOKEN: ${{ steps.token.outputs.token }}
-        GITHUB_TOKEN: ${{ steps.token.outputs.token }}
-      run: |
-        set -euo pipefail
         read -r -a cmd_parts <<< "$KAZIX_COMMAND"
         cli_args=("${cmd_parts[@]}")
 
