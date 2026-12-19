@@ -1,5 +1,12 @@
 # kazix
 
+## [0.6.2](https://github.com/Hebilicious/kazix/compare/v0.6.1...v0.6.2) (2026-12-19)
+
+### Fixes
+
+- Use the version group tag in planned package tags, changelog compare links, and Release PR headers when replacePackageTags is enabled ([#79](https://github.com/Hebilicious/kazix/pull/79), [`5d3249c`](https://github.com/Hebilicious/kazix/commit/5d3249c409cbf04e7a7a9f6d97b597b61d84fb32))
+- Extract only BREAKING CHANGE and BREAKING-CHANGE footers into commit-derived changelog details instead of copying full commit bodies ([#80](https://github.com/Hebilicious/kazix/pull/80), [`e822fe3`](https://github.com/Hebilicious/kazix/commit/e822fe3325fd0ee8a868b078ac0d876492202f0b))
+
 ## 0.6.1 (2026-12-19)
 
 ### Improvements
