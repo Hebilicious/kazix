@@ -2182,9 +2182,10 @@ release {
         "{cl}"
     );
     assert!(
-        cl.contains("- stream parsed tokens ([#51](https://github.com/Hebilicious/kazix-demo/pull/51), [`abc1234`](https://github.com/Hebilicious/kazix-demo/commit/abc1234deadbeef0000000000000000000000000))\n\n  Avoids buffering large documents."),
+        cl.contains("- stream parsed tokens ([#51](https://github.com/Hebilicious/kazix-demo/pull/51), [`abc1234`](https://github.com/Hebilicious/kazix-demo/commit/abc1234deadbeef0000000000000000000000000))"),
         "{cl}"
     );
+    assert!(!cl.contains("Avoids buffering large documents."), "{cl}");
 }
 
 struct RecordedRequest {
