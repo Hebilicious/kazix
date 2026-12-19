@@ -48,7 +48,7 @@ fn parses_conventional_commit_types_breaking_changes_and_pr_links() {
     assert!(footer.breaking);
     assert_eq!(
         footer.details.as_deref(),
-        Some("Clarifies failure codes.\n\nBREAKING CHANGE: error payload shape changed.")
+        Some("BREAKING CHANGE: error payload shape changed.")
     );
 
     let hyphen_footer =
@@ -57,6 +57,57 @@ fn parses_conventional_commit_types_breaking_changes_and_pr_links() {
     assert_eq!(hyphen_footer.kind, NoteKind::Improvement);
     assert_eq!(hyphen_footer.bump, BumpLevel::Major);
     assert!(hyphen_footer.breaking);
+    assert_eq!(
+        hyphen_footer.details.as_deref(),
+        Some("BREAKING-CHANGE: dropped json")
+    );
+
+    let squash_pr = parse_conventional_commit(
+        "feat(cli): add streaming output (#535)\n\n## Summary\n\nStreams JSON lines.\n\n## Verification\n\n- cargo test\n\nRefs: KAZ-70\nCo-authored-by: Pair <pair@example.com>",
+    )
+    .unwrap();
+    assert_eq!(squash_pr.summary, "add streaming output");
+    assert_eq!(squash_pr.pr, Some(535));
+    assert!(!squash_pr.breaking);
+    assert_eq!(squash_pr.details, None);
+
+    let bang_with_body = parse_conventional_commit(
+        "feat(api)!: require Node 22 (#540)\n\n## Summary\n\nDrops Node 18 support.\n\nRefs: KAZ-70",
+    )
+    .unwrap();
+    assert!(bang_with_body.breaking);
+    assert_eq!(bang_with_body.bump, BumpLevel::Major);
+    assert_eq!(bang_with_body.details, None);
+
+    let multiline_breaking = parse_conventional_commit(
+        "feat(api): redesign client options (#541)\n\n## Summary\n\nPR body prose that stays out of changelog details.\n\nBREAKING CHANGE: `timeout` was renamed to `requestTimeoutMs`.\nCallers passing `timeout` now fail validation.\n\nSee migration guide:\nhttps://example.com/migrate\n  timeout: 30 -> requestTimeoutMs: 30000\n\nSigned-off-by: Alice <alice@example.com>\nCo-authored-by: Bob <bob@example.com>\nRefs: KAZ-70",
+    )
+    .unwrap();
+    assert!(multiline_breaking.breaking);
+    assert_eq!(multiline_breaking.bump, BumpLevel::Major);
+    assert_eq!(
+        multiline_breaking.details.as_deref(),
+        Some(
+            "BREAKING CHANGE: `timeout` was renamed to `requestTimeoutMs`.\nCallers passing `timeout` now fail validation.\n\nSee migration guide:\nhttps://example.com/migrate\n  timeout: 30 -> requestTimeoutMs: 30000"
+        )
+    );
+
+    let multiple_footers = parse_conventional_commit(
+        "feat(auth): overhaul auth\n\nBREAKING CHANGE: header renamed to X-Auth-Token.\nRefs #123\nBREAKING-CHANGE:\nBasic auth was removed.\nMigrate to bearer tokens.\nRefs: KAZ-70",
+    )
+    .unwrap();
+    assert!(multiple_footers.breaking);
+    assert_eq!(
+        multiple_footers.details.as_deref(),
+        Some(
+            "BREAKING CHANGE: header renamed to X-Auth-Token.\n\nBREAKING-CHANGE:\nBasic auth was removed.\nMigrate to bearer tokens."
+        )
+    );
+
+    let empty_breaking =
+        parse_conventional_commit("feat(api): drop v1\n\nBREAKING CHANGE:\nRefs: KAZ-70").unwrap();
+    assert!(empty_breaking.breaking);
+    assert_eq!(empty_breaking.details, None);
 
     assert!(parse_conventional_commit("chore: update lockfile").is_none());
     assert!(parse_conventional_commit("docs: fix typo in README").is_none());
@@ -91,7 +142,7 @@ release {
     let history = vec![
         CommitRecord {
             sha: "4444444000000000000000000000000000000000".into(),
-            message: "feat(cli): add --json flag (#18)".into(),
+            message: "feat(cli): add --json flag (#18)\n\n## Summary\n\nSquash-merge PR prose that must not enter CHANGELOG.md.\n\nRefs: KAZ-70".into(),
             files: vec!["packages/cli/src/main.ts".into()],
         },
         CommitRecord {
@@ -122,7 +173,7 @@ release {
     let explicit_notes = vec![Note {
         name: "core-manual-fix".into(),
         summary: "Hand-written core patch note.".into(),
-        details: None,
+        details: Some("Explicit note details remain rendered.".into()),
         kind: NoteKind::Fix,
         changes: [("core".to_owned(), BumpLevel::Patch)]
             .into_iter()
@@ -197,6 +248,21 @@ release {
         .collect();
     assert_eq!(removed_paths, vec![".kazix/notes/core-manual-fix.json"]);
 
+    let core_cl = computed
+        .changes
+        .iter()
+        .find_map(|c| match c {
+            FileChange::Write { path, text } if path == "packages/core/CHANGELOG.md" => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .expect("core changelog");
+    assert!(
+        core_cl.contains("  Explicit note details remain rendered."),
+        "{core_cl}"
+    );
+
     let cli_cl = computed
         .changes
         .iter()
@@ -212,6 +278,9 @@ release {
         cli_cl.contains("- add --json flag ([#18](https://github.com/acme/repo/pull/18), [`4444444`](https://github.com/acme/repo/commit/4444444000000000000000000000000000000000))"),
         "{cli_cl}"
     );
+    assert!(!cli_cl.contains("## Summary"), "{cli_cl}");
+    assert!(!cli_cl.contains("Squash-merge PR prose"), "{cli_cl}");
+    assert!(!cli_cl.contains("Refs: KAZ-70"), "{cli_cl}");
 }
 
 #[test]

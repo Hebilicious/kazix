@@ -60,9 +60,71 @@ fn trailing_pr_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\s*\(#\d+\)\s*$").unwrap())
 }
 
-fn is_noise_trailer(line: &str) -> bool {
-    let lower = line.trim_start().to_ascii_lowercase();
-    lower.starts_with("signed-off-by:") || lower.starts_with("co-authored-by:")
+fn trailer_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z][A-Za-z0-9-]*(?::(?:\s|$)|\s+#\S+)").unwrap())
+}
+
+fn strip_breaking_footer_prefix(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    trimmed
+        .strip_prefix("BREAKING CHANGE:")
+        .or_else(|| trimmed.strip_prefix("BREAKING-CHANGE:"))
+}
+
+fn is_git_trailer(line: &str) -> bool {
+    !line.starts_with(char::is_whitespace) && trailer_regex().is_match(line)
+}
+
+fn finish_breaking_block(lines: Vec<&str>) -> Option<String> {
+    let first = lines.first()?;
+    let first_val = strip_breaking_footer_prefix(first)?.trim();
+    let has_continuation = lines[1..].iter().any(|l| !l.trim().is_empty());
+    if first_val.is_empty() && !has_continuation {
+        return None;
+    }
+    let text = lines
+        .into_iter()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn extract_breaking_change_details(body_lines: &[&str]) -> Option<String> {
+    let mut blocks = Vec::new();
+    let mut current: Option<Vec<&str>> = None;
+
+    for &line in body_lines {
+        if strip_breaking_footer_prefix(line).is_some() {
+            if let Some(lines) = current.take()
+                && let Some(block) = finish_breaking_block(lines)
+            {
+                blocks.push(block);
+            }
+            current = Some(vec![line.trim_start()]);
+        } else if let Some(lines) = current.as_mut() {
+            if is_git_trailer(line) {
+                if let Some(finished) = current.take()
+                    && let Some(block) = finish_breaking_block(finished)
+                {
+                    blocks.push(block);
+                }
+            } else {
+                lines.push(line);
+            }
+        }
+    }
+
+    if let Some(lines) = current
+        && let Some(block) = finish_breaking_block(lines)
+    {
+        blocks.push(block);
+    }
+
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
 }
 
 pub fn parse_conventional_commit(message: &str) -> Option<ParsedConventionalCommit> {
@@ -90,10 +152,9 @@ pub fn parse_conventional_commit_with_rules(
     }
 
     let body_lines: Vec<&str> = lines.collect();
-    let footer_breaking = body_lines.iter().any(|line| {
-        let trimmed = line.trim_start();
-        trimmed.starts_with("BREAKING CHANGE:") || trimmed.starts_with("BREAKING-CHANGE:")
-    });
+    let footer_breaking = body_lines
+        .iter()
+        .any(|line| strip_breaking_footer_prefix(line).is_some());
     let breaking = header_breaking || footer_breaking;
 
     let custom_rule = rules
@@ -135,12 +196,7 @@ pub fn parse_conventional_commit_with_rules(
         cleaned_desc
     };
 
-    let kept_body: Vec<&str> = body_lines
-        .into_iter()
-        .filter(|line| !is_noise_trailer(line))
-        .collect();
-    let details_text = kept_body.join("\n").trim().to_owned();
-    let details = (!details_text.is_empty()).then_some(details_text);
+    let details = extract_breaking_change_details(&body_lines);
 
     Some(ParsedConventionalCommit {
         commit_type: raw_type,
