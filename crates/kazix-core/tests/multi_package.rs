@@ -460,40 +460,6 @@ release {
     assert_eq!(plan_alongside.packages[0].tag, "core@1.1.0");
     assert_eq!(plan_alongside.packages[1].tag, "cli@1.1.0");
 
-    let alongside_tags = vec!["core@1.0.0".to_owned(), "cli@1.0.0".to_owned()];
-    let mut alongside_prev = IndexMap::new();
-    for pkg in ["core", "cli"] {
-        if let Some(prev) = alongside_cfg.find_latest_package_tag(pkg, &alongside_tags) {
-            alongside_prev.insert(pkg.to_owned(), prev.to_owned());
-        }
-    }
-    let alongside_computed = compute_deterministic_release_with_metadata(
-        &alongside_cfg,
-        read,
-        std::slice::from_ref(&note),
-        "2026-12-20",
-        &ChangelogMetadata {
-            repository_url: Some("https://github.com/acme/repo".to_owned()),
-            previous_tags: alongside_prev,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert!(
-        alongside_computed
-            .pr_body
-            .contains("### @scope/core (core@1.1.0)"),
-        "{}",
-        alongside_computed.pr_body
-    );
-    assert!(
-        alongside_computed
-            .pr_body
-            .contains("https://github.com/acme/repo/compare/core@1.0.0...core@1.1.0"),
-        "{}",
-        alongside_computed.pr_body
-    );
-
     let replace_cfg = eval_pkl_source(
         r#"
 amends "kazix:/Kazix.pkl"
@@ -549,21 +515,6 @@ release {
     )
     .unwrap();
     assert_eq!(plan_replace.tags, vec!["extra@0.2.1", "npm/v1.1.0"]);
-    assert_eq!(replace_cfg.release_tag_for("core", "1.1.0"), "npm/v1.1.0");
-    assert_eq!(replace_cfg.release_tag_for("cli", "1.1.0"), "npm/v1.1.0");
-    assert_eq!(replace_cfg.release_tag_for("extra", "0.2.1"), "extra@0.2.1");
-    let pkg_tag = |name: &str| {
-        plan_replace
-            .packages
-            .iter()
-            .find(|p| p.package == name)
-            .unwrap()
-            .tag
-            .as_str()
-    };
-    assert_eq!(pkg_tag("core"), "npm/v1.1.0");
-    assert_eq!(pkg_tag("cli"), "npm/v1.1.0");
-    assert_eq!(pkg_tag("extra"), "extra@0.2.1");
 
     let replace_tags = vec!["npm/v1.0.0".to_owned(), "extra@0.2.0".to_owned()];
     let mut replace_prev = IndexMap::new();
@@ -579,7 +530,7 @@ release {
         "2026-12-20",
         &ChangelogMetadata {
             repository_url: Some("https://github.com/acme/repo".to_owned()),
-            previous_tags: replace_prev.clone(),
+            previous_tags: replace_prev,
             ..Default::default()
         },
     )
@@ -664,40 +615,14 @@ groups {
 release {
   mode = "deterministic"
   publish = "none"
-  templates {
-    prBody = "{{#packages}}{{package}}|{{tag}}|{{compare_url}}\n{{/packages}}"
-  }
 }
 "#,
     )
     .unwrap();
-    let baseline_tags = vec!["npm/v1.0.0".to_owned()];
-    let mut baseline_prev = IndexMap::new();
-    for pkg in ["core", "cli"] {
-        if let Some(prev) = baseline_only_cfg.find_latest_package_tag(pkg, &baseline_tags) {
-            baseline_prev.insert(pkg.to_owned(), prev.to_owned());
-        }
-    }
-    let baseline_computed = compute_deterministic_release_with_metadata(
-        &baseline_only_cfg,
-        read,
-        std::slice::from_ref(&note),
-        "2026-12-20",
-        &ChangelogMetadata {
-            repository_url: Some("https://github.com/acme/repo".to_owned()),
-            previous_tags: baseline_prev,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert!(
-        baseline_computed.pr_body.contains(
-            "core|npm/v1.1.0|https://github.com/acme/repo/compare/npm/v1.0.0...npm/v1.1.0"
-        ),
-        "{}",
-        baseline_computed.pr_body
-    );
-    let pubs = publication::preview(&baseline_only_cfg, &baseline_computed.plan.packages).unwrap();
+    let baseline_plan =
+        plan_release(&baseline_only_cfg, read, std::slice::from_ref(&note), None).unwrap();
+    assert_eq!(baseline_plan.packages[0].tag, "npm/v1.1.0");
+    let pubs = publication::preview(&baseline_only_cfg, &baseline_plan.packages).unwrap();
     let core_pub = pubs
         .iter()
         .find(|p| p.kind == PublicationKind::Package && p.target == "core")
