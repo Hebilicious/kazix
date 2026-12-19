@@ -1,0 +1,7 @@
+{
+  "summary": "Enable Cloudflare Workers Observability logs and non-secret request/permission logging on kazix-app",
+  "kind": "improvement",
+  "changes": {
+    "kazix": "patch"
+  }
+}
