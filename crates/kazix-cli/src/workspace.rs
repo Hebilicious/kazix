@@ -949,7 +949,7 @@ fn push_depends_on(out: &mut String, deps: &[String]) {
 }
 
 fn render_fresh_kazix_pkl(workspace: &DiscoveredWorkspace, base: &str) -> String {
-    let schema_version = kazix_core::crate_version();
+    let schema_uri = kazix_core::pkl::bundled_schema_package_uri();
     let has_cargo_lock = workspace.packages.iter().any(|p| {
         matches!(
             p.kind,
@@ -958,7 +958,7 @@ fn render_fresh_kazix_pkl(workspace: &DiscoveredWorkspace, base: &str) -> String
     });
     let has_tooling_key = workspace.packages.iter().any(|p| p.key == "tooling");
     let mut out = format!(
-        "amends \"package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@{schema_version}#/Kazix.pkl\"\n\nbase = {}\n\npackages {{\n",
+        "amends \"{schema_uri}\"\n\nbase = {}\n\npackages {{\n",
         pkl_string(base)
     );
     if !has_tooling_key {

@@ -921,12 +921,9 @@ pub fn build_app() -> Arc<Application<PathBuf>> {
     }))
     .failures::<KazixFailure>()
     .run(|(), _call| async move {
-        let version = kazix_core::crate_version().to_owned();
         Ok(SchemaShowOutput {
-            package_uri: format!(
-                "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@{version}#/Kazix.pkl"
-            ),
-            version,
+            version: kazix_core::crate_version().to_owned(),
+            package_uri: kazix_core::pkl::bundled_schema_package_uri(),
             pkl: kazix_core::pkl::BUNDLED_KAZIX_SCHEMA.to_owned(),
         })
     });
