@@ -286,3 +286,183 @@ fn notes_drop_removes_sole_branch_added_note_without_recorder() {
     assert!(dropped.drops.is_empty());
     assert!(!root.join(".kazix/notes/branch-only.json").exists());
 }
+
+#[test]
+fn branch_check_and_versions_write_handle_renamed_package_directory_and_updated_config() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    git(root, &["init", "--quiet", "--initial-branch", "main"]);
+
+    let config_for_dir = |app_dir: &str| {
+        format!(
+            r##"amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.6.3#/Kazix.pkl"
+
+base = "main"
+notes = ".kazix/notes"
+releases = ".kazix/releases"
+
+packages {{
+  ["solver"] {{
+    paths {{ "solver/**" }}
+    version {{
+      bump = "branch"
+      files {{
+        new TomlVersionFile {{
+          path = "solver/Cargo.toml"
+          table = "package"
+          key = "version"
+        }}
+        new PatternVersionFile {{
+          path = "{app_dir}/src/generated/solver-version.ts"
+          pattern = #"export const SOLVER_VERSION = "(?<version>[^"]+)""#
+        }}
+      }}
+    }}
+  }}
+  ["app"] {{
+    paths {{ "{app_dir}/**" }}
+    version {{
+      bump = "release"
+      files {{
+        new JsonVersionFile {{
+          path = "{app_dir}/package.json"
+          key = "version"
+        }}
+      }}
+    }}
+  }}
+}}
+
+release {{
+  `package` = "app"
+  tag = "v{{version}}"
+}}
+"##
+        )
+    };
+
+    std::fs::write(root.join("kazix.pkl"), config_for_dir("apps/web")).unwrap();
+    std::fs::create_dir_all(root.join("solver/src")).unwrap();
+    std::fs::write(
+        root.join("solver/Cargo.toml"),
+        "[package]\nname = \"solver\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("solver/src/lib.rs"), "pub fn solve() {}\n").unwrap();
+    std::fs::create_dir_all(root.join("apps/web/src/generated")).unwrap();
+    std::fs::write(
+        root.join("apps/web/src/generated/solver-version.ts"),
+        "export const SOLVER_VERSION = \"0.1.0\";\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("apps/web/package.json"),
+        "{\n  \"name\": \"web\",\n  \"version\": \"1.0.0\"\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("apps/web/src/index.ts"),
+        "export const app = 1;\n",
+    )
+    .unwrap();
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+
+    git(root, &["switch", "--quiet", "-c", "rename-web"]);
+    git(root, &["mv", "apps/web", "apps/site"]);
+    std::fs::write(root.join("kazix.pkl"), config_for_dir("apps/site")).unwrap();
+    std::fs::write(
+        root.join("solver/src/lib.rs"),
+        "pub fn solve() -> u8 { 2 }\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join(".kazix/notes")).unwrap();
+    std::fs::write(
+        root.join(".kazix/notes/rename-web.json"),
+        r#"{"summary":"Rename web directory and tweak solver.","kind":"internal","changes":{"solver":"minor"}}"#,
+    )
+    .unwrap();
+
+    let repo = Repository::open(root).unwrap();
+    let Refusable::Done(raised) = write_versions(&repo, Some("main")) else {
+        panic!("write_versions should succeed when package directory and kazix.pkl move together");
+    };
+    assert_eq!(raised.filled["rename-web"], vec!["app"]);
+    assert_eq!(
+        raised.raised.get("solver").map(String::as_str),
+        Some("0.2.0")
+    );
+    assert!(
+        std::fs::read_to_string(root.join("apps/site/src/generated/solver-version.ts"))
+            .unwrap()
+            .contains("0.2.0")
+    );
+
+    git(root, &["add", "--all"]);
+    git(
+        root,
+        &["commit", "--quiet", "-m", "rename web and bump solver"],
+    );
+
+    let (_, _, outcome) = repo.run_branch_check("main", "HEAD", false).unwrap();
+    assert_eq!(outcome, BranchCheckOutcome::Accepted);
+}
+
+#[test]
+fn branch_check_falls_back_to_head_config_when_base_has_no_kazix_pkl() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    git(root, &["init", "--quiet", "--initial-branch", "main"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/index.ts"), "export const x = 1;\n").unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        "{\n  \"name\": \"app\",\n  \"version\": \"1.0.0\"\n}\n",
+    )
+    .unwrap();
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "--quiet", "-m", "before kazix"]);
+
+    git(root, &["switch", "--quiet", "-c", "adopt-kazix"]);
+    std::fs::write(
+        root.join("kazix.pkl"),
+        r#"amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.6.3#/Kazix.pkl"
+
+base = "main"
+
+packages {
+  ["app"] {
+    paths { "**" }
+    version {
+      bump = "release"
+      files {
+        new JsonVersionFile {
+          path = "package.json"
+          key = "version"
+        }
+      }
+    }
+  }
+}
+
+release {
+  `package` = "app"
+  tag = "v{version}"
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("src/index.ts"), "export const x = 2;\n").unwrap();
+    std::fs::create_dir_all(root.join(".kazix/notes")).unwrap();
+    std::fs::write(
+        root.join(".kazix/notes/adopt-kazix.json"),
+        r#"{"summary":"Adopt kazix.","kind":"internal","changes":{"app":"patch"}}"#,
+    )
+    .unwrap();
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "--quiet", "-m", "adopt kazix"]);
+
+    let repo = Repository::open(root).unwrap();
+    let (_, _, outcome) = repo.run_branch_check("main", "HEAD", false).unwrap();
+    assert_eq!(outcome, BranchCheckOutcome::Accepted);
+}

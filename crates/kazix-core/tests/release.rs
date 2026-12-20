@@ -302,6 +302,7 @@ fn when_branch_is_checked(world: &mut KazixWorld) {
     let outcome = {
         let view = BranchView {
             config: &world.config,
+            base_config: None,
             changed: world.changed.clone(),
             at_base: Box::new(|p| world.base.get(p).cloned()),
             at_head: Box::new(|p| world.head.get(p).cloned()),

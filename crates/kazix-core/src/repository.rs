@@ -194,16 +194,13 @@ impl Repository {
         load_config_from_dir(&self.root)
     }
 
-    pub fn config_at_revision(&self, revision: &str) -> Result<Config, String> {
-        if self.file_at(revision, CONFIG_JSON_PATH).is_some() {
-            return Err(retired_json_config_error(revision));
+    pub fn optional_config_at_revision(&self, revision: &str) -> Result<Option<Config>, String> {
+        let listed = self.git(&["ls-tree", "--name-only", revision, "--", CONFIG_PKL_PATH])?;
+        if listed.trim().is_empty() {
+            return Ok(None);
         }
-        if self.file_at(revision, CONFIG_SNAPSHOT_PATH).is_some() {
-            return Err(retired_snapshot_config_error(revision));
-        }
-        let Some(pkl) = self.file_at(revision, CONFIG_PKL_PATH) else {
-            return Err(format!("{revision}: no {CONFIG_PKL_PATH}"));
-        };
+        let spec = format!("{revision}:{CONFIG_PKL_PATH}");
+        let pkl = self.git(&["show", &spec])?;
         let root = self.root.clone();
         let rev = revision.to_owned();
         eval_pkl_source_with_reader(CONFIG_PKL_PATH, &pkl, move |rel_path| {
@@ -219,6 +216,18 @@ impl Repository {
             }
             String::from_utf8(output.stdout).ok()
         })
+        .map(Some)
+    }
+
+    pub fn config_at_revision(&self, revision: &str) -> Result<Config, String> {
+        if self.file_at(revision, CONFIG_JSON_PATH).is_some() {
+            return Err(retired_json_config_error(revision));
+        }
+        if self.file_at(revision, CONFIG_SNAPSHOT_PATH).is_some() {
+            return Err(retired_snapshot_config_error(revision));
+        }
+        self.optional_config_at_revision(revision)?
+            .ok_or_else(|| format!("{revision}: no {CONFIG_PKL_PATH}"))
     }
 
     pub fn fork_point(&self, base: &str, head: &str) -> Result<String, String> {
@@ -284,6 +293,7 @@ impl Repository {
         } else {
             self.config_at_revision(head)?
         };
+        let base_config = self.optional_config_at_revision(&fork_point)?;
         let changed = self.changed_between(&fork_point, head)?;
         let notes_dir = directory_of(&config.notes);
         let notes_at_base = self.ls_tree_names(&fork_point, &notes_dir);
@@ -296,6 +306,7 @@ impl Repository {
         let outcome = {
             let view = BranchView {
                 config: &config,
+                base_config: base_config.as_ref(),
                 changed,
                 at_base: Box::new(|path| self.file_at(&fork_point, path)),
                 at_head: Box::new(|path| self.file_at(head, path)),

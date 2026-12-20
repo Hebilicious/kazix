@@ -1707,6 +1707,145 @@ async fn pr_webhook_stacked_pr_diffs_strictly_against_base_sha() {
 }
 
 #[tokio::test]
+async fn pr_webhook_handles_renamed_package_directory_with_updated_config() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 77,
+        ..Default::default()
+    };
+    let config_for = |core_dir: &str| {
+        format!(
+            r#"amends "kazix:/Kazix.pkl"
+
+packages {{
+  ["core"] {{
+    paths {{ "{core_dir}/**" }}
+    version {{
+      bump = "branch"
+      files {{
+        new JsonVersionFile {{
+          path = "{core_dir}/package.json"
+          key = "version"
+        }}
+      }}
+    }}
+  }}
+}}
+
+branchCheck {{
+  enabled = true
+  prComment = false
+}}
+"#
+        )
+    };
+    state.files_by_ref.insert(
+        ("base-sha".to_owned(), "kazix.pkl".to_owned()),
+        config_for("packages/core"),
+    );
+    state.files_by_ref.insert(
+        (
+            "base-sha".to_owned(),
+            "packages/core/package.json".to_owned(),
+        ),
+        r#"{"name":"@scope/core","version":"0.1.0"}"#.to_owned(),
+    );
+    state.files_by_ref.insert(
+        ("head-sha".to_owned(), "kazix.pkl".to_owned()),
+        config_for("packages/engine"),
+    );
+    state.files_by_ref.insert(
+        (
+            "head-sha".to_owned(),
+            "packages/engine/package.json".to_owned(),
+        ),
+        r#"{"name":"@scope/core","version":"0.1.1"}"#.to_owned(),
+    );
+    state.files_by_ref.insert(
+        (
+            "head-sha".to_owned(),
+            ".kazix/notes/rename-core.json".to_owned(),
+        ),
+        r#"{"summary":"Move core into packages/engine.","kind":"internal","changes":{"core":"patch"}}"#
+            .to_owned(),
+    );
+    state.compare_results.insert(
+        ("base-sha".to_owned(), "head-sha".to_owned()),
+        vec![
+            CompareFile {
+                filename: "packages/engine/package.json".to_owned(),
+                status: "renamed".to_owned(),
+                previous_filename: Some("packages/core/package.json".to_owned()),
+            },
+            CompareFile {
+                filename: "packages/engine/src/index.ts".to_owned(),
+                status: "renamed".to_owned(),
+                previous_filename: Some("packages/core/src/index.ts".to_owned()),
+            },
+            CompareFile {
+                filename: "kazix.pkl".to_owned(),
+                status: "modified".to_owned(),
+                previous_filename: None,
+            },
+            CompareFile {
+                filename: ".kazix/notes/rename-core.json".to_owned(),
+                status: "added".to_owned(),
+                previous_filename: None,
+            },
+        ],
+    );
+
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+
+    let res = send_pr_webhook(
+        &rt,
+        "opened",
+        71,
+        ("rename-core", "head-sha"),
+        ("main", "base-sha"),
+        "hebilicious",
+    )
+    .await;
+    assert_eq!(res.check_conclusion, Some(CheckRunConclusion::Success));
+
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.files_by_ref.insert(
+            ("bad-head-sha".to_owned(), "kazix.pkl".to_owned()),
+            "amends \"kazix:/Kazix.pkl\"\npackages = {{{".to_owned(),
+        );
+        s.compare_results.insert(
+            ("base-sha".to_owned(), "bad-head-sha".to_owned()),
+            vec![CompareFile {
+                filename: "kazix.pkl".to_owned(),
+                status: "modified".to_owned(),
+                previous_filename: None,
+            }],
+        );
+    }
+    let bad_res = send_pr_webhook(
+        &rt,
+        "synchronize",
+        71,
+        ("rename-core", "bad-head-sha"),
+        ("main", "base-sha"),
+        "hebilicious",
+    )
+    .await;
+    assert_eq!(bad_res.check_conclusion, Some(CheckRunConclusion::Failure));
+}
+
+#[tokio::test]
 async fn rest_client_compare_encoding_404_and_comment_pagination() {
     let page1: Vec<_> = (1..=100)
         .map(|id| serde_json::json!({ "id": id, "body": null }))

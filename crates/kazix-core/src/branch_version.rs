@@ -46,6 +46,10 @@ pub fn write_versions(repo: &Repository, from: Option<&str>) -> Refusable<Raised
         Ok(fp) => fp,
         Err(err) => return Refusable::Refused(vec![err]),
     };
+    let base_config = match repo.optional_config_at_revision(&fork_point) {
+        Ok(cfg) => cfg,
+        Err(err) => return Refusable::Refused(vec![err]),
+    };
     let at_base = collect_note_set(&repo.ls_tree_names(&fork_point, &directory_of(&config.notes)));
     let readings = repo.tree_draft_notes(&config);
     if !readings.problems.is_empty() {
@@ -58,6 +62,7 @@ pub fn write_versions(repo: &Repository, from: Option<&str>) -> Refusable<Raised
     };
     let touched = touched_packages(
         &config,
+        base_config.as_ref(),
         &changed,
         |p| repo.file_at(&fork_point, p),
         |p| repo.file_in_tree(p),
@@ -89,6 +94,7 @@ pub fn write_versions(repo: &Repository, from: Option<&str>) -> Refusable<Raised
     let tags_at_base = repo.reachable_tags(&fork_point);
     let expected = expected_versions_with_tags(
         &config,
+        base_config.as_ref(),
         |p| repo.file_at(&fork_point, p),
         &tags_at_base,
         &added,

@@ -3,7 +3,7 @@
 use indexmap::IndexMap;
 use serde::Serialize;
 
-use crate::check::{expected_versions, touched_packages};
+use crate::check::{expected_versions_with_tags, touched_packages};
 use crate::config::{BumpLevel, BumpTiming, directory_of};
 use crate::file_commit::{FileChange, commit_files};
 use crate::notes::{
@@ -86,6 +86,10 @@ pub fn add_note(repo: &Repository, input: AddNoteInput) -> Refusable<AddedNote> 
         Ok(fp) => fp,
         Err(err) => return Refusable::Refused(vec![err]),
     };
+    let base_config = match repo.optional_config_at_revision(&fork_point) {
+        Ok(cfg) => cfg,
+        Err(err) => return Refusable::Refused(vec![err]),
+    };
 
     let at_base = collect_note_set(&repo.ls_tree_names(&fork_point, &directory_of(&config.notes)));
     let readings = repo.tree_draft_notes(&config);
@@ -99,6 +103,7 @@ pub fn add_note(repo: &Repository, input: AddNoteInput) -> Refusable<AddedNote> 
     };
     let touched = touched_packages(
         &config,
+        base_config.as_ref(),
         &changed,
         |p| repo.file_at(&fork_point, p),
         |p| repo.file_in_tree(p),
@@ -162,10 +167,13 @@ pub fn add_note(repo: &Repository, input: AddNoteInput) -> Refusable<AddedNote> 
         .collect();
     branch_notes.push(new_note.clone());
 
+    let tags_at_base = repo.reachable_tags(&fork_point);
     let mut problems = Vec::new();
-    let expected = expected_versions(
+    let expected = expected_versions_with_tags(
         &config,
+        base_config.as_ref(),
         |p| repo.file_at(&fork_point, p),
+        &tags_at_base,
         &branch_notes,
         None,
         &mut problems,

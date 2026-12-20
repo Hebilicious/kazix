@@ -35,6 +35,7 @@ pub type DirLister<'a> = Box<dyn Fn(&str) -> Vec<String> + 'a>;
 
 pub struct BranchView<'a> {
     pub config: &'a Config,
+    pub base_config: Option<&'a Config>,
     pub changed: Vec<ChangedFile>,
     pub at_base: FileReader<'a>,
     pub at_head: FileReader<'a>,
@@ -78,13 +79,17 @@ where
     F1: FnMut(&str) -> Option<String>,
     F2: FnMut(&str) -> Option<String>,
 {
+    let version_files = config.version_files_at(path);
+    if version_files.is_empty() {
+        return false;
+    }
     let Some(base) = at_base(path) else {
         return false;
     };
     let Some(head) = at_head(path) else {
         return false;
     };
-    config.version_files_at(path).into_iter().any(|file| {
+    version_files.into_iter().any(|file| {
         let Ok(version) = read_version(file, &head) else {
             return false;
         };
@@ -99,8 +104,14 @@ fn is_package_changelog(config: &Config, path: &str) -> bool {
         .any(|p| p.changelog.as_deref() == Some(path))
 }
 
+fn is_dependency_manifest(path: &str) -> bool {
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    matches!(file_name, "package.json" | "jsr.json" | "Cargo.toml")
+}
+
 pub fn touched_packages<F1, F2>(
     config: &Config,
+    base_config: Option<&Config>,
     changed: &[ChangedFile],
     mut at_base: F1,
     mut at_head: F2,
@@ -109,7 +120,14 @@ where
     F1: FnMut(&str) -> Option<String>,
     F2: FnMut(&str) -> Option<String>,
 {
-    touched_packages_inner(config, changed, false, &mut at_base, &mut at_head)
+    touched_packages_inner(
+        config,
+        base_config,
+        changed,
+        false,
+        &mut at_base,
+        &mut at_head,
+    )
 }
 
 fn changes_only_release_manifest<F1, F2>(
@@ -123,6 +141,10 @@ where
     F1: FnMut(&str) -> Option<String>,
     F2: FnMut(&str) -> Option<String>,
 {
+    let version_files = config.version_files_at(path);
+    if version_files.is_empty() && !is_dependency_manifest(path) {
+        return false;
+    }
     let Some(base) = at_base(path) else {
         return false;
     };
@@ -130,7 +152,7 @@ where
         return false;
     };
     let mut candidate = base;
-    for file in config.version_files_at(path) {
+    for file in version_files {
         if let Ok(version) = read_version(file, &head)
             && let Ok(rewritten) = write_version(file, &candidate, &version)
         {
@@ -163,6 +185,7 @@ where
 
 fn touched_packages_inner<F1, F2>(
     config: &Config,
+    base_config: Option<&Config>,
     changed: &[ChangedFile],
     allow_changelog_edits: bool,
     at_base: &mut F1,
@@ -177,19 +200,37 @@ where
     } else {
         None
     };
+    let head_matcher = config.package_matcher();
+    let base_matcher = base_config.map(Config::package_matcher);
     let mut packages = BTreeSet::new();
     let mut unowned = Vec::new();
     for file in changed {
         if config.is_kazix_file(&file.path)
-            || (allow_changelog_edits && is_package_changelog(config, &file.path))
-            || changes_only_its_version(config, &file.path, at_base, at_head)
-            || head_deps.as_ref().is_some_and(|deps| {
-                changes_only_release_manifest(config, &file.path, deps, at_base, at_head)
-            })
+            || (file.status == ChangeStatus::Deleted
+                && base_config.is_some_and(|bc| bc.is_kazix_file(&file.path)))
+            || (allow_changelog_edits
+                && (is_package_changelog(config, &file.path)
+                    || (file.status == ChangeStatus::Deleted
+                        && base_config.is_some_and(|bc| is_package_changelog(bc, &file.path)))))
+            || (file.status == ChangeStatus::Modified
+                && (changes_only_its_version(config, &file.path, at_base, at_head)
+                    || head_deps.as_ref().is_some_and(|deps| {
+                        changes_only_release_manifest(config, &file.path, deps, at_base, at_head)
+                    })))
         {
             continue;
         }
-        match config.package_of(&file.path) {
+        if file.status == ChangeStatus::Deleted
+            && let Some(base_pkg) = base_matcher
+                .as_ref()
+                .and_then(|matcher| matcher.package_of(&file.path))
+        {
+            if config.packages.contains_key(base_pkg) {
+                packages.insert(base_pkg.to_owned());
+            }
+            continue;
+        }
+        match head_matcher.package_of(&file.path) {
             None => unowned.push(file.path.clone()),
             Some(name) => {
                 packages.insert(name.to_owned());
@@ -209,11 +250,26 @@ pub fn expected_versions<F>(
 where
     F: FnMut(&str) -> Option<String>,
 {
-    expected_versions_with_tags(config, at_base, &[], added, consumed, problems)
+    expected_versions_with_tags(config, None, at_base, &[], added, consumed, problems)
+}
+
+pub fn base_version_config<'a>(
+    head_config: &'a Config,
+    base_config: Option<&'a Config>,
+    package: &str,
+) -> &'a Config {
+    base_config
+        .filter(|bc| {
+            bc.packages
+                .get(package)
+                .is_some_and(|pkg| pkg.version.is_some())
+        })
+        .unwrap_or(head_config)
 }
 
 pub fn expected_versions_with_tags<F>(
     config: &Config,
+    base_config: Option<&Config>,
     mut at_base: F,
     tags_at_base: &[String],
     added: &[Note],
@@ -228,7 +284,8 @@ where
         if definition.version.is_none() {
             continue;
         }
-        match package_version_with_tags(config, name, &mut at_base, tags_at_base) {
+        let base_cfg = base_version_config(config, base_config, name);
+        match package_version_with_tags(base_cfg, name, &mut at_base, tags_at_base) {
             Ok(Some(version)) => {
                 base_versions.insert(name.clone(), version);
             }
@@ -597,6 +654,7 @@ pub fn check_branch_with_tags(
 
     let touched = touched_packages_inner(
         config,
+        view.base_config,
         &view.changed,
         has_release,
         &mut |p| (view.at_base)(p),
@@ -621,6 +679,7 @@ pub fn check_branch_with_tags(
         let mut version_problems = Vec::new();
         let expected = expected_versions_with_tags(
             config,
+            view.base_config,
             |p| (view.at_base)(p),
             tags_at_base,
             &added,
@@ -688,6 +747,7 @@ pub fn check_branch_with_tags(
 
     let expected = expected_versions_with_tags(
         config,
+        view.base_config,
         |p| (view.at_base)(p),
         tags_at_base,
         &added,
