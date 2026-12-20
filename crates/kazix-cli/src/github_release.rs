@@ -182,6 +182,7 @@ pub fn publish_github_releases(
                 ],
             )?;
         }
+        sync_local_tag(&repo, &target.tag, &target.target_commit)?;
         let mut outcome = publication.outcome(&target.target_commit, "unchanged");
         let action = if policy.writes_release() {
             sync_release_on_github(root, &owner_repo, &target, &staging, is_draft, &mut outcome)?
@@ -662,6 +663,31 @@ fn render_release_body(owner_repo: &str, target: &PublishTarget) -> String {
             urlencoding::encode(file)
         )
     })
+}
+
+fn sync_local_tag(repo: &Repository, tag: &str, target_commit: &str) -> Result<(), Vec<String>> {
+    let reference = format!("refs/tags/{tag}");
+    let expected = repo
+        .git(&[
+            "rev-parse",
+            "--verify",
+            &format!("{target_commit}^{{commit}}"),
+        ])
+        .map_err(|e| vec![e])?
+        .trim()
+        .to_owned();
+    if let Ok(local) = repo.git(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        &format!("{reference}^{{commit}}"),
+    ]) && local.trim() == expected
+    {
+        return Ok(());
+    }
+    repo.git(&["update-ref", &reference, &expected])
+        .map_err(|e| vec![e])?;
+    Ok(())
 }
 
 fn tag_exists(root: &Path, slug: &str, target: &PublishTarget) -> Result<bool, Vec<String>> {
