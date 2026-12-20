@@ -577,9 +577,6 @@ fn sync_origin_tags(repo: &Repository) -> Result<(), Vec<String>> {
         .git(&["remote", "get-url", "origin"])
         .map_err(|e| vec![e])?;
     let remote_url = remote_url.trim();
-    if remote_url.is_empty() {
-        return Err(vec!["origin remote has an empty URL".to_owned()]);
-    }
     let remote_listing = run_authenticated_git_output(
         repo,
         remote_url,
