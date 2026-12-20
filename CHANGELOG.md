@@ -1,5 +1,11 @@
 # kazix
 
+## 0.6.4 (2026-12-20)
+
+### Fixes
+
+- Read base package versions and deleted file ownership from --base's kazix.pkl during branch checks, and skip per-file git reads and regex recompilation on large rename diffs.
+
 ## 0.6.3 (2026-12-20)
 
 ### Fixes
