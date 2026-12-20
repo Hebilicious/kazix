@@ -1,5 +1,6 @@
 //! Create or update Kazix release pull requests (`kazix-release/<base>` or `kazix-release/<base>/<package>`) from pending notes.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -162,7 +163,9 @@ pub fn run_ci_release_pr(
 ) -> Result<CiReleasePrOutput, Vec<String>> {
     let repo = Repository::open(root).map_err(|e| vec![e])?;
     let config = repo.tree_config().map_err(|e| vec![e])?;
-    sync_origin_tags(&repo)?;
+    if !dry_run {
+        sync_origin_tags(&repo)?;
+    }
 
     let (resolved, metadata) = repo.resolve_release_notes(&config, "HEAD")?;
 
@@ -563,26 +566,54 @@ fn write_github_output(path: Option<&str>, result: &CiReleasePrOutput) -> Result
 }
 
 fn sync_origin_tags(repo: &Repository) -> Result<(), Vec<String>> {
-    let Ok(remote_url) = repo.git(&["remote", "get-url", "origin"]) else {
-        return Ok(());
-    };
-    let remote_url = remote_url.trim();
-    if remote_url.is_empty() {
+    let remotes = repo.git(&["remote"]).map_err(|e| vec![e])?;
+    if !Repository::lines(&remotes)
+        .iter()
+        .any(|name| name == "origin")
+    {
         return Ok(());
     }
-    run_authenticated_git(
+    let remote_url = repo
+        .git(&["remote", "get-url", "origin"])
+        .map_err(|e| vec![e])?;
+    let remote_url = remote_url.trim();
+    if remote_url.is_empty() {
+        return Err(vec!["origin remote has an empty URL".to_owned()]);
+    }
+    let remote_listing = run_authenticated_git_output(
         repo,
         remote_url,
-        &[
+        &["ls-remote", "--tags", "--refs", "origin"],
+        "git ls-remote tags",
+    )?;
+    let local_tags: BTreeSet<String> = Repository::lines(
+        &repo
+            .git(&["for-each-ref", "--format=%(refname)", "refs/tags"])
+            .map_err(|e| vec![e])?,
+    )
+    .into_iter()
+    .collect();
+    let missing_refspecs: Vec<String> = remote_listing
+        .lines()
+        .filter_map(|line| line.split_once('\t').map(|(_, reference)| reference.trim()))
+        .filter(|reference| reference.starts_with("refs/tags/") && !local_tags.contains(*reference))
+        .map(|reference| format!("{reference}:{reference}"))
+        .collect();
+    if missing_refspecs.is_empty() {
+        return Ok(());
+    }
+    for chunk in missing_refspecs.chunks(200) {
+        let mut args = vec![
             "fetch",
             "--quiet",
             "--no-tags",
             "--no-recurse-submodules",
             "origin",
-            "+refs/tags/*:refs/tags/*",
-        ],
-        "git fetch tags",
-    )
+        ];
+        args.extend(chunk.iter().map(String::as_str));
+        run_authenticated_git_output(repo, remote_url, &args, "git fetch tags")?;
+    }
+    Ok(())
 }
 
 fn push_release_branch(repo: &Repository, release_branch: &str) -> Result<(), Vec<String>> {
@@ -590,20 +621,21 @@ fn push_release_branch(repo: &Repository, release_branch: &str) -> Result<(), Ve
         .git(&["remote", "get-url", "origin"])
         .unwrap_or_default();
     let refspec = format!("HEAD:refs/heads/{release_branch}");
-    run_authenticated_git(
+    run_authenticated_git_output(
         repo,
         remote_url.trim(),
         &["push", "--force", "origin", &refspec],
         "git push",
-    )
+    )?;
+    Ok(())
 }
 
-fn run_authenticated_git(
+fn run_authenticated_git_output(
     repo: &Repository,
     remote_url: &str,
     git_args: &[&str],
     action: &str,
-) -> Result<(), Vec<String>> {
+) -> Result<String, Vec<String>> {
     let token = std::env::var("GH_TOKEN")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -629,7 +661,7 @@ fn run_authenticated_git(
         let redacted = redact_secrets(stderr.trim(), &secrets);
         return Err(vec![format!("{action} failed: {redacted}")]);
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn github_https_git_args(
@@ -671,31 +703,25 @@ fn redact_secrets(text: &str, secrets: &[String]) -> String {
 mod tests {
     use super::*;
 
+    const SAMPLE_GIT_ARGS: &[&str] = &[
+        "push",
+        "--force",
+        "origin",
+        "HEAD:refs/heads/kazix-release/main",
+    ];
+
     #[test]
     fn github_https_git_args_overrides_extraheader_when_token_present() {
         let (args, secrets) = github_https_git_args(
             "https://github.com/Hebilicious/gommage.git",
             Some("ghs_secret_token"),
-            &[
-                "push",
-                "--force",
-                "origin",
-                "HEAD:refs/heads/kazix-release/main",
-            ],
+            SAMPLE_GIT_ARGS,
         );
         assert_eq!(args[0], "-c");
         assert_eq!(args[1], "http.https://github.com/.extraheader=");
         assert_eq!(args[2], "-c");
         assert!(args[3].starts_with("http.https://github.com/.extraheader=AUTHORIZATION: basic "));
-        assert_eq!(
-            &args[4..],
-            [
-                "push",
-                "--force",
-                "origin",
-                "HEAD:refs/heads/kazix-release/main"
-            ]
-        );
+        assert_eq!(&args[4..], SAMPLE_GIT_ARGS);
         assert_eq!(secrets.len(), 2);
         assert!(secrets.contains(&"ghs_secret_token".to_owned()));
     }
@@ -705,43 +731,17 @@ mod tests {
         let (local_args, local_secrets) = github_https_git_args(
             "/tmp/bare-repo.git",
             Some("ghs_secret_token"),
-            &[
-                "push",
-                "--force",
-                "origin",
-                "HEAD:refs/heads/kazix-release/main",
-            ],
+            SAMPLE_GIT_ARGS,
         );
-        assert_eq!(
-            local_args,
-            [
-                "push",
-                "--force",
-                "origin",
-                "HEAD:refs/heads/kazix-release/main"
-            ]
-        );
+        assert_eq!(local_args, SAMPLE_GIT_ARGS);
         assert!(local_secrets.is_empty());
 
         let (ssh_args, ssh_secrets) = github_https_git_args(
             "git@github.com:Hebilicious/gommage.git",
             Some("ghs_secret_token"),
-            &[
-                "push",
-                "--force",
-                "origin",
-                "HEAD:refs/heads/kazix-release/main",
-            ],
+            SAMPLE_GIT_ARGS,
         );
-        assert_eq!(
-            ssh_args,
-            [
-                "push",
-                "--force",
-                "origin",
-                "HEAD:refs/heads/kazix-release/main"
-            ]
-        );
+        assert_eq!(ssh_args, SAMPLE_GIT_ARGS);
         assert!(ssh_secrets.is_empty());
     }
 
@@ -750,12 +750,7 @@ mod tests {
         let (_args, secrets) = github_https_git_args(
             "https://github.com/Hebilicious/gommage.git",
             Some("ghs_secret_token"),
-            &[
-                "push",
-                "--force",
-                "origin",
-                "HEAD:refs/heads/kazix-release/main",
-            ],
+            SAMPLE_GIT_ARGS,
         );
         let msg = format!(
             "remote failed with AUTHORIZATION: basic {} and token {}",

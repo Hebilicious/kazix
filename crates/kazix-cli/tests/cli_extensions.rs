@@ -2730,6 +2730,19 @@ release {
             .contains("npm/v0.51.0")
     );
 
+    let dry_run = env.kazix(&["ci", "release-pr", "--base", "main", "--dry-run"]);
+    assert!(
+        dry_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry_run.stdout)
+    );
+    assert!(
+        !env.git(&["tag", "--list", "npm/v0.51.0"])
+            .contains("npm/v0.51.0"),
+        "dry-run must not mutate local tags"
+    );
+    assert_eq!(env.git(&["rev-parse", "refs/tags/v1^{commit}"]), init_sha);
+
     let next_pr = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-12-19"]);
     assert!(
         next_pr.status.success(),
@@ -2747,7 +2760,8 @@ release {
     );
     assert_eq!(
         env.git(&["rev-parse", "refs/tags/v1^{commit}"]),
-        release_sha
+        init_sha,
+        "existing unrelated local tag must not be overwritten"
     );
     assert!(!env.gh_mock.join("pr-calls.log").exists());
 }
