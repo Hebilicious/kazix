@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
-use regex::Regex;
+use regex::{Regex, RegexSet};
 use serde::{Deserialize, Serialize};
 
 use crate::notes::NoteKind;
@@ -985,7 +985,7 @@ pub fn directory_of(path: &str) -> String {
     }
 }
 
-pub fn glob_to_regex(glob: &str) -> Result<Regex, String> {
+fn glob_to_regex_pattern(glob: &str) -> String {
     let chars: Vec<char> = glob.chars().collect();
     let mut pattern = String::with_capacity(glob.len() * 2 + 2);
     pattern.push('^');
@@ -1018,11 +1018,31 @@ pub fn glob_to_regex(glob: &str) -> Result<Regex, String> {
         }
     }
     pattern.push('$');
+    pattern
+}
+
+pub fn glob_to_regex(glob: &str) -> Result<Regex, String> {
+    let pattern = glob_to_regex_pattern(glob);
     Regex::new(&pattern).map_err(|err| format!("invalid glob {glob:?}: {err}"))
 }
 
 pub fn matches_glob(path: &str, glob: &str) -> bool {
     glob_to_regex(glob).is_ok_and(|re| re.is_match(path))
+}
+
+pub struct PackageMatcher<'a> {
+    config: &'a Config,
+    compiled: Option<(RegexSet, Vec<&'a str>)>,
+}
+
+impl<'a> PackageMatcher<'a> {
+    pub fn package_of(&self, path: &str) -> Option<&'a str> {
+        if let Some((set, owners)) = &self.compiled {
+            set.matches(path).into_iter().next().map(|idx| owners[idx])
+        } else {
+            self.config.package_of(path)
+        }
+    }
 }
 
 impl Config {
@@ -1195,6 +1215,22 @@ impl Config {
             }
         }
         best.map(|(_, tag)| tag)
+    }
+
+    pub fn package_matcher(&self) -> PackageMatcher<'_> {
+        let mut patterns = Vec::new();
+        let mut owners = Vec::new();
+        for (name, definition) in &self.packages {
+            for glob in &definition.paths {
+                patterns.push(glob_to_regex_pattern(glob));
+                owners.push(name.as_str());
+            }
+        }
+        let compiled = RegexSet::new(&patterns).ok().map(|set| (set, owners));
+        PackageMatcher {
+            config: self,
+            compiled,
+        }
     }
 
     pub fn package_of(&self, path: &str) -> Option<&str> {

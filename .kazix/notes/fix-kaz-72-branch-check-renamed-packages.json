@@ -1,0 +1,8 @@
+{
+  "summary": "Read base package versions and deleted file ownership from --base's kazix.pkl during branch checks, and skip per-file git reads and regex recompilation on large rename diffs.",
+  "kind": "fix",
+  "changes": {
+    "kazix": "patch",
+    "tooling": "patch"
+  }
+}

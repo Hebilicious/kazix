@@ -8,7 +8,9 @@ use kazix_core::changelog::{
     ChangelogMetadata, ReleasePlanOptions, compute_release_prs_full, extract_changelog_section,
     is_unversioned_only_note, latest_changelog_version,
 };
-use kazix_core::check::{ChangeStatus, ChangedFile, level_for, touched_packages};
+use kazix_core::check::{
+    ChangeStatus, ChangedFile, base_version_config, level_for, touched_packages,
+};
 use kazix_core::config::Publish;
 use kazix_core::config::{
     AppConfig, BumpLevel, BumpTiming, CONFIG_JSON_PATH, CONFIG_PKL_PATH, CONFIG_SNAPSHOT_PATH,
@@ -1219,14 +1221,14 @@ fn pr_skip_reason(cfg: &Config, pr: &WebhookPullRequest) -> Option<String> {
 async fn evaluate_pull_request(
     github: &dyn GitHubClient,
     read_token: &str,
-    cfg: &Config,
+    base_cfg: &Config,
     payload: &PullRequestWebhookPayload,
 ) -> Result<PrEvaluation, AppError> {
     let owner = &payload.repository.owner.login;
     let repo = &payload.repository.name;
     let pr = &payload.pull_request;
 
-    if let Some(reason) = pr_skip_reason(cfg, pr) {
+    if let Some(reason) = pr_skip_reason(base_cfg, pr) {
         return Ok(PrEvaluation {
             conclusion: CheckRunConclusion::Neutral,
             check_title: "Skipped by branchCheck config".to_owned(),
@@ -1242,38 +1244,63 @@ async fn evaluate_pull_request(
     let compare_files = github
         .compare_commits(read_token, owner, repo, &pr.base.sha, &pr.head.sha)
         .await?;
+    let compare_may_be_truncated = compare_files.len() >= 300;
     let changed = convert_compare_files(&compare_files);
     let changed_paths: BTreeSet<&str> = changed.iter().map(|f| f.path.as_str()).collect();
 
-    let mut version_file_paths: BTreeSet<String> = BTreeSet::new();
-    for pkg in cfg.packages.values() {
+    let mut problems: Vec<String> = Vec::new();
+    let head_cfg = match load_repo_config(github, read_token, owner, repo, &pr.head.sha).await {
+        Ok(RepoConfigState::Parsed(c)) => Some(c),
+        Ok(RepoConfigState::Absent) => None,
+        Err(AppError::BadRequest(err)) => {
+            problems.push(err);
+            None
+        }
+        Err(err) => return Err(err),
+    };
+    let cfg = head_cfg.as_deref().unwrap_or(base_cfg);
+
+    let mut base_version_file_paths: BTreeSet<String> = BTreeSet::new();
+    let mut head_version_file_paths: BTreeSet<String> = BTreeSet::new();
+    for (name, pkg) in &cfg.packages {
         if let Some(ver) = &pkg.version {
             for vf in &ver.files {
-                version_file_paths.insert(vf.path().to_owned());
+                head_version_file_paths.insert(vf.path().to_owned());
+            }
+            let base_ver = base_version_config(cfg, Some(base_cfg), name).packages[name]
+                .version
+                .as_ref()
+                .unwrap_or(ver);
+            for vf in &base_ver.files {
+                base_version_file_paths.insert(vf.path().to_owned());
             }
         }
     }
 
     let mut base_files: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut head_files: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for path in version_file_paths {
+    for path in base_version_file_paths {
         let base_text = github
             .get_file(read_token, owner, repo, &pr.base.sha, &path)
             .await?;
-        let head_text = if changed_paths.contains(path.as_str()) {
+        base_files.insert(path, base_text);
+    }
+    let mut head_files: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for path in head_version_file_paths {
+        let head_text = if !compare_may_be_truncated
+            && !changed_paths.contains(path.as_str())
+            && let Some(cached) = base_files.get(&path)
+        {
+            cached.clone()
+        } else {
             github
                 .get_file(read_token, owner, repo, &pr.head.sha, &path)
                 .await?
-        } else {
-            base_text.clone()
         };
-        base_files.insert(path.clone(), base_text);
         head_files.insert(path, head_text);
     }
 
     let mut added_notes: Vec<Note> = Vec::new();
     let mut deleted_note_names: Vec<String> = Vec::new();
-    let mut problems: Vec<String> = Vec::new();
     for file in &changed {
         let Some(name) = note_name_of(cfg, &file.path) else {
             continue;
@@ -1330,6 +1357,7 @@ async fn evaluate_pull_request(
 
     let touched = touched_packages(
         cfg,
+        Some(base_cfg),
         &changed_for_touched,
         |p| base_files.get(p).cloned().flatten(),
         |p| head_files.get(p).cloned().flatten(),
@@ -1355,7 +1383,7 @@ async fn evaluate_pull_request(
         .cloned()
         .collect();
 
-    let repo_tags = if cfg.has_tag_only_packages() {
+    let repo_tags = if cfg.has_tag_only_packages() || base_cfg.has_tag_only_packages() {
         github.list_tags(read_token, owner, repo).await?
     } else {
         Vec::new()
@@ -1366,8 +1394,9 @@ async fn evaluate_pull_request(
         if pkg.version.is_none() {
             continue;
         }
+        let version_cfg = base_version_config(cfg, Some(base_cfg), name);
         match package_version_with_tags(
-            cfg,
+            version_cfg,
             name,
             |p| base_files.get(p).cloned().flatten(),
             &repo_tags,
