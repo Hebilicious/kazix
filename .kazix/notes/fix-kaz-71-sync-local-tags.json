@@ -1,0 +1,8 @@
+{
+  "summary": "Keep local git tags in sync between kazix github release and kazix ci release-pr",
+  "kind": "fix",
+  "changes": {
+    "kazix": "patch",
+    "tooling": "patch"
+  }
+}

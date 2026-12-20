@@ -9,7 +9,7 @@ use tempfile::TempDir;
 
 struct TestEnv {
     repo: TempDir,
-    _remote: TempDir,
+    remote: TempDir,
     gh_bin: PathBuf,
     gh_mock: PathBuf,
 }
@@ -39,7 +39,7 @@ impl TestEnv {
 
         let env = Self {
             repo,
-            _remote: remote,
+            remote,
             gh_bin,
             gh_mock,
         };
@@ -117,9 +117,11 @@ printf '%s\n' "$*" >> "$MOCK/requests.log"
 if [ "$cmd" = "api" ]; then
   case "$sub" in
     */git/matching-refs/tags/*)
-      git for-each-ref --format='%(refname)%09%(objectname)' refs/tags ;;
+      if [ -f "$MOCK/remote-refs.tsv" ]; then
+        cat "$MOCK/remote-refs.tsv"
+      fi ;;
     */git/refs)
-      git tag "${{4#ref=refs/tags/}}" "${{6#sha=}}"
+      printf '%s\t%s\n' "${{4#ref=}}" "${{6#sha=}}" >> "$MOCK/remote-refs.tsv"
       if [ -f "$MOCK/interrupt" ]; then exit 1; fi ;;
     */releases*) echo '[]' ;;
   esac
@@ -806,6 +808,7 @@ release {
     detach_env.git(&[
         "remote",
         "set-url",
+        "--push",
         "origin",
         "/nonexistent/kazix-remote.git",
     ]);
@@ -2488,7 +2491,12 @@ release { mode = "deterministic"; publish = "none" }
     fs::write(&interrupt, "").unwrap();
     let publish = || env.kazix(&["github", "release", "--draft"]);
     assert!(!publish().status.success());
-    assert_eq!(env.git(&["tag", "--list", "--sort=refname"]), "bin@1.0.1");
+    let remote_refs = fs::read_to_string(env.gh_mock.join("remote-refs.tsv")).unwrap();
+    assert!(
+        remote_refs.contains("refs/tags/bin@1.0.1\t"),
+        "{remote_refs}"
+    );
+    assert_eq!(env.git(&["tag", "--list", "--sort=refname"]), "");
     fs::remove_file(interrupt).unwrap();
     let consume = || {
         let result = publish();
@@ -2573,4 +2581,187 @@ fn schema_command_prints_bundled_pkl_and_json_metadata_outside_git_repo() {
         )
     );
     assert_eq!(parsed["pkl"], kazix_core::pkl::BUNDLED_KAZIX_SCHEMA);
+}
+
+#[test]
+fn cli_github_release_syncs_local_tags_for_back_to_back_ci_release_pr() {
+    let config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["npm"] = (module.npmPackage("packages/npm")) {
+    tag = "npm/v{version}"
+  }
+  ["crates-core"] = (module.cargoPackage("crates/core", "acidcat-core")) {
+    tag = "crates-core/v{version}"
+  }
+  ["core-go"] = (module.goModule("packages/core-go")) {
+    tag = "packages/core-go/v{version}"
+  }
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#;
+    let env = TestEnv::new(config);
+    env.write(
+        "packages/npm/package.json",
+        r#"{"name":"@acidcat/npm","version":"0.50.0"}"#,
+    );
+    env.write(
+        "crates/core/Cargo.toml",
+        "[package]\nname = \"acidcat-core\"\nversion = \"0.35.0\"\n",
+    );
+    env.write("packages/core-go/go.mod", "module example.com/core-go\n");
+    env.commit_all("chore: initial release");
+    env.git(&["tag", "npm/v0.50.0"]);
+    env.git(&["tag", "crates-core/v0.35.0"]);
+    env.git(&["tag", "packages/core-go/v0.18.0"]);
+    env.push_main();
+    env.git(&["push", "origin", "--tags"]);
+
+    env.write("packages/npm/index.ts", "export const v = 51;\n");
+    env.write("crates/core/src/lib.rs", "pub const V: u32 = 36;\n");
+    env.write("packages/core-go/core.go", "package corego\nconst V = 19\n");
+    env.commit_all("feat: ship new release features");
+
+    let accept = env.kazix(&["release", "accept", "--date", "2026-12-19"]);
+    assert!(
+        accept.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accept.stdout)
+    );
+    env.commit_all("chore(release): release 0.51.0");
+    let release_sha = env.git(&["rev-parse", "HEAD"]);
+    env.push_main();
+
+    let gh_rel = env.kazix(&["github", "release"]);
+    assert!(
+        gh_rel.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gh_rel.stdout)
+    );
+    let rel_json: serde_json::Value = serde_json::from_slice(&gh_rel.stdout).unwrap();
+    assert_eq!(rel_json["released"], true);
+    for tag in [
+        "npm/v0.51.0",
+        "crates-core/v0.36.0",
+        "packages/core-go/v0.19.0",
+    ] {
+        assert_eq!(
+            env.git(&["rev-parse", &format!("refs/tags/{tag}^{{commit}}")]),
+            release_sha,
+            "expected local tag {tag} to point to release commit {release_sha}"
+        );
+    }
+
+    let next_pr = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-12-19"]);
+    assert!(
+        next_pr.status.success(),
+        "{}",
+        String::from_utf8_lossy(&next_pr.stdout)
+    );
+    let pr_json: serde_json::Value = serde_json::from_slice(&next_pr.stdout).unwrap();
+    assert_eq!(
+        pr_json["hasPending"], false,
+        "ci release-pr opened a duplicate release PR after github release: {pr_json}"
+    );
+    assert_eq!(pr_json["bumpedPackages"], serde_json::json!([]));
+    assert!(!env.gh_mock.join("pr-calls.log").exists());
+}
+
+#[test]
+fn cli_ci_release_pr_fetches_remote_tags_from_origin_before_planning() {
+    let config = r#"
+amends "kazix:/Kazix.pkl"
+
+base = "origin/main"
+
+packages {
+  ["npm"] = (module.npmPackage("packages/npm")) {
+    tag = "npm/v{version}"
+  }
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#;
+    let env = TestEnv::new(config);
+    env.write(
+        "packages/npm/package.json",
+        r#"{"name":"@acidcat/npm","version":"0.50.0"}"#,
+    );
+    env.commit_all("chore: initial");
+    let init_sha = env.git(&["rev-parse", "HEAD"]);
+    env.git(&["tag", "npm/v0.50.0"]);
+    env.git(&["tag", "v1"]);
+    env.push_main();
+    env.git(&["push", "origin", "--tags"]);
+
+    env.write("packages/npm/index.ts", "export const v = 51;\n");
+    env.commit_all("feat: add endpoint");
+    let accept = env.kazix(&["release", "accept", "--date", "2026-12-19"]);
+    assert!(
+        accept.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accept.stdout)
+    );
+    env.commit_all("chore(release): release npm 0.51.0");
+    let release_sha = env.git(&["rev-parse", "HEAD"]);
+    env.push_main();
+
+    run_git(
+        env.remote.path(),
+        &["update-ref", "refs/tags/npm/v0.51.0", &release_sha],
+    );
+    run_git(
+        env.remote.path(),
+        &["update-ref", "refs/tags/v1", &release_sha],
+    );
+    assert_eq!(env.git(&["rev-parse", "refs/tags/v1^{commit}"]), init_sha);
+    assert!(
+        !env.git(&["tag", "--list", "npm/v0.51.0"])
+            .contains("npm/v0.51.0")
+    );
+
+    let dry_run = env.kazix(&["ci", "release-pr", "--base", "main", "--dry-run"]);
+    assert!(
+        dry_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry_run.stdout)
+    );
+    assert!(
+        !env.git(&["tag", "--list", "npm/v0.51.0"])
+            .contains("npm/v0.51.0"),
+        "dry-run must not mutate local tags"
+    );
+    assert_eq!(env.git(&["rev-parse", "refs/tags/v1^{commit}"]), init_sha);
+
+    let next_pr = env.kazix(&["ci", "release-pr", "--base", "main", "--date", "2026-12-19"]);
+    assert!(
+        next_pr.status.success(),
+        "{}",
+        String::from_utf8_lossy(&next_pr.stdout)
+    );
+    let pr_json: serde_json::Value = serde_json::from_slice(&next_pr.stdout).unwrap();
+    assert_eq!(
+        pr_json["hasPending"], false,
+        "ci release-pr missed remote tag on origin: {pr_json}"
+    );
+    assert_eq!(
+        env.git(&["rev-parse", "refs/tags/npm/v0.51.0^{commit}"]),
+        release_sha
+    );
+    assert_eq!(
+        env.git(&["rev-parse", "refs/tags/v1^{commit}"]),
+        init_sha,
+        "existing unrelated local tag must not be overwritten"
+    );
+    assert!(!env.gh_mock.join("pr-calls.log").exists());
 }
