@@ -1,5 +1,11 @@
 # kazix
 
+## 0.6.3 (2026-12-20)
+
+### Fixes
+
+- Keep local git tags in sync between kazix github release and kazix ci release-pr
+
 ## [0.6.2](https://github.com/Hebilicious/kazix/compare/v0.6.1...v0.6.2) (2026-12-19)
 
 ### Fixes
