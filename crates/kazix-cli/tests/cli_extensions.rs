@@ -2765,3 +2765,254 @@ release {
     );
     assert!(!env.gh_mock.join("pr-calls.log").exists());
 }
+
+#[test]
+fn cli_github_release_allows_new_package_added_to_published_fixed_group() {
+    let base_config = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#;
+    let env = TestEnv::new(base_config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"@scope/core","version":"0.51.0"}"#,
+    );
+    env.write(
+        "packages/cli/package.json",
+        r#"{"name":"@scope/cli","version":"0.51.0"}"#,
+    );
+    env.commit_all("chore: init");
+    env.git(&["tag", "npm/v0.51.0"]);
+
+    env.write("packages/core/index.ts", "export const v = 52;\n");
+    env.commit_all("feat: release 0.52.0");
+
+    let accept_52 = env.kazix(&["release", "accept", "--date", "2026-12-20"]);
+    assert!(
+        accept_52.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accept_52.stdout)
+    );
+    env.commit_all("chore(release): release 0.52.0");
+    let release_52_sha = env.git(&["rev-parse", "HEAD"]);
+
+    let publish_52 = env.kazix(&["github", "release"]);
+    assert!(
+        publish_52.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publish_52.stdout)
+    );
+    let published_52: serde_json::Value = serde_json::from_slice(&publish_52.stdout).unwrap();
+    assert_eq!(published_52["released"], true);
+    assert_eq!(published_52["tags"], serde_json::json!(["npm/v0.52.0"]));
+
+    let expanded_config = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+  ["toolkit"] = module.npmPackage("packages/toolkit")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli"; "toolkit" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#;
+    env.write("kazix.pkl", expanded_config);
+    env.write(
+        "packages/toolkit/package.json",
+        r#"{"name":"@scope/toolkit","version":"0.52.0"}"#,
+    );
+    env.write(
+        "packages/toolkit/index.ts",
+        "export const toolkit = true;\n",
+    );
+    env.commit_all("feat: add toolkit package");
+
+    let replay_52 = env.kazix(&["github", "release"]);
+    assert!(
+        replay_52.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay_52.stdout)
+    );
+    let replayed: serde_json::Value = serde_json::from_slice(&replay_52.stdout).unwrap();
+    assert_eq!(replayed["released"], false);
+    assert_eq!(replayed["skipped"], serde_json::json!(["npm/v0.52.0"]));
+    assert_eq!(replayed["publications"][0]["tag"], "npm/v0.52.0");
+    assert_eq!(replayed["publications"][0]["sha"], release_52_sha);
+    assert_eq!(replayed["publications"][0]["result"], "unchanged");
+    assert_eq!(
+        replayed["publications"][0]["packages"],
+        serde_json::json!([["core", "0.52.0"], ["cli", "0.52.0"]])
+    );
+
+    let plan_53 = env.kazix(&["release", "plan"]);
+    assert!(
+        plan_53.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan_53.stdout)
+    );
+    let planned: serde_json::Value = serde_json::from_slice(&plan_53.stdout).unwrap();
+    assert_eq!(planned["publications"][0]["tag"], "npm/v0.53.0");
+    assert_eq!(
+        planned["publications"][0]["packages"],
+        serde_json::json!([["core", "0.53.0"], ["cli", "0.53.0"], ["toolkit", "0.53.0"]])
+    );
+
+    let accept_53 = env.kazix(&["release", "accept", "--date", "2026-12-21"]);
+    assert!(
+        accept_53.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accept_53.stdout)
+    );
+    env.commit_all("chore(release): release 0.53.0");
+    let release_53_sha = env.git(&["rev-parse", "HEAD"]);
+
+    let publish_53 = env.kazix(&["github", "release"]);
+    assert!(
+        publish_53.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publish_53.stdout)
+    );
+    let published_53: serde_json::Value = serde_json::from_slice(&publish_53.stdout).unwrap();
+    assert_eq!(published_53["released"], true);
+    assert_eq!(published_53["tags"], serde_json::json!(["npm/v0.53.0"]));
+    assert_eq!(published_53["publications"][0]["sha"], release_53_sha);
+    assert_eq!(
+        published_53["publications"][0]["packages"],
+        serde_json::json!([["core", "0.53.0"], ["cli", "0.53.0"], ["toolkit", "0.53.0"]])
+    );
+}
+
+#[test]
+fn cli_github_release_refuses_incomplete_unpublished_fixed_group_bump() {
+    let base_config = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+
+release {
+  mode = "deterministic"
+}
+"#;
+    let env = TestEnv::new(base_config);
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"@scope/core","version":"0.52.0"}"#,
+    );
+    env.write("packages/core/CHANGELOG.md", "## [0.52.0]\n\nCore 0.52.0\n");
+    env.write(
+        "packages/cli/package.json",
+        r#"{"name":"@scope/cli","version":"0.52.0"}"#,
+    );
+    env.write("packages/cli/CHANGELOG.md", "## [0.52.0]\n\nCli 0.52.0\n");
+    env.commit_all("release 0.52.0");
+
+    let publish_52 = env.kazix(&["github", "release"]);
+    assert!(
+        publish_52.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publish_52.stdout)
+    );
+
+    let expanded_config = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+  ["toolkit"] = module.npmPackage("packages/toolkit")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli"; "toolkit" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+
+release {
+  mode = "deterministic"
+}
+"#;
+    env.write("kazix.pkl", expanded_config);
+    env.write(
+        "packages/toolkit/package.json",
+        r#"{"name":"@scope/toolkit","version":"0.52.0"}"#,
+    );
+    env.commit_all("feat: add toolkit package");
+
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"@scope/core","version":"0.53.0"}"#,
+    );
+    env.write(
+        "packages/core/CHANGELOG.md",
+        "## [0.53.0]\n\nCore 0.53.0\n\n## [0.52.0]\n\nCore 0.52.0\n",
+    );
+    env.write(
+        "packages/cli/package.json",
+        r#"{"name":"@scope/cli","version":"0.53.0"}"#,
+    );
+    env.write(
+        "packages/cli/CHANGELOG.md",
+        "## [0.53.0]\n\nCli 0.53.0\n\n## [0.52.0]\n\nCli 0.52.0\n",
+    );
+    env.commit_all("broken partial release 0.53.0");
+
+    let refused = env.kazix(&["github", "release"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let out = String::from_utf8_lossy(&refused.stdout);
+    assert!(
+        out.contains("incomplete fixed group npm at 0.53.0"),
+        "expected incomplete fixed group refusal, got: {out}"
+    );
+    let remote_refs = fs::read_to_string(env.gh_mock.join("remote-refs.tsv")).unwrap();
+    assert!(
+        !remote_refs.contains("npm/v0.53.0"),
+        "incomplete release must not create tag: {remote_refs}"
+    );
+}
