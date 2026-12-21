@@ -79,7 +79,31 @@ impl Target {
     }
 }
 
+fn historical_group<'a>(
+    cfg: &'a Config,
+    name: &str,
+    current_tag: Option<&str>,
+) -> Option<&'a crate::config::VersionGroupConfig> {
+    cfg.groups.get(name).or_else(|| {
+        let expected_pattern = current_tag?.replace("{group}", name);
+        cfg.groups.iter().find_map(|(old_name, old)| {
+            old.tag
+                .as_deref()
+                .is_some_and(|tag| tag.replace("{group}", old_name) == expected_pattern)
+                .then_some(old)
+        })
+    })
+}
+
 pub fn plan(config: &Config, changes: &[Change]) -> Result<Vec<Target>, String> {
+    plan_with_configs(config, changes, |_| None)
+}
+
+pub fn plan_with_configs<'a>(
+    config: &'a Config,
+    changes: &[Change],
+    config_at_sha: impl Fn(&str) -> Option<&'a Config>,
+) -> Result<Vec<Target>, String> {
     let mut targets = Vec::new();
     let mut tags = BTreeSet::new();
     let mut add =
@@ -148,17 +172,41 @@ pub fn plan(config: &Config, changes: &[Change]) -> Result<Vec<Target>, String> 
                 batches.entry(&c.sha).or_default().push(i);
             }
         }
-        for members in batches.into_values() {
+        for (sha, members) in batches {
+            let (effective, members) = match config_at_sha(sha) {
+                Some(cfg_at_sha) => {
+                    let Some(g_at_sha) = historical_group(cfg_at_sha, name, g.tag.as_deref())
+                    else {
+                        continue;
+                    };
+                    let filtered = g_at_sha
+                        .packages
+                        .iter()
+                        .flat_map(|pkg| {
+                            changes
+                                .iter()
+                                .enumerate()
+                                .filter(move |(_, c)| c.sha == sha && &c.package == pkg)
+                                .map(|(i, _)| i)
+                        })
+                        .collect();
+                    (g_at_sha, filtered)
+                }
+                None => (g, members),
+            };
+            if members.is_empty() {
+                continue;
+            }
             let version = members
                 .iter()
                 .map(|&i| &changes[i].version)
                 .max_by(|a, b| compare_versions(a, b))
                 .unwrap();
-            if g.mode == VersionGroupMode::Fixed
-                && (members.len() != g.packages.len()
+            if effective.mode == VersionGroupMode::Fixed
+                && (members.len() != effective.packages.len()
                     || members
                         .iter()
-                        .zip(&g.packages)
+                        .zip(&effective.packages)
                         .any(|(&i, p)| &changes[i].version != version || &changes[i].package != p))
             {
                 return Err(format!("incomplete fixed group {name} at {version}"));

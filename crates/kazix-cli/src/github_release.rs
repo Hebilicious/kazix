@@ -1,6 +1,6 @@
 //! Publish authored or deterministic GitHub Releases via the `gh` CLI.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::process::Command;
 
@@ -411,7 +411,39 @@ fn collect_publish_targets(
             })
         })
         .collect::<Result<Vec<_>, Vec<String>>>()?;
-    let planned = publication::plan(config, &changes).map_err(|e| vec![e])?;
+    let mut historical_configs: HashMap<String, Option<Config>> = HashMap::new();
+    let commit_sha = if config.groups.values().any(|g| g.tag.is_some()) {
+        let sha = repo
+            .git(&["rev-parse", "--verify", &format!("{commit}^{{commit}}")])
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_else(|_| commit.to_owned());
+        for change in &changes {
+            if change.sha == sha || historical_configs.contains_key(&change.sha) {
+                continue;
+            }
+            if config
+                .group_of(&change.package)
+                .is_none_or(|(_, g)| g.tag.is_none())
+            {
+                continue;
+            }
+            let historical = repo
+                .optional_config_at_revision(&change.sha)
+                .map_err(|e| vec![format!("failed to load config at {}: {e}", change.sha)])?;
+            historical_configs.insert(change.sha.clone(), historical);
+        }
+        Some(sha)
+    } else {
+        None
+    };
+    let planned = publication::plan_with_configs(config, &changes, |sha| {
+        if commit_sha.as_deref() == Some(sha) {
+            Some(config)
+        } else {
+            historical_configs.get(sha).and_then(Option::as_ref)
+        }
+    })
+    .map_err(|e| vec![e])?;
     Ok(planned
         .into_iter()
         .map(|plan| {
