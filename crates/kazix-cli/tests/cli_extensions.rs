@@ -3055,9 +3055,14 @@ release {
 
     let refused = env.kazix(&["github", "release"]);
     assert!(!refused.status.success(), "{refused:?}");
-    let out = String::from_utf8_lossy(&refused.stdout);
+    let parsed: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(parsed["_tag"], "refused");
+    let problems = parsed["problems"].as_array().unwrap();
     assert!(
-        out.contains(&format!("failed to load config at {broken_sha}")),
-        "expected SHA-bearing historical config error, got: {out}"
+        problems
+            .iter()
+            .filter_map(|p| p.as_str())
+            .any(|p| p.contains(&broken_sha)),
+        "expected refusal problem referencing historical commit {broken_sha}, got: {parsed}"
     );
 }

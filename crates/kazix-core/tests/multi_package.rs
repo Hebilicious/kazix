@@ -1034,8 +1034,15 @@ release { mode = "deterministic" }
 packages {
   ["a"] = module.npmPackage("packages/a")
   ["b"] = module.npmPackage("packages/b")
+  ["other"] = module.npmPackage("packages/other")
 }
 groups {
+  ["rust"] {
+    mode = "fixed"
+    packages { "other" }
+    tag = "{group}/v{version}"
+    replacePackageTags = true
+  }
   ["js"] {
     mode = "fixed"
     packages { "a"; "b" }
@@ -1047,13 +1054,36 @@ release { mode = "deterministic" }
 "#,
     )
     .unwrap();
-    let renamed_targets = plan_with_configs(&shrunk_head_cfg, &changes[..2], |sha| match sha {
+    let templated_head_cfg = eval_pkl_source(
+        r#"amends "kazix:/Kazix.pkl"
+packages {
+  ["a"] = module.npmPackage("packages/a")
+  ["b"] = module.npmPackage("packages/b")
+  ["other"] = module.npmPackage("packages/other")
+}
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "a"; "b" }
+    tag = "{group}/v{version}"
+    replacePackageTags = true
+  }
+}
+release { mode = "deterministic" }
+"#,
+    )
+    .unwrap();
+    let renamed_targets = plan_with_configs(&templated_head_cfg, &changes[..2], |sha| match sha {
         "commit-52" => Some(&renamed_prev_cfg),
-        _ => Some(&shrunk_head_cfg),
+        _ => Some(&templated_head_cfg),
     })
     .unwrap();
     assert_eq!(renamed_targets.len(), 1);
     assert_eq!(renamed_targets[0].publication.tag, "npm/v0.52.0");
+    assert_eq!(
+        renamed_targets[0].publication.packages,
+        vec![("a".into(), "0.52.0".into()), ("b".into(), "0.52.0".into())]
+    );
 
     let no_group_cfg = eval_pkl_source(
         r#"amends "kazix:/Kazix.pkl"
