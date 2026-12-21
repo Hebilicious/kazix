@@ -1,6 +1,6 @@
 //! Publish authored or deterministic GitHub Releases via the `gh` CLI.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -8,8 +8,7 @@ use indexmap::IndexMap;
 use kazix_core::app_module::build_holds_release;
 use kazix_core::blocks::compare_versions;
 use kazix_core::changelog::{extract_changelog_section, latest_changelog_version};
-use kazix_core::config::Publish;
-use kazix_core::config::{Config, ReleaseMode, directory_of};
+use kazix_core::config::{Config, PackageConfig, Publish, ReleaseMode, directory_of};
 use kazix_core::publication::{self, Change, Kind, Publication};
 use kazix_core::release::{
     RELEASE_FILE_NAME, Release, github_body_of, parse_release, release_dir_of, release_path_for,
@@ -268,15 +267,11 @@ pub fn notes_at_tag(repo: &Repository, tag: &str) -> Result<ReleaseNotes, Vec<St
     })
 }
 
-fn collect_publish_targets(
+fn authored_publish_targets(
     repo: &Repository,
     config: &Config,
     commit: &str,
-) -> Result<Vec<(Publication, PublishTarget)>, Vec<String>> {
-    let mut targets = Vec::new();
-
-    let mut problems = Vec::new();
-
+) -> Result<Vec<PublishTarget>, Vec<String>> {
     let authored = read_authored_releases_at(repo, config, commit);
     if !authored.problems.is_empty() {
         return Err(authored.problems);
@@ -285,133 +280,158 @@ fn collect_publish_targets(
     let mut authored_items = authored.items;
     authored_items.sort_by(|a, b| compare_versions(&a.source.version, &b.source.version));
 
-    for translated in authored_items {
-        let src = translated.source;
-        let tag = release_tag_for_authored(config, src.package.as_deref(), &src.version);
-        let release_path = release_path_for(config, src.package.as_deref(), &src.version);
-        let rel_dir = release_dir_of(config, src.package.as_deref(), &src.version);
-        let target_commit = added_commit_for(repo, commit, &release_path);
-        let asset_files = src.media.clone();
-        let resolved_pkg = src
-            .package
-            .clone()
-            .or_else(|| config.release.package.clone());
-        let packages = resolved_pkg
-            .as_ref()
-            .map(|p| vec![(p.clone(), src.version.clone())])
-            .unwrap_or_default();
-        targets.push(PublishTarget {
-            package: src.package,
-            packages,
-            version: src.version,
-            tag,
-            title: src.title,
-            body: src.body,
-            target_commit,
-            asset_files,
-            release_dir: Some(rel_dir),
-            release_path,
-            translations: translated.translations.into_keys().collect(),
-        });
+    Ok(authored_items
+        .into_iter()
+        .map(|translated| {
+            let src = translated.source;
+            let tag = release_tag_for_authored(config, src.package.as_deref(), &src.version);
+            let release_path = release_path_for(config, src.package.as_deref(), &src.version);
+            let rel_dir = release_dir_of(config, src.package.as_deref(), &src.version);
+            let target_commit = added_commit_for(repo, commit, &release_path);
+            let asset_files = src.media.clone();
+            let resolved_pkg = src
+                .package
+                .clone()
+                .or_else(|| config.release.package.clone());
+            let packages = resolved_pkg
+                .as_ref()
+                .map(|p| vec![(p.clone(), src.version.clone())])
+                .unwrap_or_default();
+            PublishTarget {
+                package: src.package,
+                packages,
+                version: src.version,
+                tag,
+                title: src.title,
+                body: src.body,
+                target_commit,
+                asset_files,
+                release_dir: Some(rel_dir),
+                release_path,
+                translations: translated.translations.into_keys().collect(),
+            }
+        })
+        .collect())
+}
+
+fn deterministic_package_target(
+    repo: &Repository,
+    config: &Config,
+    commit: &str,
+    pkg_name: &str,
+    pkg_cfg: &PackageConfig,
+) -> Result<Option<PublishTarget>, String> {
+    if pkg_cfg.version.is_none()
+        || config.effective_release_mode(Some(pkg_name)) != ReleaseMode::Deterministic
+    {
+        return Ok(None);
     }
+    let changelog_path = pkg_cfg
+        .changelog
+        .clone()
+        .unwrap_or_else(|| "CHANGELOG.md".to_owned());
+    let Some(changelog_text) = repo.file_at(commit, &changelog_path) else {
+        return Ok(None);
+    };
+    let version = if pkg_cfg.is_tag_only() {
+        match latest_changelog_version(&changelog_text) {
+            Some(v) => v,
+            None => return Ok(None),
+        }
+    } else {
+        match package_version_owned(config, pkg_name, |p| repo.file_at(commit, p))? {
+            Some(v) => v,
+            None => return Ok(None),
+        }
+    };
+    let Some(section_body) = extract_changelog_section(&changelog_text, &version) else {
+        return Ok(None);
+    };
+    if changelog_text
+        .lines()
+        .filter(|line| extract_changelog_section(line, &version).is_some())
+        .count()
+        > 1
+    {
+        return Err(format!("ambiguous notes for {version} in {changelog_path}"));
+    }
+    let target_commit = section_commit(repo, commit, &changelog_path, &version)
+        .map_err(|mut errs| errs.remove(0))?;
+    let tag = config.release_tag_for(pkg_name, &version);
+    Ok(Some(PublishTarget {
+        package: Some(pkg_name.to_owned()),
+        packages: vec![(pkg_name.to_owned(), version.clone())],
+        version,
+        tag: tag.clone(),
+        title: tag,
+        body: section_body,
+        target_commit,
+        asset_files: Vec::new(),
+        release_dir: None,
+        release_path: changelog_path,
+        translations: Vec::new(),
+    }))
+}
+
+fn change_from_target(
+    repo: &Repository,
+    config: &Config,
+    t: &PublishTarget,
+) -> Result<Change, Vec<String>> {
+    let package = t
+        .packages
+        .first()
+        .ok_or_else(|| vec![format!("missing package for {}", t.release_path)])?
+        .0
+        .clone();
+    let parent = format!("{}^1", t.target_commit);
+    let previous = if config
+        .packages
+        .get(&package)
+        .is_some_and(|p| p.is_tag_only())
+    {
+        let tags = repo.reachable_tags(&parent);
+        config
+            .find_latest_package_tag(&package, &tags)
+            .and_then(|tag| config.parse_release_tag(&package, tag))
+            .map(|v| v.to_string())
+    } else {
+        package_version_owned(config, &package, |p| repo.file_at(&parent, p))
+            .ok()
+            .flatten()
+    };
+    Ok(Change {
+        package,
+        previous,
+        version: t.version.clone(),
+        sha: t.target_commit.clone(),
+    })
+}
+
+fn collect_publish_targets(
+    repo: &Repository,
+    config: &Config,
+    commit: &str,
+) -> Result<Vec<(Publication, PublishTarget)>, Vec<String>> {
+    let mut targets = authored_publish_targets(repo, config, commit)?;
+    let mut problems = Vec::new();
 
     for (pkg_name, pkg_cfg) in &config.packages {
-        if pkg_cfg.version.is_none() {
-            continue;
+        match deterministic_package_target(repo, config, commit, pkg_name, pkg_cfg) {
+            Ok(Some(target)) => targets.push(target),
+            Ok(None) => {}
+            Err(err) => problems.push(err),
         }
-        let mode = config.effective_release_mode(Some(pkg_name));
-        if mode != ReleaseMode::Deterministic {
-            continue;
-        }
-        let changelog_path = pkg_cfg
-            .changelog
-            .clone()
-            .unwrap_or_else(|| "CHANGELOG.md".to_owned());
-        let Some(changelog_text) = repo.file_at(commit, &changelog_path) else {
-            continue;
-        };
-        let version = if pkg_cfg.is_tag_only() {
-            match latest_changelog_version(&changelog_text) {
-                Some(v) => v,
-                None => continue,
-            }
-        } else {
-            match package_version_owned(config, pkg_name, |p| repo.file_at(commit, p)) {
-                Ok(Some(v)) => v,
-                Ok(None) => continue,
-                Err(err) => {
-                    problems.push(err);
-                    continue;
-                }
-            }
-        };
-        let Some(section_body) = extract_changelog_section(&changelog_text, &version) else {
-            continue;
-        };
-        if changelog_text
-            .lines()
-            .filter(|line| extract_changelog_section(line, &version).is_some())
-            .count()
-            > 1
-        {
-            return Err(vec![format!(
-                "ambiguous notes for {version} in {changelog_path}"
-            )]);
-        }
-        let target_commit = section_commit(repo, commit, &changelog_path, &version)?;
-        let tag = config.release_tag_for(pkg_name, &version);
-        targets.push(PublishTarget {
-            package: Some(pkg_name.clone()),
-            packages: vec![(pkg_name.clone(), version.clone())],
-            version,
-            tag: tag.clone(),
-            title: tag,
-            body: section_body,
-            target_commit,
-            asset_files: Vec::new(),
-            release_dir: None,
-            release_path: changelog_path,
-            translations: Vec::new(),
-        });
     }
 
     if !problems.is_empty() {
         return Err(problems);
     }
-    let changes = targets
+    let mut changes = targets
         .iter()
-        .map(|t| {
-            let package = t
-                .packages
-                .first()
-                .ok_or_else(|| vec![format!("missing package for {}", t.release_path)])?
-                .0
-                .clone();
-            let parent = format!("{}^1", t.target_commit);
-            let previous = if config
-                .packages
-                .get(&package)
-                .is_some_and(|p| p.is_tag_only())
-            {
-                let tags = repo.reachable_tags(&parent);
-                config
-                    .find_latest_package_tag(&package, &tags)
-                    .and_then(|tag| config.parse_release_tag(&package, tag))
-                    .map(|v| v.to_string())
-            } else {
-                package_version_owned(config, &package, |p| repo.file_at(&parent, p))
-                    .ok()
-                    .flatten()
-            };
-            Ok(Change {
-                package,
-                previous,
-                version: t.version.clone(),
-                sha: t.target_commit.clone(),
-            })
-        })
+        .map(|t| change_from_target(repo, config, t))
         .collect::<Result<Vec<_>, Vec<String>>>()?;
-    let mut historical_configs: HashMap<String, Option<Config>> = HashMap::new();
+    let mut historical_configs: IndexMap<String, Option<Config>> = IndexMap::new();
     let commit_sha = if config.groups.values().any(|g| g.tag.is_some()) {
         let sha = repo
             .git(&["rev-parse", "--verify", &format!("{commit}^{{commit}}")])
@@ -436,6 +456,65 @@ fn collect_publish_targets(
     } else {
         None
     };
+    let mut recovered: BTreeSet<(String, String)> = BTreeSet::new();
+    for (sha, historical_cfg) in &historical_configs {
+        let Some(historical_cfg) = historical_cfg.as_ref() else {
+            continue;
+        };
+        let mut authored_at_sha: Option<Vec<PublishTarget>> = None;
+        for (group_name, group_cfg) in &config.groups {
+            if group_cfg.tag.is_none()
+                || !changes
+                    .iter()
+                    .any(|c| c.sha == *sha && group_cfg.packages.contains(&c.package))
+            {
+                continue;
+            }
+            let Some(g_at_sha) =
+                publication::historical_group(historical_cfg, group_name, group_cfg.tag.as_deref())
+            else {
+                continue;
+            };
+            for pkg_name in &g_at_sha.packages {
+                if config.packages.contains_key(pkg_name)
+                    || !recovered.insert((sha.clone(), pkg_name.clone()))
+                {
+                    continue;
+                }
+                let Some(pkg_cfg) = historical_cfg.packages.get(pkg_name) else {
+                    continue;
+                };
+                let recovered_target = match historical_cfg.effective_release_mode(Some(pkg_name)) {
+                    ReleaseMode::Deterministic => {
+                        deterministic_package_target(repo, historical_cfg, sha, pkg_name, pkg_cfg)
+                            .map_err(|e| vec![e])?
+                            .filter(|t| t.target_commit == *sha)
+                    }
+                    ReleaseMode::Authored => {
+                        let items = match &authored_at_sha {
+                            Some(items) => items,
+                            None => {
+                                let loaded = authored_publish_targets(repo, historical_cfg, sha)?;
+                                authored_at_sha.insert(loaded)
+                            }
+                        };
+                        items
+                            .iter()
+                            .find(|t| {
+                                t.target_commit == *sha
+                                    && t.packages.first().is_some_and(|(p, _)| p == pkg_name)
+                            })
+                            .cloned()
+                    }
+                };
+                if let Some(target) = recovered_target {
+                    let change = change_from_target(repo, historical_cfg, &target)?;
+                    targets.push(target);
+                    changes.push(change);
+                }
+            }
+        }
+    }
     let planned = publication::plan_with_configs(config, &changes, |sha| {
         if commit_sha.as_deref() == Some(sha) {
             Some(config)

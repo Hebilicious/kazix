@@ -2977,3 +2977,155 @@ release {
         "expected refusal problem referencing historical commit {broken_sha}, got: {parsed}"
     );
 }
+
+const FIXED_GROUP_THREE_PKG_CONFIG: &str = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+  ["legacy"] = module.npmPackage("packages/legacy")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli"; "legacy" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+
+release {
+  mode = "deterministic"
+}
+"#;
+
+const FIXED_GROUP_TWO_PKG_CONFIG: &str = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+
+release {
+  mode = "deterministic"
+}
+"#;
+
+#[test]
+fn cli_github_release_allows_deleted_package_from_published_fixed_group() {
+    let env = TestEnv::new(FIXED_GROUP_THREE_PKG_CONFIG);
+    for pkg in ["core", "cli", "legacy"] {
+        env.write(
+            &format!("packages/{pkg}/package.json"),
+            &format!(r#"{{"name":"@scope/{pkg}","version":"0.52.0"}}"#),
+        );
+        env.write(
+            &format!("packages/{pkg}/CHANGELOG.md"),
+            &format!("## [0.52.0]\n\n{pkg} 0.52.0\n"),
+        );
+    }
+    env.commit_all("chore(release): release 0.52.0");
+    let release_52_sha = env.git(&["rev-parse", "HEAD"]);
+
+    let publish_52 = env.kazix(&["github", "release"]);
+    assert!(
+        publish_52.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publish_52.stdout)
+    );
+    let published_52: serde_json::Value = serde_json::from_slice(&publish_52.stdout).unwrap();
+    assert_eq!(published_52["released"], true);
+    assert_eq!(published_52["tags"], serde_json::json!(["npm/v0.52.0"]));
+    let expected_body = format!(
+        "### core (0.52.0)\n\ncore 0.52.0\n\n### cli (0.52.0)\n\ncli 0.52.0\n\n### legacy (0.52.0)\n\nlegacy 0.52.0\n\n<!-- kazix:{release_52_sha} -->\n"
+    );
+    fs::write(
+        env.gh_mock.join("releases/npm/v0.52.0.json"),
+        serde_json::json!({
+            "name": "npm/v0.52.0",
+            "body": expected_body,
+            "assets": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    env.write("kazix.pkl", FIXED_GROUP_TWO_PKG_CONFIG);
+    fs::remove_dir_all(env.repo.path().join("packages/legacy")).unwrap();
+    env.commit_all("refactor: remove legacy package");
+
+    let replay_52 = env.kazix(&["github", "release"]);
+    assert!(
+        replay_52.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay_52.stdout)
+    );
+    let replayed: serde_json::Value = serde_json::from_slice(&replay_52.stdout).unwrap();
+    assert_eq!(replayed["released"], false);
+    assert_eq!(replayed["skipped"], serde_json::json!(["npm/v0.52.0"]));
+    assert_eq!(replayed["publications"][0]["tag"], "npm/v0.52.0");
+    assert_eq!(replayed["publications"][0]["sha"], release_52_sha);
+    assert_eq!(replayed["publications"][0]["result"], "unchanged");
+    assert_eq!(
+        replayed["publications"][0]["packages"],
+        serde_json::json!([["core", "0.52.0"], ["cli", "0.52.0"], ["legacy", "0.52.0"]])
+    );
+    let calls = fs::read_to_string(env.gh_mock.join("release-calls.log")).unwrap();
+    assert!(
+        !calls.contains("release edit"),
+        "historical release must not be edited after deleting package: {calls}"
+    );
+}
+
+#[test]
+fn cli_github_release_refuses_incomplete_historical_fixed_group_after_member_deleted() {
+    let env = TestEnv::new(FIXED_GROUP_THREE_PKG_CONFIG);
+    for pkg in ["core", "cli", "legacy"] {
+        env.write(
+            &format!("packages/{pkg}/package.json"),
+            &format!(r#"{{"name":"@scope/{pkg}","version":"0.51.0"}}"#),
+        );
+        env.write(
+            &format!("packages/{pkg}/CHANGELOG.md"),
+            &format!("## [0.51.0]\n\n{pkg} 0.51.0\n"),
+        );
+    }
+    env.commit_all("chore(release): release 0.51.0");
+
+    for pkg in ["core", "cli"] {
+        env.write(
+            &format!("packages/{pkg}/package.json"),
+            &format!(r#"{{"name":"@scope/{pkg}","version":"0.52.0"}}"#),
+        );
+        env.write(
+            &format!("packages/{pkg}/CHANGELOG.md"),
+            &format!("## [0.52.0]\n\n{pkg} 0.52.0\n\n## [0.51.0]\n\n{pkg} 0.51.0\n"),
+        );
+    }
+    env.commit_all("broken partial release 0.52.0");
+
+    env.write("kazix.pkl", FIXED_GROUP_TWO_PKG_CONFIG);
+    fs::remove_dir_all(env.repo.path().join("packages/legacy")).unwrap();
+    env.commit_all("refactor: remove legacy package");
+
+    let refused = env.kazix(&["github", "release"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let out = String::from_utf8_lossy(&refused.stdout);
+    assert!(
+        out.contains("incomplete fixed group npm at 0.52.0"),
+        "expected incomplete fixed group refusal, got: {out}"
+    );
+    assert!(!env.gh_mock.join("remote-refs.tsv").exists());
+}
