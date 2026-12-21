@@ -1,8 +1,0 @@
-{
-  "summary": "Validate fixed version group membership against each target release commit's kazix.pkl in kazix github release so adding a new package to a published fixed group does not fail.",
-  "kind": "fix",
-  "changes": {
-    "kazix": "patch",
-    "tooling": "patch"
-  }
-}

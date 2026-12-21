@@ -1,5 +1,11 @@
 # kazix
 
+## 0.6.5 (2026-12-21)
+
+### Fixes
+
+- Validate fixed version group membership against each target release commit's kazix.pkl in kazix github release so adding a new package to a published fixed group does not fail.
+
 ## 0.6.4 (2026-12-20)
 
 ### Fixes
