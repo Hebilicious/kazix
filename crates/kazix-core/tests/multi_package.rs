@@ -868,73 +868,57 @@ release { mode = "deterministic" }
 fn publication_plan_validates_fixed_group_membership_against_commit_config() {
     use kazix_core::publication::{Change, Kind, plan_with_configs};
 
-    let prev_cfg = eval_pkl_source(
-        r#"amends "kazix:/Kazix.pkl"
-packages {
-  ["a"] = module.npmPackage("packages/a")
-  ["b"] = module.npmPackage("packages/b")
-  ["migrated"] = module.npmPackage("packages/migrated")
-}
-groups {
-  ["npm"] {
-    mode = "fixed"
-    packages { "a"; "b" }
-    tag = "npm/v{version}"
-    replacePackageTags = true
-  }
-}
-release { mode = "deterministic" }
-"#,
-    )
-    .unwrap();
+    let cfg = |pkgs: &[&str], groups: &[(&str, &[&str], &str)]| {
+        let pkg_block = pkgs
+            .iter()
+            .map(|p| format!("  [\"{p}\"] = module.npmPackage(\"packages/{p}\")"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let group_block = if groups.is_empty() {
+            String::new()
+        } else {
+            let entries = groups
+                .iter()
+                .map(|(name, members, tag)| {
+                    let list = members
+                        .iter()
+                        .map(|m| format!("\"{m}\""))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    format!(
+                        "  [\"{name}\"] {{ mode = \"fixed\"; packages {{ {list} }}; tag = \"{tag}\"; replacePackageTags = true }}"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("groups {{\n{entries}\n}}\n")
+        };
+        eval_pkl_source(&format!(
+            "amends \"kazix:/Kazix.pkl\"\npackages {{\n{pkg_block}\n}}\n{group_block}release {{ mode = \"deterministic\" }}\n"
+        ))
+        .unwrap()
+    };
+    let ch = |pkg: &str, ver: &str| Change {
+        package: pkg.into(),
+        version: ver.into(),
+        previous: Some("0.51.0".into()),
+        sha: "commit-52".into(),
+    };
 
-    let head_cfg = eval_pkl_source(
-        r#"amends "kazix:/Kazix.pkl"
-packages {
-  ["a"] = module.npmPackage("packages/a")
-  ["b"] = module.npmPackage("packages/b")
-  ["c"] = module.npmPackage("packages/c")
-  ["migrated"] = module.npmPackage("packages/migrated")
-}
-groups {
-  ["npm"] {
-    mode = "fixed"
-    packages { "b"; "a"; "c"; "migrated" }
-    tag = "npm/v{version}"
-    replacePackageTags = true
-  }
-}
-release { mode = "deterministic" }
-"#,
-    )
-    .unwrap();
-
+    let prev_cfg = cfg(
+        &["a", "b", "migrated"],
+        &[("npm", &["a", "b"], "npm/v{version}")],
+    );
+    let head_cfg = cfg(
+        &["a", "b", "c", "migrated"],
+        &[("npm", &["b", "a", "c", "migrated"], "npm/v{version}")],
+    );
     let changes = vec![
-        Change {
-            package: "a".into(),
-            version: "0.52.0".into(),
-            previous: Some("0.51.0".into()),
-            sha: "commit-52".into(),
-        },
-        Change {
-            package: "b".into(),
-            version: "0.52.0".into(),
-            previous: Some("0.51.0".into()),
-            sha: "commit-52".into(),
-        },
-        Change {
-            package: "migrated".into(),
-            version: "0.10.0".into(),
-            previous: None,
-            sha: "commit-52".into(),
-        },
+        ch("a", "0.52.0"),
+        ch("b", "0.52.0"),
+        ch("migrated", "0.10.0"),
     ];
-
-    let targets = plan_with_configs(&head_cfg, &changes, |sha| match sha {
-        "commit-52" => Some(&prev_cfg),
-        _ => Some(&head_cfg),
-    })
-    .unwrap();
+    let targets = plan_with_configs(&head_cfg, &changes, |_| Some(&prev_cfg)).unwrap();
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].publication.kind, Kind::Group);
     assert_eq!(targets[0].publication.tag, "npm/v0.52.0");
@@ -943,71 +927,17 @@ release { mode = "deterministic" }
         vec![("a".into(), "0.52.0".into()), ("b".into(), "0.52.0".into())]
     );
 
-    let historical_partial_cfg = eval_pkl_source(
-        r#"amends "kazix:/Kazix.pkl"
-packages {
-  ["a"] = module.npmPackage("packages/a")
-  ["b"] = module.npmPackage("packages/b")
-  ["c"] = module.npmPackage("packages/c")
-}
-groups {
-  ["npm"] {
-    mode = "fixed"
-    packages { "a"; "b"; "c" }
-    tag = "npm/v{version}"
-    replacePackageTags = true
-  }
-}
-release { mode = "deterministic" }
-"#,
-    )
+    let three_member_cfg = cfg(
+        &["a", "b", "c"],
+        &[("npm", &["a", "b", "c"], "npm/v{version}")],
+    );
+    let shrunk_head_cfg = cfg(&["a", "b", "c"], &[("npm", &["a", "b"], "npm/v{version}")]);
+    let complete_three = vec![ch("a", "0.52.0"), ch("b", "0.52.0"), ch("c", "0.52.0")];
+    let left_group = plan_with_configs(&shrunk_head_cfg, &complete_three, |_| {
+        Some(&three_member_cfg)
+    })
     .unwrap();
-    let shrunk_head_cfg = eval_pkl_source(
-        r#"amends "kazix:/Kazix.pkl"
-packages {
-  ["a"] = module.npmPackage("packages/a")
-  ["b"] = module.npmPackage("packages/b")
-  ["c"] = module.npmPackage("packages/c")
-}
-groups {
-  ["npm"] {
-    mode = "fixed"
-    packages { "a"; "b" }
-    tag = "npm/v{version}"
-    replacePackageTags = true
-  }
-}
-release { mode = "deterministic" }
-"#,
-    )
-    .unwrap();
-    let complete_three = vec![
-        Change {
-            package: "a".into(),
-            version: "0.52.0".into(),
-            previous: Some("0.51.0".into()),
-            sha: "commit-52".into(),
-        },
-        Change {
-            package: "b".into(),
-            version: "0.52.0".into(),
-            previous: Some("0.51.0".into()),
-            sha: "commit-52".into(),
-        },
-        Change {
-            package: "c".into(),
-            version: "0.52.0".into(),
-            previous: Some("0.51.0".into()),
-            sha: "commit-52".into(),
-        },
-    ];
-    let left_group_targets =
-        plan_with_configs(&shrunk_head_cfg, &complete_three, |sha| match sha {
-            "commit-52" => Some(&historical_partial_cfg),
-            _ => Some(&shrunk_head_cfg),
-        })
-        .unwrap();
-    let group_target = left_group_targets
+    let group_target = left_group
         .iter()
         .find(|t| t.publication.kind == Kind::Group)
         .unwrap();
@@ -1021,84 +951,35 @@ release { mode = "deterministic" }
         ]
     );
 
-    let err = plan_with_configs(&shrunk_head_cfg, &changes[..2], |sha| match sha {
-        "commit-52" => Some(&historical_partial_cfg),
-        _ => Some(&shrunk_head_cfg),
-    })
-    .err()
-    .unwrap();
+    let err = plan_with_configs(&shrunk_head_cfg, &changes[..2], |_| Some(&three_member_cfg))
+        .err()
+        .unwrap();
     assert_eq!(err, "incomplete fixed group npm at 0.52.0");
 
-    let renamed_prev_cfg = eval_pkl_source(
-        r#"amends "kazix:/Kazix.pkl"
-packages {
-  ["a"] = module.npmPackage("packages/a")
-  ["b"] = module.npmPackage("packages/b")
-  ["other"] = module.npmPackage("packages/other")
-}
-groups {
-  ["rust"] {
-    mode = "fixed"
-    packages { "other" }
-    tag = "{group}/v{version}"
-    replacePackageTags = true
-  }
-  ["js"] {
-    mode = "fixed"
-    packages { "a"; "b" }
-    tag = "npm/v{version}"
-    replacePackageTags = true
-  }
-}
-release { mode = "deterministic" }
-"#,
-    )
-    .unwrap();
-    let templated_head_cfg = eval_pkl_source(
-        r#"amends "kazix:/Kazix.pkl"
-packages {
-  ["a"] = module.npmPackage("packages/a")
-  ["b"] = module.npmPackage("packages/b")
-  ["other"] = module.npmPackage("packages/other")
-}
-groups {
-  ["npm"] {
-    mode = "fixed"
-    packages { "a"; "b" }
-    tag = "{group}/v{version}"
-    replacePackageTags = true
-  }
-}
-release { mode = "deterministic" }
-"#,
-    )
-    .unwrap();
-    let renamed_targets = plan_with_configs(&templated_head_cfg, &changes[..2], |sha| match sha {
-        "commit-52" => Some(&renamed_prev_cfg),
-        _ => Some(&templated_head_cfg),
+    let renamed_prev_cfg = cfg(
+        &["a", "b", "other"],
+        &[
+            ("rust", &["other"], "{group}/v{version}"),
+            ("js", &["a", "b"], "npm/v{version}"),
+        ],
+    );
+    let templated_head_cfg = cfg(
+        &["a", "b", "other"],
+        &[("npm", &["a", "b"], "{group}/v{version}")],
+    );
+    let renamed = plan_with_configs(&templated_head_cfg, &changes[..2], |_| {
+        Some(&renamed_prev_cfg)
     })
     .unwrap();
-    assert_eq!(renamed_targets.len(), 1);
-    assert_eq!(renamed_targets[0].publication.tag, "npm/v0.52.0");
+    assert_eq!(renamed.len(), 1);
+    assert_eq!(renamed[0].publication.tag, "npm/v0.52.0");
     assert_eq!(
-        renamed_targets[0].publication.packages,
+        renamed[0].publication.packages,
         vec![("a".into(), "0.52.0".into()), ("b".into(), "0.52.0".into())]
     );
 
-    let no_group_cfg = eval_pkl_source(
-        r#"amends "kazix:/Kazix.pkl"
-packages {
-  ["a"] = module.npmPackage("packages/a")
-  ["b"] = module.npmPackage("packages/b")
-}
-release { mode = "deterministic" }
-"#,
-    )
-    .unwrap();
-    let pre_group_targets = plan_with_configs(&shrunk_head_cfg, &changes[..1], |sha| match sha {
-        "commit-52" => Some(&no_group_cfg),
-        _ => Some(&shrunk_head_cfg),
-    })
-    .unwrap();
-    assert!(pre_group_targets.is_empty());
+    let no_group_cfg = cfg(&["a", "b"], &[]);
+    let pre_group =
+        plan_with_configs(&shrunk_head_cfg, &changes[..1], |_| Some(&no_group_cfg)).unwrap();
+    assert!(pre_group.is_empty());
 }

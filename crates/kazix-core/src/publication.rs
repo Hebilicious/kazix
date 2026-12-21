@@ -100,7 +100,7 @@ pub fn plan(config: &Config, changes: &[Change]) -> Result<Vec<Target>, String> 
 }
 
 pub fn plan_with_configs<'a>(
-    config: &Config,
+    config: &'a Config,
     changes: &[Change],
     config_at_sha: impl Fn(&str) -> Option<&'a Config>,
 ) -> Result<Vec<Target>, String> {
@@ -173,34 +173,27 @@ pub fn plan_with_configs<'a>(
             }
         }
         for (sha, members) in batches {
-            let (mode, expected_packages, members): (VersionGroupMode, Vec<&str>, Vec<usize>) =
-                match config_at_sha(sha) {
-                    Some(cfg_at_sha) => {
-                        match historical_group(cfg_at_sha, name, g.tag.as_deref()) {
-                            Some(g_at_sha) => {
-                                let expected: Vec<&str> =
-                                    g_at_sha.packages.iter().map(String::as_str).collect();
-                                let filtered: Vec<usize> = expected
-                                    .iter()
-                                    .flat_map(|&pkg| {
-                                        changes
-                                            .iter()
-                                            .enumerate()
-                                            .filter(move |(_, c)| c.sha == sha && c.package == pkg)
-                                            .map(|(i, _)| i)
-                                    })
-                                    .collect();
-                                (g_at_sha.mode, expected, filtered)
-                            }
-                            None => continue,
-                        }
-                    }
-                    None => (
-                        g.mode,
-                        g.packages.iter().map(String::as_str).collect(),
-                        members,
-                    ),
-                };
+            let (effective, members) = match config_at_sha(sha) {
+                Some(cfg_at_sha) => {
+                    let Some(g_at_sha) = historical_group(cfg_at_sha, name, g.tag.as_deref())
+                    else {
+                        continue;
+                    };
+                    let filtered = g_at_sha
+                        .packages
+                        .iter()
+                        .flat_map(|pkg| {
+                            changes
+                                .iter()
+                                .enumerate()
+                                .filter(move |(_, c)| c.sha == sha && &c.package == pkg)
+                                .map(|(i, _)| i)
+                        })
+                        .collect();
+                    (g_at_sha, filtered)
+                }
+                None => (g, members),
+            };
             if members.is_empty() {
                 continue;
             }
@@ -209,12 +202,12 @@ pub fn plan_with_configs<'a>(
                 .map(|&i| &changes[i].version)
                 .max_by(|a, b| compare_versions(a, b))
                 .unwrap();
-            if mode == VersionGroupMode::Fixed
-                && (members.len() != expected_packages.len()
+            if effective.mode == VersionGroupMode::Fixed
+                && (members.len() != effective.packages.len()
                     || members
                         .iter()
-                        .zip(&expected_packages)
-                        .any(|(&i, &p)| &changes[i].version != version || changes[i].package != p))
+                        .zip(&effective.packages)
+                        .any(|(&i, p)| &changes[i].version != version || &changes[i].package != p))
             {
                 return Err(format!("incomplete fixed group {name} at {version}"));
             }
