@@ -427,7 +427,9 @@ fn collect_publish_targets(
             {
                 continue;
             }
-            let historical = repo.optional_config_at_revision(&change.sha).ok().flatten();
+            let historical = repo
+                .optional_config_at_revision(&change.sha)
+                .map_err(|e| vec![format!("failed to load config at {}: {e}", change.sha)])?;
             historical_configs.insert(change.sha.clone(), historical);
         }
         Some(sha)

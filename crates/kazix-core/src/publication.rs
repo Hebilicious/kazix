@@ -158,30 +158,21 @@ pub fn plan_with_configs<'a>(
         }
         for (sha, members) in batches {
             let (mode, expected_packages, members): (VersionGroupMode, Vec<&str>, Vec<usize>) =
-                match config_at_sha(sha) {
-                    Some(cfg_at_sha) => match cfg_at_sha.groups.get(name) {
-                        Some(g_at_sha) => {
-                            let current: BTreeSet<&str> =
-                                g.packages.iter().map(String::as_str).collect();
-                            let expected: Vec<&str> = g_at_sha
-                                .packages
-                                .iter()
-                                .map(String::as_str)
-                                .filter(|pkg| current.contains(pkg))
-                                .collect();
-                            let filtered: Vec<usize> = expected
-                                .iter()
-                                .flat_map(|&pkg| {
-                                    members
-                                        .iter()
-                                        .copied()
-                                        .filter(move |&i| changes[i].package == pkg)
-                                })
-                                .collect();
-                            (g_at_sha.mode, expected, filtered)
-                        }
-                        None => continue,
-                    },
+                match config_at_sha(sha).and_then(|cfg| cfg.groups.get(name)) {
+                    Some(g_at_sha) => {
+                        let expected: Vec<&str> =
+                            g_at_sha.packages.iter().map(String::as_str).collect();
+                        let filtered: Vec<usize> = expected
+                            .iter()
+                            .flat_map(|&pkg| {
+                                members
+                                    .iter()
+                                    .copied()
+                                    .filter(move |&i| changes[i].package == pkg)
+                            })
+                            .collect();
+                        (g_at_sha.mode, expected, filtered)
+                    }
                     None => (
                         g.mode,
                         g.packages.iter().map(String::as_str).collect(),

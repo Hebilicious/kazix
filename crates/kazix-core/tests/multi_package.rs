@@ -943,39 +943,74 @@ release { mode = "deterministic" }
         vec![("a".into(), "0.52.0".into()), ("b".into(), "0.52.0".into())]
     );
 
-    let incomplete_head = vec![
-        Change {
-            package: "a".into(),
-            version: "0.53.0".into(),
-            previous: Some("0.52.0".into()),
-            sha: "commit-53".into(),
-        },
-        Change {
-            package: "b".into(),
-            version: "0.53.0".into(),
-            previous: Some("0.52.0".into()),
-            sha: "commit-53".into(),
-        },
-    ];
-    let err = plan_with_configs(&head_cfg, &incomplete_head, |_| Some(&head_cfg))
-        .err()
-        .unwrap();
-    assert_eq!(err, "incomplete fixed group npm at 0.53.0");
-
-    let no_group_cfg = eval_pkl_source(
+    let historical_partial_cfg = eval_pkl_source(
         r#"amends "kazix:/Kazix.pkl"
 packages {
   ["a"] = module.npmPackage("packages/a")
   ["b"] = module.npmPackage("packages/b")
+  ["c"] = module.npmPackage("packages/c")
+}
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "a"; "b"; "c" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
 }
 release { mode = "deterministic" }
 "#,
     )
     .unwrap();
-    let pre_group_targets = plan_with_configs(&prev_cfg, &changes[..1], |sha| match sha {
-        "commit-52" => Some(&no_group_cfg),
-        _ => Some(&prev_cfg),
+    let shrunk_head_cfg = eval_pkl_source(
+        r#"amends "kazix:/Kazix.pkl"
+packages {
+  ["a"] = module.npmPackage("packages/a")
+  ["b"] = module.npmPackage("packages/b")
+}
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "a"; "b" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+release { mode = "deterministic" }
+"#,
+    )
+    .unwrap();
+    let err = plan_with_configs(&shrunk_head_cfg, &changes[..2], |sha| match sha {
+        "commit-52" => Some(&historical_partial_cfg),
+        _ => Some(&shrunk_head_cfg),
+    })
+    .err()
+    .unwrap();
+    assert_eq!(err, "incomplete fixed group npm at 0.52.0");
+
+    let renamed_prev_cfg = eval_pkl_source(
+        r#"amends "kazix:/Kazix.pkl"
+packages {
+  ["a"] = module.npmPackage("packages/a")
+  ["b"] = module.npmPackage("packages/b")
+}
+groups {
+  ["js"] {
+    mode = "fixed"
+    packages { "a"; "b" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+release { mode = "deterministic" }
+"#,
+    )
+    .unwrap();
+    let renamed_targets = plan_with_configs(&shrunk_head_cfg, &changes[..2], |sha| match sha {
+        "commit-52" => Some(&renamed_prev_cfg),
+        _ => Some(&shrunk_head_cfg),
     })
     .unwrap();
-    assert!(pre_group_targets.is_empty());
+    assert_eq!(renamed_targets.len(), 1);
+    assert_eq!(renamed_targets[0].publication.tag, "npm/v0.52.0");
 }
