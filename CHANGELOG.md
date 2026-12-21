@@ -1,5 +1,11 @@
 # kazix
 
+## 0.6.6 (2026-12-21)
+
+### Fixes
+
+- Recover deleted historical fixed-group members from the target release commit in kazix github release so deleting a package from a published fixed group preserves release notes and does not fail.
+
 ## 0.6.5 (2026-12-21)
 
 ### Fixes
