@@ -2978,9 +2978,7 @@ release {
     );
 }
 
-#[test]
-fn cli_github_release_allows_deleted_package_from_published_fixed_group() {
-    let full_config = r#"
+const FIXED_GROUP_THREE_PKG_CONFIG: &str = r#"
 amends "kazix:/Kazix.pkl"
 
 packages {
@@ -3002,7 +3000,32 @@ release {
   mode = "deterministic"
 }
 "#;
-    let env = TestEnv::new(full_config);
+
+const FIXED_GROUP_TWO_PKG_CONFIG: &str = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+
+release {
+  mode = "deterministic"
+}
+"#;
+
+#[test]
+fn cli_github_release_allows_deleted_package_from_published_fixed_group() {
+    let env = TestEnv::new(FIXED_GROUP_THREE_PKG_CONFIG);
     for pkg in ["core", "cli", "legacy"] {
         env.write(
             &format!("packages/{pkg}/package.json"),
@@ -3039,28 +3062,7 @@ release {
     )
     .unwrap();
 
-    let shrunk_config = r#"
-amends "kazix:/Kazix.pkl"
-
-packages {
-  ["core"] = module.npmPackage("packages/core")
-  ["cli"] = module.npmPackage("packages/cli")
-}
-
-groups {
-  ["npm"] {
-    mode = "fixed"
-    packages { "core"; "cli" }
-    tag = "npm/v{version}"
-    replacePackageTags = true
-  }
-}
-
-release {
-  mode = "deterministic"
-}
-"#;
-    env.write("kazix.pkl", shrunk_config);
+    env.write("kazix.pkl", FIXED_GROUP_TWO_PKG_CONFIG);
     fs::remove_dir_all(env.repo.path().join("packages/legacy")).unwrap();
     env.commit_all("refactor: remove legacy package");
 
@@ -3089,29 +3091,7 @@ release {
 
 #[test]
 fn cli_github_release_refuses_incomplete_historical_fixed_group_after_member_deleted() {
-    let full_config = r#"
-amends "kazix:/Kazix.pkl"
-
-packages {
-  ["core"] = module.npmPackage("packages/core")
-  ["cli"] = module.npmPackage("packages/cli")
-  ["legacy"] = module.npmPackage("packages/legacy")
-}
-
-groups {
-  ["npm"] {
-    mode = "fixed"
-    packages { "core"; "cli"; "legacy" }
-    tag = "npm/v{version}"
-    replacePackageTags = true
-  }
-}
-
-release {
-  mode = "deterministic"
-}
-"#;
-    let env = TestEnv::new(full_config);
+    let env = TestEnv::new(FIXED_GROUP_THREE_PKG_CONFIG);
     for pkg in ["core", "cli", "legacy"] {
         env.write(
             &format!("packages/{pkg}/package.json"),
@@ -3136,28 +3116,7 @@ release {
     }
     env.commit_all("broken partial release 0.52.0");
 
-    let shrunk_config = r#"
-amends "kazix:/Kazix.pkl"
-
-packages {
-  ["core"] = module.npmPackage("packages/core")
-  ["cli"] = module.npmPackage("packages/cli")
-}
-
-groups {
-  ["npm"] {
-    mode = "fixed"
-    packages { "core"; "cli" }
-    tag = "npm/v{version}"
-    replacePackageTags = true
-  }
-}
-
-release {
-  mode = "deterministic"
-}
-"#;
-    env.write("kazix.pkl", shrunk_config);
+    env.write("kazix.pkl", FIXED_GROUP_TWO_PKG_CONFIG);
     fs::remove_dir_all(env.repo.path().join("packages/legacy")).unwrap();
     env.commit_all("refactor: remove legacy package");
 
