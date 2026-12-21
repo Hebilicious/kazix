@@ -1,0 +1,8 @@
+{
+  "summary": "Recover deleted historical fixed-group members from the target release commit in kazix github release so deleting a package from a published fixed group preserves release notes and does not fail.",
+  "kind": "fix",
+  "changes": {
+    "kazix": "patch",
+    "tooling": "patch"
+  }
+}

@@ -79,7 +79,7 @@ impl Target {
     }
 }
 
-fn historical_group<'a>(
+pub fn historical_group<'a>(
     cfg: &'a Config,
     name: &str,
     current_tag: Option<&str>,
@@ -142,6 +142,16 @@ pub fn plan_with_configs<'a>(
         };
     for (i, c) in changes.iter().enumerate() {
         if !config.packages.contains_key(&c.package) {
+            let historical_member = config_at_sha(&c.sha).is_some_and(|cfg| {
+                config.groups.iter().any(|(name, g)| {
+                    g.tag.is_some()
+                        && historical_group(cfg, name, g.tag.as_deref())
+                            .is_some_and(|g_at_sha| g_at_sha.packages.contains(&c.package))
+                })
+            });
+            if historical_member {
+                continue;
+            }
             return Err(format!("unknown publication package {}", c.package));
         }
         if config

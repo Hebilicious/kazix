@@ -982,4 +982,28 @@ fn publication_plan_validates_fixed_group_membership_against_commit_config() {
     let pre_group =
         plan_with_configs(&shrunk_head_cfg, &changes[..1], |_| Some(&no_group_cfg)).unwrap();
     assert!(pre_group.is_empty());
+
+    let deleted_head_cfg = cfg(&["a", "b"], &[("npm", &["a", "b"], "npm/v{version}")]);
+    let deleted_member_targets = plan_with_configs(&deleted_head_cfg, &complete_three, |_| {
+        Some(&three_member_cfg)
+    })
+    .unwrap();
+    assert_eq!(deleted_member_targets.len(), 1);
+    assert_eq!(deleted_member_targets[0].publication.kind, Kind::Group);
+    assert_eq!(
+        deleted_member_targets[0].publication.packages,
+        vec![
+            ("a".into(), "0.52.0".into()),
+            ("b".into(), "0.52.0".into()),
+            ("c".into(), "0.52.0".into()),
+        ]
+    );
+
+    let stray_unknown = vec![ch("a", "0.52.0"), ch("b", "0.52.0"), ch("ghost", "0.52.0")];
+    let unknown_err = plan_with_configs(&deleted_head_cfg, &stray_unknown, |_| {
+        Some(&three_member_cfg)
+    })
+    .err()
+    .unwrap();
+    assert_eq!(unknown_err, "unknown publication package ghost");
 }
