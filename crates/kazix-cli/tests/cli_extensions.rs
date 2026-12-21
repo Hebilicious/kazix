@@ -3112,6 +3112,18 @@ release {
 }
 "#;
     let env = TestEnv::new(full_config);
+    for pkg in ["core", "cli", "legacy"] {
+        env.write(
+            &format!("packages/{pkg}/package.json"),
+            &format!(r#"{{"name":"@scope/{pkg}","version":"0.51.0"}}"#),
+        );
+        env.write(
+            &format!("packages/{pkg}/CHANGELOG.md"),
+            &format!("## [0.51.0]\n\n{pkg} 0.51.0\n"),
+        );
+    }
+    env.commit_all("chore(release): release 0.51.0");
+
     for pkg in ["core", "cli"] {
         env.write(
             &format!("packages/{pkg}/package.json"),
@@ -3119,13 +3131,9 @@ release {
         );
         env.write(
             &format!("packages/{pkg}/CHANGELOG.md"),
-            &format!("## [0.52.0]\n\n{pkg} 0.52.0\n"),
+            &format!("## [0.52.0]\n\n{pkg} 0.52.0\n\n## [0.51.0]\n\n{pkg} 0.51.0\n"),
         );
     }
-    env.write(
-        "packages/legacy/package.json",
-        r#"{"name":"@scope/legacy","version":"0.52.0"}"#,
-    );
     env.commit_all("broken partial release 0.52.0");
 
     let shrunk_config = r#"

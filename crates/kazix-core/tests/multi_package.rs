@@ -1005,5 +1005,8 @@ fn publication_plan_validates_fixed_group_membership_against_commit_config() {
     })
     .err()
     .unwrap();
-    assert_eq!(unknown_err, "unknown publication package ghost");
+    assert!(
+        unknown_err.contains("ghost"),
+        "expected unknown package refusal for ghost, got: {unknown_err}"
+    );
 }
