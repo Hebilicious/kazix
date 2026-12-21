@@ -3016,3 +3016,48 @@ release {
         "incomplete release must not create tag: {remote_refs}"
     );
 }
+
+#[test]
+fn cli_github_release_surfaces_invalid_historical_config_error() {
+    let env = TestEnv::new("invalid pkl");
+    env.write(
+        "packages/core/package.json",
+        r#"{"name":"@scope/core","version":"0.52.0"}"#,
+    );
+    env.write("packages/core/CHANGELOG.md", "## [0.52.0]\n\nCore 0.52.0\n");
+    env.commit_all("broken historical config");
+    let broken_sha = env.git(&["rev-parse", "HEAD"]);
+
+    env.write(
+        "kazix.pkl",
+        r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+
+release {
+  mode = "deterministic"
+}
+"#,
+    );
+    env.commit_all("fix config");
+
+    let refused = env.kazix(&["github", "release"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let out = String::from_utf8_lossy(&refused.stdout);
+    assert!(
+        out.contains(&format!("failed to load config at {broken_sha}")),
+        "expected SHA-bearing historical config error, got: {out}"
+    );
+}

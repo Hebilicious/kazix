@@ -967,6 +967,7 @@ release { mode = "deterministic" }
 packages {
   ["a"] = module.npmPackage("packages/a")
   ["b"] = module.npmPackage("packages/b")
+  ["c"] = module.npmPackage("packages/c")
 }
 groups {
   ["npm"] {
@@ -980,6 +981,46 @@ release { mode = "deterministic" }
 "#,
     )
     .unwrap();
+    let complete_three = vec![
+        Change {
+            package: "a".into(),
+            version: "0.52.0".into(),
+            previous: Some("0.51.0".into()),
+            sha: "commit-52".into(),
+        },
+        Change {
+            package: "b".into(),
+            version: "0.52.0".into(),
+            previous: Some("0.51.0".into()),
+            sha: "commit-52".into(),
+        },
+        Change {
+            package: "c".into(),
+            version: "0.52.0".into(),
+            previous: Some("0.51.0".into()),
+            sha: "commit-52".into(),
+        },
+    ];
+    let left_group_targets =
+        plan_with_configs(&shrunk_head_cfg, &complete_three, |sha| match sha {
+            "commit-52" => Some(&historical_partial_cfg),
+            _ => Some(&shrunk_head_cfg),
+        })
+        .unwrap();
+    let group_target = left_group_targets
+        .iter()
+        .find(|t| t.publication.kind == Kind::Group)
+        .unwrap();
+    assert_eq!(group_target.publication.tag, "npm/v0.52.0");
+    assert_eq!(
+        group_target.publication.packages,
+        vec![
+            ("a".into(), "0.52.0".into()),
+            ("b".into(), "0.52.0".into()),
+            ("c".into(), "0.52.0".into()),
+        ]
+    );
+
     let err = plan_with_configs(&shrunk_head_cfg, &changes[..2], |sha| match sha {
         "commit-52" => Some(&historical_partial_cfg),
         _ => Some(&shrunk_head_cfg),
@@ -1013,4 +1054,21 @@ release { mode = "deterministic" }
     .unwrap();
     assert_eq!(renamed_targets.len(), 1);
     assert_eq!(renamed_targets[0].publication.tag, "npm/v0.52.0");
+
+    let no_group_cfg = eval_pkl_source(
+        r#"amends "kazix:/Kazix.pkl"
+packages {
+  ["a"] = module.npmPackage("packages/a")
+  ["b"] = module.npmPackage("packages/b")
+}
+release { mode = "deterministic" }
+"#,
+    )
+    .unwrap();
+    let pre_group_targets = plan_with_configs(&shrunk_head_cfg, &changes[..1], |sha| match sha {
+        "commit-52" => Some(&no_group_cfg),
+        _ => Some(&shrunk_head_cfg),
+    })
+    .unwrap();
+    assert!(pre_group_targets.is_empty());
 }

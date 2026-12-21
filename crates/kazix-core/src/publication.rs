@@ -1,7 +1,7 @@
 //! Publication identity and grouping are independent of the GitHub transport.
 
 use crate::blocks::compare_versions;
-use crate::config::{Config, Publish, VersionGroupMode};
+use crate::config::{Config, Publish, VersionGroupConfig, VersionGroupMode};
 use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,16 @@ impl Target {
             .collect::<Vec<_>>()
             .join("\n\n")
     }
+}
+
+fn historical_group<'a>(
+    cfg: &'a Config,
+    name: &str,
+    current: &VersionGroupConfig,
+) -> Option<&'a VersionGroupConfig> {
+    cfg.groups
+        .get(name)
+        .or_else(|| cfg.groups.values().find(|old| old.tag == current.tag))
 }
 
 pub fn plan(config: &Config, changes: &[Change]) -> Result<Vec<Target>, String> {
@@ -158,21 +168,25 @@ pub fn plan_with_configs<'a>(
         }
         for (sha, members) in batches {
             let (mode, expected_packages, members): (VersionGroupMode, Vec<&str>, Vec<usize>) =
-                match config_at_sha(sha).and_then(|cfg| cfg.groups.get(name)) {
-                    Some(g_at_sha) => {
-                        let expected: Vec<&str> =
-                            g_at_sha.packages.iter().map(String::as_str).collect();
-                        let filtered: Vec<usize> = expected
-                            .iter()
-                            .flat_map(|&pkg| {
-                                members
-                                    .iter()
-                                    .copied()
-                                    .filter(move |&i| changes[i].package == pkg)
-                            })
-                            .collect();
-                        (g_at_sha.mode, expected, filtered)
-                    }
+                match config_at_sha(sha) {
+                    Some(cfg_at_sha) => match historical_group(cfg_at_sha, name, g) {
+                        Some(g_at_sha) => {
+                            let expected: Vec<&str> =
+                                g_at_sha.packages.iter().map(String::as_str).collect();
+                            let filtered: Vec<usize> = expected
+                                .iter()
+                                .flat_map(|&pkg| {
+                                    changes
+                                        .iter()
+                                        .enumerate()
+                                        .filter(move |(_, c)| c.sha == sha && c.package == pkg)
+                                        .map(|(i, _)| i)
+                                })
+                                .collect();
+                            (g_at_sha.mode, expected, filtered)
+                        }
+                        None => continue,
+                    },
                     None => (
                         g.mode,
                         g.packages.iter().map(String::as_str).collect(),
