@@ -1,6 +1,6 @@
 {
   "name": "@kazix/core",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "description": "Pure-WASM JavaScript and TypeScript bindings for kazix-core, including offline kazix.pkl evaluation with zero native pkl binary and zero network fetches.",
   "license": "MIT",
   "type": "module",
