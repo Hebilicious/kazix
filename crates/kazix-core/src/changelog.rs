@@ -120,6 +120,8 @@ pub struct NoteMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_breaking: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
@@ -165,7 +167,7 @@ const NOTE_ITEM_SCHEMA: TemplateSchema = TemplateSchema {
         "links",
         "entry",
     ],
-    flags: &[],
+    flags: &["breaking"],
     lists: &[],
 };
 
@@ -661,6 +663,7 @@ fn format_note_parts(
     note: &Note,
     meta: Option<&NoteMetadata>,
     repo_url: Option<&str>,
+    breaking: bool,
 ) -> RenderedNoteParts {
     let commit = meta
         .and_then(|m| m.commit.as_deref())
@@ -703,7 +706,8 @@ fn format_note_parts(
     }
     let links = (!link_parts.is_empty()).then(|| link_parts.join(", "));
 
-    let mut entry = format!("- {}", note.summary.trim());
+    let marker = if breaking { "**Breaking** · " } else { "" };
+    let mut entry = format!("- {marker}{}", note.summary.trim());
     if let Some(ref rendered_links) = links {
         entry.push_str(&format!(" ({rendered_links})"));
     }
@@ -837,8 +841,13 @@ pub fn render_deterministic_section_with_options(
         if meta.is_some_and(|m| m.hidden) {
             continue;
         }
-        let parts = format_note_parts(note, meta, repo_url.as_deref());
-        let ctx = note_item_context(note, &parts);
+        let breaking = meta.and_then(|m| m.commit_breaking).unwrap_or_else(|| {
+            note.changes.iter().any(|(package, level)| {
+                (input.package.is_empty() || package == input.package) && *level == BumpLevel::Major
+            })
+        });
+        let parts = format_note_parts(note, meta, repo_url.as_deref(), breaking);
+        let ctx = note_item_context(note, &parts).flag("breaking", breaking);
         let pair = (parts.entry, parts.has_details);
         all_note_ctxs.push(ctx.clone());
         let custom_section = meta.and_then(|m| m.section.as_deref());
@@ -877,7 +886,7 @@ pub fn render_deterministic_section_with_options(
     }
     for note in input.internal_notes {
         let meta = input.metadata.note_metadata.get(&note.name);
-        let parts = format_note_parts(note, meta, repo_url.as_deref());
+        let parts = format_note_parts(note, meta, repo_url.as_deref(), false);
         let ctx = note_item_context(note, &parts);
         internal_entries.push((parts.entry, parts.has_details));
         internal_ctxs.push(ctx);
@@ -992,7 +1001,7 @@ pub fn render_authored_changelog_section(release: &Release, internal_notes: &[&N
         let entries: Vec<(String, bool)> = internal_notes
             .iter()
             .map(|n| {
-                let parts = format_note_parts(n, None, None);
+                let parts = format_note_parts(n, None, None, false);
                 (parts.entry, parts.has_details)
             })
             .collect();

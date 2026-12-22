@@ -172,7 +172,16 @@ Choose `authored` or `deterministic` in `release.mode` or override per package w
 | Mode | Source of truth | Outputs produced | Best for |
 | --- | --- | --- | --- |
 | `authored` | `.kazix/releases/<version>/release.md` (or `<pkg>/<version>/release.md`) | Synced `CHANGELOG.md`, media validation, optional translated `release.<lang>.md` with source fingerprints, TypeScript release modules, GitHub Release body + assets | User-facing products with rich changelogs, media, and localized release notes |
-| `deterministic` | `.kazix/notes/*.json` and `dependsOn` cascades | Generated `CHANGELOG.md` entries (`### Features`, `### Improvements`, `### Fixes`, `### Updated dependencies`, `### Internal`), consumed notes, GitHub Release notes | Libraries, CLIs, and automated `kazix-release/<base>` PRs |
+| `deterministic` | `.kazix/notes/*.json`, Conventional Commits, and `dependsOn` cascades | Generated `CHANGELOG.md` entries (`### Features`, `### Improvements`, `### Fixes`, `### Updated dependencies`, `### Internal`), consumed notes, GitHub Release notes | Libraries, CLIs, and automated `kazix-release/<base>` PRs |
+
+### Breaking changes
+
+Kazix labels each breaking entry **Breaking** in its usual section. The label appears in generated changelogs, release PRs, and GitHub releases even when `preMajor.majorAsMinor` produces a minor release.
+
+- For commits, use `!` in the header (for example, `feat(cli)!: rename call`) or a `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer. A `commitTypes` rule that only sets `bump = "major"` changes the version without adding a label.
+- For JSON notes, `"changes": {"api": "major", "cli": "patch"}` labels only the API entry, even if both packages share a fixed version.
+- In a custom changelog template, `{{default_sections}}` and `{{entry}}` include the label. To format the raw summary yourself, use `{{#breaking}}**Breaking** · {{/breaking}}{{summary}}` inside a note list. Include `{{section}}` in the PR template's `{{#packages}}` block to show those entries.
+- For authored releases, write the warning in the release body.
 
 ## Choose who publishes each release
 

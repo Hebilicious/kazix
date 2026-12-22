@@ -1,0 +1,8 @@
+{
+  "summary": "Flag breaking changes in generated changelogs, release PRs, and GitHub releases, including pre-major releases.",
+  "kind": "fix",
+  "changes": {
+    "kazix": "patch",
+    "tooling": "patch"
+  }
+}

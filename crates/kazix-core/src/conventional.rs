@@ -339,6 +339,7 @@ pub fn resolve_notes_from_commits(
                 };
                 let meta = NoteMetadata {
                     commit: Some(commit.sha.clone()),
+                    commit_breaking: Some(parsed.breaking),
                     pr: parsed.pr,
                     pr_url: None,
                     section: parsed.section,
