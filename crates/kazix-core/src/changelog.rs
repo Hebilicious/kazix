@@ -885,8 +885,12 @@ pub(crate) fn render_section(
                 )
             } else {
                 for description in descriptions {
-                    let text = description.trim();
+                    let text = description.trim_end();
                     let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+                    if first.is_empty() {
+                        breaking_entries.push((note_bullet(summary, links, Some(rest)), true));
+                        continue;
+                    }
                     let mut warning = note_bullet(first, links, None);
                     append_indented(&mut warning, rest);
                     breaking_entries.push((warning, !rest.is_empty()));

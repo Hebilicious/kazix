@@ -485,7 +485,7 @@ release {
   mode = "deterministic"
   preMajor { majorAsMinor = true }
   templates {
-    changelog = "## {{version}}\n{{#notes}}{{#breaking}}Migrate: {{/breaking}}{{summary}}{{/notes}}"
+    changelog = "## {{version}}\n{{#notes}}{{#breaking}}Migrate: {{/breaking}}{{summary}}{{/notes}}\n{{default_sections}}"
     prBody = "{{#packages}}### {{package}}\n{{section}}\n{{/packages}}"
   }
 }
@@ -510,14 +510,16 @@ release {
     )
     .unwrap();
     assert!(
-        release
-            .pr_body
-            .contains("api\n## 0.56.0\nMigrate: Rename command"),
+        release.pr_body.contains(
+            "api\n## 0.56.0\nMigrate: Rename command\n### ⚠ BREAKING CHANGES\n\n- Rename command"
+        ),
         "{}",
         release.pr_body
     );
     assert!(
-        release.pr_body.contains("cli\n## 0.56.0\nRename command"),
+        release
+            .pr_body
+            .contains("cli\n## 0.56.0\nRename command\n### Features"),
         "{}",
         release.pr_body
     );

@@ -387,6 +387,11 @@ release {
             message: "milestone: stable release".into(),
             files: vec!["packages/core/src/index.ts".into()],
         },
+        CommitRecord {
+            sha: "7777777".into(),
+            message: "fix: retire flags\n\nBREAKING CHANGE:\n- drop --fast\n- drop --safe".into(),
+            files: vec!["packages/core/src/index.ts".into()],
+        },
     ];
 
     let non_breaking =
@@ -420,7 +425,7 @@ release {
     assert!(!patch_computed.pr_body.contains("BREAKING CHANGES"));
 
     let resolved = resolve_notes_from_history(&cfg, &[], &history, &IndexMap::new()).unwrap();
-    assert_eq!(resolved.notes.len(), 5);
+    assert_eq!(resolved.notes.len(), 6);
     assert_eq!(
         resolved
             .notes
@@ -468,6 +473,10 @@ release {
     assert!(warnings.contains("- remove cache (`4444444`)"));
     assert!(warnings.contains("- use timeoutMs (#42, `5555555`)\n  Pass milliseconds."));
     assert!(warnings.contains("- drop legacy units (#42, `5555555`)"));
+    assert!(
+        warnings.contains("- retire flags (`7777777`)\n\n  - drop --fast\n  - drop --safe"),
+        "{warnings}"
+    );
     assert!(!warnings.contains("stable release"));
     assert!(!warnings.contains("rename option"));
     assert!(categories.contains("- remove cache"));
