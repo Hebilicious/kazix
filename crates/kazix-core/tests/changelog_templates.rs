@@ -468,3 +468,57 @@ release {
         "{cl}"
     );
 }
+
+#[test]
+fn breaking_note_is_package_specific_in_a_fixed_pre_major_release() {
+    let config = eval_pkl_source(
+        r###"
+amends "kazix:/Kazix.pkl"
+packages {
+  ["api"] = module.npmPackage("api")
+  ["cli"] = module.npmPackage("cli")
+}
+groups {
+  ["npm"] { mode = "fixed"; packages { "api"; "cli" } }
+}
+release {
+  mode = "deterministic"
+  preMajor { majorAsMinor = true }
+  templates {
+    changelog = "## {{version}}\n{{#notes}}{{#breaking}}Migrate: {{/breaking}}{{summary}}{{/notes}}"
+    prBody = "{{#packages}}### {{package}}\n{{section}}\n{{/packages}}"
+  }
+}
+"###,
+    )
+    .unwrap();
+    let note = kazix_core::notes::parse_note(
+        ".kazix/notes/rename.json",
+        "rename",
+        r#"{"kind":"feature","summary":"Rename command","changes":{"api":"major","cli":"patch"}}"#,
+        Some(&config),
+    )
+    .unwrap();
+    let release = kazix_core::changelog::compute_deterministic_release(
+        &config,
+        |p| {
+            p.ends_with("package.json")
+                .then(|| r#"{"version":"0.55.0"}"#.to_owned())
+        },
+        &[note],
+        "2026-12-22",
+    )
+    .unwrap();
+    assert!(
+        release
+            .pr_body
+            .contains("api\n## 0.56.0\nMigrate: Rename command"),
+        "{}",
+        release.pr_body
+    );
+    assert!(
+        release.pr_body.contains("cli\n## 0.56.0\nRename command"),
+        "{}",
+        release.pr_body
+    );
+}

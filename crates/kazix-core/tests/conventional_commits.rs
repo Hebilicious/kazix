@@ -349,6 +349,7 @@ release {
       bump = "patch"
       hide = true
     }
+    ["milestone"] { bump = "major" }
   }
 }
 "#,
@@ -373,7 +374,17 @@ release {
         },
         CommitRecord {
             sha: "4444444444444444444444444444444444444444".into(),
-            message: "perf!: breaking perf still triggers major".into(),
+            message: "perf!: remove cache".into(),
+            files: vec!["packages/core/src/index.ts".into()],
+        },
+        CommitRecord {
+            sha: "5555555".into(),
+            message: "refactor: rename option\n\nBREAKING CHANGE: use timeoutMs".into(),
+            files: vec!["packages/core/src/index.ts".into()],
+        },
+        CommitRecord {
+            sha: "6666666".into(),
+            message: "milestone: stable release".into(),
             files: vec!["packages/core/src/index.ts".into()],
         },
     ];
@@ -408,7 +419,16 @@ release {
     assert_eq!(patch_computed.plan.packages[0].next_version, "1.0.1");
 
     let resolved = resolve_notes_from_history(&cfg, &[], &history, &IndexMap::new()).unwrap();
-    assert_eq!(resolved.notes.len(), 3);
+    assert_eq!(resolved.notes.len(), 5);
+    assert_eq!(
+        resolved
+            .notes
+            .iter()
+            .find(|n| n.name == "commit:4444444")
+            .unwrap()
+            .changes["core"],
+        BumpLevel::Major
+    );
     assert!(
         resolved
             .notes
@@ -442,8 +462,14 @@ release {
             _ => None,
         })
         .unwrap();
-    assert!(changelog.contains("### Code Refactoring"));
-    assert!(changelog.contains("simplify state machine"));
-    assert!(changelog.contains("breaking perf still triggers major"));
+    let (_, refactoring) = changelog.split_once("### Code Refactoring").unwrap();
+    assert!(refactoring.contains("simplify state machine"));
+    assert!(
+        changelog.contains("- **Breaking** · remove cache"),
+        "{changelog}"
+    );
+    assert!(changelog.contains("- stable release"));
+    assert!(refactoring.contains("- **Breaking** · rename option"));
+    assert!(refactoring.contains("  BREAKING CHANGE: use timeoutMs"));
     assert!(!changelog.contains("bump internal metadata"));
 }
