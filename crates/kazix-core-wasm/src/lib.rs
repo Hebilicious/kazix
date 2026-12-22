@@ -80,6 +80,7 @@ packages { ["core"] = module.npmPackage("packages/core") }
             serde_json::json!([])
         );
         assert_eq!(value["release"]["commitTypes"], serde_json::json!({}));
+        assert_eq!(value["release"]["breakingChanges"], "section");
         assert_eq!(value["release"]["cascadeBump"], "patch");
         assert_eq!(value["release"]["prStrategy"], "combined");
         assert_eq!(value["app"]["releaseBranches"], serde_json::json!([]));

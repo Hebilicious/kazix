@@ -172,7 +172,24 @@ Choose `authored` or `deterministic` in `release.mode` or override per package w
 | Mode | Source of truth | Outputs produced | Best for |
 | --- | --- | --- | --- |
 | `authored` | `.kazix/releases/<version>/release.md` (or `<pkg>/<version>/release.md`) | Synced `CHANGELOG.md`, media validation, optional translated `release.<lang>.md` with source fingerprints, TypeScript release modules, GitHub Release body + assets | User-facing products with rich changelogs, media, and localized release notes |
-| `deterministic` | `.kazix/notes/*.json` and `dependsOn` cascades | Generated `CHANGELOG.md` entries (`### Features`, `### Improvements`, `### Fixes`, `### Updated dependencies`, `### Internal`), consumed notes, GitHub Release notes | Libraries, CLIs, and automated `kazix-release/<base>` PRs |
+| `deterministic` | `.kazix/notes/*.json`, Conventional Commits, and `dependsOn` cascades | Generated `CHANGELOG.md` entries (`### Features`, `### Improvements`, `### Fixes`, `### Updated dependencies`, `### Internal`), consumed notes, GitHub Release notes | Libraries, CLIs, and automated `kazix-release/<base>` PRs |
+
+### Breaking changes
+
+Generated changelogs, release PRs, and GitHub releases start each affected package with **⚠ BREAKING CHANGES**. Kazix lists migration instructions from each `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer there. With a header like `feat(cli)!: rename call` and no footer, it uses the summary. The summary also stays in its usual category, including custom sections.
+
+The default is `release.breakingChanges = "section"`. To show each entry once with a **Breaking** label and any footer text beneath it, set
+
+```pkl
+release {
+  breakingChanges = "inline"
+}
+```
+
+- Commits need `!` or a breaking footer. A `commitTypes` rule that only sets `bump = "major"` changes the version without declaring a break. Hidden commits stay hidden.
+- JSON notes use the original bump for each package. For example, `"changes": {"api": "major", "cli": "patch"}` warns only API readers, even in a fixed group or with `preMajor.majorAsMinor`. A single release configured with `release.package` collects warnings from all versioned packages. With `notes-or-commits`, record the break in the explicit note because it takes precedence.
+- In changelog templates, `{{default_sections}}` follows the configured layout. A standalone `{{entry}}` includes the inline label. To format the raw summary yourself, use `{{#breaking}}**Breaking** · {{/breaking}}{{summary}}` inside a note list. Include `{{section}}` in the PR template's `{{#packages}}` block to show those entries.
+- For authored releases, write the warning in the release body.
 
 ## Choose who publishes each release
 

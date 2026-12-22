@@ -468,3 +468,103 @@ release {
         "{cl}"
     );
 }
+
+#[test]
+fn breaking_note_is_package_specific_in_a_fixed_pre_major_release() {
+    let config = eval_pkl_source(
+        r###"
+amends "kazix:/Kazix.pkl"
+packages {
+  ["api"] = module.npmPackage("api")
+  ["cli"] = module.npmPackage("cli")
+}
+groups {
+  ["npm"] { mode = "fixed"; packages { "api"; "cli" } }
+}
+release {
+  mode = "deterministic"
+  preMajor { majorAsMinor = true }
+  templates {
+    changelog = "## {{version}}\n{{#notes}}{{#breaking}}Migrate: {{/breaking}}{{summary}}{{/notes}}\n{{default_sections}}"
+    prBody = "{{#packages}}### {{package}}\n{{section}}\n{{/packages}}"
+  }
+}
+"###,
+    )
+    .unwrap();
+    let note = kazix_core::notes::parse_note(
+        ".kazix/notes/rename.json",
+        "rename",
+        r#"{"kind":"feature","summary":"Rename command","changes":{"api":"major","cli":"patch"}}"#,
+        Some(&config),
+    )
+    .unwrap();
+    let release = kazix_core::changelog::compute_deterministic_release(
+        &config,
+        |p| {
+            p.ends_with("package.json")
+                .then(|| r#"{"version":"0.55.0"}"#.to_owned())
+        },
+        &[note],
+        "2026-12-22",
+    )
+    .unwrap();
+    assert!(
+        release.pr_body.contains(
+            "api\n## 0.56.0\nMigrate: Rename command\n### ⚠ BREAKING CHANGES\n\n- Rename command"
+        ),
+        "{}",
+        release.pr_body
+    );
+    assert!(
+        release
+            .pr_body
+            .contains("cli\n## 0.56.0\nRename command\n### Features"),
+        "{}",
+        release.pr_body
+    );
+}
+
+#[test]
+fn single_release_marks_breaks_in_any_versioned_package() {
+    let config = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+packages {
+  ["app"] = module.npmPackage("app")
+  ["lib"] = module.npmPackage("lib")
+  ["tools"] = module.toolingPackage(new Listing { "tools/**" })
+}
+release { `package` = "app"; mode = "deterministic"; breakingChanges = "inline" }
+"#,
+    )
+    .unwrap();
+    let notes = [
+        (
+            "remove",
+            r#"{"kind":"feature","summary":"Remove API","changes":{"lib":"major"}}"#,
+        ),
+        (
+            "tools",
+            r#"{"kind":"fix","summary":"Update tools","changes":{"app":"patch","tools":"major"}}"#,
+        ),
+    ]
+    .map(|(name, json)| kazix_core::notes::parse_note(name, name, json, Some(&config)).unwrap());
+    let release = kazix_core::changelog::compute_deterministic_release(
+        &config,
+        |p| {
+            p.ends_with("package.json")
+                .then(|| r#"{"version":"1.0.0"}"#.to_owned())
+        },
+        &notes,
+        "2026-12-22",
+    )
+    .unwrap();
+    assert!(
+        release.pr_body.contains("- **Breaking** · Remove API"),
+        "{}",
+        release.pr_body
+    );
+    assert!(release.pr_body.contains("- Update tools"));
+    assert!(!release.pr_body.contains("BREAKING CHANGES"));
+}

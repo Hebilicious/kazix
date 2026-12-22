@@ -349,6 +349,7 @@ release {
       bump = "patch"
       hide = true
     }
+    ["milestone"] { bump = "major" }
   }
 }
 "#,
@@ -373,7 +374,22 @@ release {
         },
         CommitRecord {
             sha: "4444444444444444444444444444444444444444".into(),
-            message: "perf!: breaking perf still triggers major".into(),
+            message: "perf!: remove cache".into(),
+            files: vec!["packages/core/src/index.ts".into()],
+        },
+        CommitRecord {
+            sha: "5555555".into(),
+            message: "refactor: rename option (#42)\n\nBREAKING CHANGE: use timeoutMs\nPass milliseconds.\nBREAKING-CHANGE: drop legacy units\nRefs: ABC-1".into(),
+            files: vec!["packages/core/src/index.ts".into()],
+        },
+        CommitRecord {
+            sha: "6666666".into(),
+            message: "milestone: stable release".into(),
+            files: vec!["packages/core/src/index.ts".into()],
+        },
+        CommitRecord {
+            sha: "7777777".into(),
+            message: "fix: retire flags\n\nBREAKING CHANGE:\n- drop --fast\n- drop --safe".into(),
             files: vec!["packages/core/src/index.ts".into()],
         },
     ];
@@ -406,9 +422,16 @@ release {
     )
     .unwrap();
     assert_eq!(patch_computed.plan.packages[0].next_version, "1.0.1");
+    assert!(!patch_computed.pr_body.contains("BREAKING CHANGES"));
 
     let resolved = resolve_notes_from_history(&cfg, &[], &history, &IndexMap::new()).unwrap();
-    assert_eq!(resolved.notes.len(), 3);
+    assert_eq!(resolved.notes.len(), 6);
+    assert!(
+        resolved
+            .notes
+            .iter()
+            .any(|n| n.name == "commit:4444444" && n.changes["core"] == BumpLevel::Major)
+    );
     assert!(
         resolved
             .notes
@@ -442,8 +465,22 @@ release {
             _ => None,
         })
         .unwrap();
-    assert!(changelog.contains("### Code Refactoring"));
-    assert!(changelog.contains("simplify state machine"));
-    assert!(changelog.contains("breaking perf still triggers major"));
+    let (warnings, categories) = changelog.split_once("### Improvements").unwrap();
+    assert!(warnings.contains("### ⚠ BREAKING CHANGES"), "{changelog}");
+    assert!(warnings.contains("- remove cache (`4444444`)"));
+    assert!(warnings.contains("- use timeoutMs (#42, `5555555`)\n  Pass milliseconds."));
+    assert!(warnings.contains("- drop legacy units (#42, `5555555`)"));
+    assert!(
+        warnings.contains("- retire flags (`7777777`)\n\n  - drop --fast\n  - drop --safe"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("stable release"));
+    assert!(!warnings.contains("rename option"));
+    assert!(categories.contains("- remove cache"));
+    assert!(categories.contains("- stable release"));
+    let (_, refactoring) = categories.split_once("### Code Refactoring").unwrap();
+    assert!(refactoring.contains("simplify state machine"));
+    assert!(refactoring.contains("- rename option (#42, `5555555`)"));
+    assert!(!refactoring.contains("timeoutMs"));
     assert!(!changelog.contains("bump internal metadata"));
 }

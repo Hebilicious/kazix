@@ -90,6 +90,16 @@ pub enum ReleaseSource {
 }
 
 #[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum BreakingChanges {
+    #[default]
+    Section,
+    Inline,
+}
+
+#[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "kebab-case")]
@@ -298,6 +308,8 @@ pub struct ReleaseConfig {
     pub mode: Option<ReleaseMode>,
     #[serde(default)]
     pub source: ReleaseSource,
+    #[serde(default)]
+    pub breaking_changes: BreakingChanges,
     #[serde(default)]
     pub commit_types: IndexMap<String, CommitTypeRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
