@@ -176,11 +176,19 @@ Choose `authored` or `deterministic` in `release.mode` or override per package w
 
 ### Breaking changes
 
-Kazix labels each breaking entry **Breaking** in its usual section. The label appears in generated changelogs, release PRs, and GitHub releases even when `preMajor.majorAsMinor` produces a minor release.
+Generated changelogs, release PRs, and GitHub releases start each affected package with **⚠ BREAKING CHANGES**. Kazix lists migration instructions from each `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer there. With a header like `feat(cli)!: rename call` and no footer, it uses the summary. The summary also stays in its usual category, including custom sections.
 
-- For commits, use `!` in the header (for example, `feat(cli)!: rename call`) or a `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer. A `commitTypes` rule that only sets `bump = "major"` changes the version without adding a label.
-- For JSON notes, `"changes": {"api": "major", "cli": "patch"}` labels only the API entry, even if both packages share a fixed version. A single release configured with `release.package` collects warnings from all versioned packages. With `notes-or-commits`, explicit notes still take precedence, so record the break in the note.
-- In a custom changelog template, `{{default_sections}}` and `{{entry}}` include the label. To format the raw summary yourself, use `{{#breaking}}**Breaking** · {{/breaking}}{{summary}}` inside a note list. Include `{{section}}` in the PR template's `{{#packages}}` block to show those entries.
+The default is `release.breakingChanges = "section"`. To show each entry once with a **Breaking** label and any footer text beneath it, set
+
+```pkl
+release {
+  breakingChanges = "inline"
+}
+```
+
+- Commits need `!` or a breaking footer. A `commitTypes` rule that only sets `bump = "major"` changes the version without declaring a break. Hidden commits stay hidden.
+- JSON notes use the original bump for each package. For example, `"changes": {"api": "major", "cli": "patch"}` warns only API readers, even in a fixed group or with `preMajor.majorAsMinor`. A single release configured with `release.package` collects warnings from all versioned packages. With `notes-or-commits`, record the break in the explicit note because it takes precedence.
+- In changelog templates, `{{default_sections}}` follows the configured layout. A standalone `{{entry}}` includes the inline label. To format the raw summary yourself, use `{{#breaking}}**Breaking** · {{/breaking}}{{summary}}` inside a note list. Include `{{section}}` in the PR template's `{{#packages}}` block to show those entries.
 - For authored releases, write the warning in the release body.
 
 ## Choose who publishes each release

@@ -25,6 +25,8 @@ typealias VersionGroupMode = "fixed" | "linked"
 
 typealias ReleaseSource = "notes" | "commits" | "notes-or-commits"
 
+typealias BreakingChanges = "section" | "inline"
+
 typealias CommitBump = "major" | "minor" | "patch" | "none"
 
 typealias CommitNoteKind = "feature" | "improvement" | "fix" | "internal"
@@ -157,6 +159,7 @@ class ReleaseConfig {
   publish: Publish?
   mode: ReleaseMode?
   source: ReleaseSource = "notes"
+  breakingChanges: BreakingChanges = "section"
   commitTypes: Mapping<String, CommitTypeRule> = new {}
   bootstrapSha: String(matches(Regex(#"^[0-9a-fA-F]{7,40}$"#)))?
   modules: String?

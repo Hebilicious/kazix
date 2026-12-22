@@ -379,7 +379,7 @@ release {
         },
         CommitRecord {
             sha: "5555555".into(),
-            message: "refactor: rename option\n\nBREAKING CHANGE: use timeoutMs".into(),
+            message: "refactor: rename option (#42)\n\nBREAKING CHANGE: use timeoutMs\nPass milliseconds.\nBREAKING-CHANGE: drop legacy units\nRefs: ABC-1".into(),
             files: vec!["packages/core/src/index.ts".into()],
         },
         CommitRecord {
@@ -417,6 +417,7 @@ release {
     )
     .unwrap();
     assert_eq!(patch_computed.plan.packages[0].next_version, "1.0.1");
+    assert!(!patch_computed.pr_body.contains("BREAKING CHANGES"));
 
     let resolved = resolve_notes_from_history(&cfg, &[], &history, &IndexMap::new()).unwrap();
     assert_eq!(resolved.notes.len(), 5);
@@ -462,14 +463,18 @@ release {
             _ => None,
         })
         .unwrap();
-    let (_, refactoring) = changelog.split_once("### Code Refactoring").unwrap();
+    let (warnings, categories) = changelog.split_once("### Improvements").unwrap();
+    assert!(warnings.contains("### ⚠ BREAKING CHANGES"), "{changelog}");
+    assert!(warnings.contains("- remove cache (`4444444`)"));
+    assert!(warnings.contains("- use timeoutMs (#42, `5555555`)\n  Pass milliseconds."));
+    assert!(warnings.contains("- drop legacy units (#42, `5555555`)"));
+    assert!(!warnings.contains("stable release"));
+    assert!(!warnings.contains("rename option"));
+    assert!(categories.contains("- remove cache"));
+    assert!(categories.contains("- stable release"));
+    let (_, refactoring) = categories.split_once("### Code Refactoring").unwrap();
     assert!(refactoring.contains("simplify state machine"));
-    assert!(
-        changelog.contains("- **Breaking** · remove cache"),
-        "{changelog}"
-    );
-    assert!(changelog.contains("- stable release"));
-    assert!(refactoring.contains("- **Breaking** · rename option"));
-    assert!(refactoring.contains("  BREAKING CHANGE: use timeoutMs"));
+    assert!(refactoring.contains("- rename option (#42, `5555555`)"));
+    assert!(!refactoring.contains("timeoutMs"));
     assert!(!changelog.contains("bump internal metadata"));
 }

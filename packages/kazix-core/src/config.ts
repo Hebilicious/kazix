@@ -70,6 +70,11 @@ export type VersionGroupMode = "fixed" | "linked";
 export type ReleaseSource = "notes" | "commits" | "notes-or-commits";
 /**
  * This interface was referenced by `KazixConfig`'s JSON-Schema
+ * via the `definition` "BreakingChanges".
+ */
+export type BreakingChanges = "section" | "inline";
+/**
+ * This interface was referenced by `KazixConfig`'s JSON-Schema
  * via the `definition` "CommitBump".
  */
 export type CommitBump = "major" | "minor" | "patch" | "none";
@@ -154,6 +159,7 @@ export interface ReleaseConfig {
   publish?: Publish | null;
   mode?: ReleaseMode | null;
   source: ReleaseSource;
+  breakingChanges: BreakingChanges;
   commitTypes: {
     [k: string]: CommitTypeRule;
   };

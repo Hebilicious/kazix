@@ -67,6 +67,19 @@ fn strip_breaking_footer_prefix(line: &str) -> Option<&str> {
         .or_else(|| trimmed.strip_prefix("BREAKING-CHANGE:"))
 }
 
+pub(crate) fn breaking_descriptions(details: &str) -> Vec<String> {
+    let mut descriptions: Vec<String> = Vec::new();
+    for line in details.lines() {
+        if let Some(text) = strip_breaking_footer_prefix(line) {
+            descriptions.push(text.trim_start().to_owned());
+        } else if let Some(current) = descriptions.last_mut() {
+            current.push('\n');
+            current.push_str(line);
+        }
+    }
+    descriptions
+}
+
 fn is_git_trailer(line: &str) -> bool {
     if !line.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()) {
         return false;

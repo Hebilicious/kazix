@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use crate::blocks::compare_versions;
 use crate::cascade::{DependencyUpdate, ResolveOptions, resolve_bumps_with};
 use crate::config::{
-    BumpLevel, BumpTiming, Config, PrStrategy, ReleaseMode, VersionFile, VersionGroupMode,
-    combined_release_branch, package_release_branch,
+    BreakingChanges, BumpLevel, BumpTiming, Config, PrStrategy, ReleaseMode, VersionFile,
+    VersionGroupMode, combined_release_branch, package_release_branch,
 };
-use crate::conventional::is_virtual_note_name;
+use crate::conventional::{breaking_descriptions, is_virtual_note_name};
 use crate::file_commit::FileChange;
 use crate::notes::{Note, NoteDocument, NoteKind, note_path_of, serialize_note_doc};
 use crate::release::{Release, release_path_for};
@@ -649,7 +649,6 @@ where
 
 struct RenderedNoteParts {
     entry: String,
-    has_details: bool,
     details: Option<String>,
     commit: Option<String>,
     commit_short: Option<String>,
@@ -657,6 +656,28 @@ struct RenderedNoteParts {
     pr: Option<String>,
     pr_url: Option<String>,
     links: Option<String>,
+}
+
+fn note_bullet(summary: &str, links: Option<&str>, details: Option<&str>) -> String {
+    let mut entry = match links {
+        Some(links) => format!("- {summary} ({links})"),
+        None => format!("- {summary}"),
+    };
+    if let Some(body) = details {
+        entry.push('\n');
+        append_indented(&mut entry, body);
+    }
+    entry
+}
+
+fn append_indented(entry: &mut String, body: &str) {
+    for line in body.lines() {
+        entry.push('\n');
+        if !line.trim().is_empty() {
+            entry.push_str("  ");
+            entry.push_str(line);
+        }
+    }
 }
 
 fn format_note_parts(
@@ -706,37 +727,18 @@ fn format_note_parts(
     }
     let links = (!link_parts.is_empty()).then(|| link_parts.join(", "));
 
-    let marker = if breaking { "**Breaking** · " } else { "" };
-    let mut entry = format!("- {marker}{}", note.summary.trim());
-    if let Some(ref rendered_links) = links {
-        entry.push_str(&format!(" ({rendered_links})"));
-    }
-
     let details = note
         .details
         .as_deref()
         .map(|d| d.replace("\r\n", "\n"))
         .map(|d| d.trim().to_owned())
         .filter(|d| !d.is_empty());
-    let has_details = details.is_some();
-    if let Some(ref body) = details {
-        entry.push_str("\n\n");
-        let indented: Vec<String> = body
-            .split('\n')
-            .map(|line| {
-                if line.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!("  {line}")
-                }
-            })
-            .collect();
-        entry.push_str(&indented.join("\n"));
-    }
+    let marker = if breaking { "**Breaking** · " } else { "" };
+    let summary = format!("{marker}{}", note.summary.trim());
+    let entry = note_bullet(&summary, links.as_deref(), details.as_deref());
 
     RenderedNoteParts {
         entry,
-        has_details,
         details,
         commit,
         commit_short,
@@ -838,6 +840,10 @@ pub(crate) fn render_section(
         _ => None,
     };
 
+    let layout = config
+        .map(|cfg| cfg.release.breaking_changes)
+        .unwrap_or_default();
+    let mut breaking_entries = Vec::new();
     let mut feature_entries = Vec::new();
     let mut improvement_entries = Vec::new();
     let mut fix_entries = Vec::new();
@@ -862,7 +868,34 @@ pub(crate) fn render_section(
         });
         let parts = format_note_parts(note, meta, repo_url.as_deref(), breaking);
         let ctx = note_item_context(note, &parts).flag("breaking", breaking);
-        let pair = (parts.entry, parts.has_details);
+        let pair = if breaking && layout == BreakingChanges::Section {
+            let links = parts.links.as_deref();
+            let summary = note.summary.trim();
+            let descriptions = parts
+                .details
+                .as_deref()
+                .filter(|_| meta.is_some_and(|m| m.commit_breaking == Some(true)))
+                .map(breaking_descriptions)
+                .unwrap_or_default();
+            if descriptions.is_empty() {
+                breaking_entries.push((note_bullet(summary, links, None), false));
+                (
+                    note_bullet(summary, links, parts.details.as_deref()),
+                    parts.details.is_some(),
+                )
+            } else {
+                for description in descriptions {
+                    let text = description.trim();
+                    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+                    let mut warning = note_bullet(first, links, None);
+                    append_indented(&mut warning, rest);
+                    breaking_entries.push((warning, !rest.is_empty()));
+                }
+                (note_bullet(summary, links, None), false)
+            }
+        } else {
+            (parts.entry, parts.details.is_some())
+        };
         all_note_ctxs.push(ctx.clone());
         let custom_section = meta.and_then(|m| m.section.as_deref());
         if let Some(section) = custom_section {
@@ -902,7 +935,7 @@ pub(crate) fn render_section(
         let meta = input.metadata.note_metadata.get(&note.name);
         let parts = format_note_parts(note, meta, repo_url.as_deref(), false);
         let ctx = note_item_context(note, &parts);
-        internal_entries.push((parts.entry, parts.has_details));
+        internal_entries.push((parts.entry, parts.details.is_some()));
         internal_ctxs.push(ctx);
     }
 
@@ -927,6 +960,12 @@ pub(crate) fn render_section(
     }
 
     let mut body_sections = Vec::new();
+    if !breaking_entries.is_empty() {
+        body_sections.push(format!(
+            "### ⚠ BREAKING CHANGES\n\n{}",
+            join_note_entries(&breaking_entries)
+        ));
+    }
     if !feature_entries.is_empty() {
         body_sections.push(format!(
             "### Features\n\n{}",
@@ -1016,7 +1055,7 @@ pub fn render_authored_changelog_section(release: &Release, internal_notes: &[&N
             .iter()
             .map(|n| {
                 let parts = format_note_parts(n, None, None, false);
-                (parts.entry, parts.has_details)
+                (parts.entry, parts.details.is_some())
             })
             .collect();
         out.push_str(&format!(

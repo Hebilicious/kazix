@@ -1,5 +1,5 @@
 {
-  "summary": "Flag breaking changes in generated changelogs, release PRs, and GitHub releases, including pre-major releases.",
+  "summary": "List breaking changes first in generated changelogs, release PRs, and GitHub releases. Set `release.breakingChanges = \"inline\"` to label entries in their usual sections instead.",
   "kind": "fix",
   "changes": {
     "kazix": "patch",

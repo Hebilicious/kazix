@@ -533,7 +533,7 @@ packages {
   ["lib"] = module.npmPackage("lib")
   ["tools"] = module.toolingPackage(new Listing { "tools/**" })
 }
-release { `package` = "app"; mode = "deterministic" }
+release { `package` = "app"; mode = "deterministic"; breakingChanges = "inline" }
 "#,
     )
     .unwrap();
@@ -564,4 +564,5 @@ release { `package` = "app"; mode = "deterministic" }
         release.pr_body
     );
     assert!(release.pr_body.contains("- Update tools"));
+    assert!(!release.pr_body.contains("BREAKING CHANGES"));
 }
