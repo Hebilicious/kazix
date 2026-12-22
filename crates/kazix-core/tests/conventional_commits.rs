@@ -426,14 +426,11 @@ release {
 
     let resolved = resolve_notes_from_history(&cfg, &[], &history, &IndexMap::new()).unwrap();
     assert_eq!(resolved.notes.len(), 6);
-    assert_eq!(
+    assert!(
         resolved
             .notes
             .iter()
-            .find(|n| n.name == "commit:4444444")
-            .unwrap()
-            .changes["core"],
-        BumpLevel::Major
+            .any(|n| n.name == "commit:4444444" && n.changes["core"] == BumpLevel::Major)
     );
     assert!(
         resolved
