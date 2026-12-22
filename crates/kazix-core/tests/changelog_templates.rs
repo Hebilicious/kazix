@@ -522,3 +522,46 @@ release {
         release.pr_body
     );
 }
+
+#[test]
+fn single_release_marks_breaks_in_any_versioned_package() {
+    let config = eval_pkl_source(
+        r#"
+amends "kazix:/Kazix.pkl"
+packages {
+  ["app"] = module.npmPackage("app")
+  ["lib"] = module.npmPackage("lib")
+  ["tools"] = module.toolingPackage(new Listing { "tools/**" })
+}
+release { `package` = "app"; mode = "deterministic" }
+"#,
+    )
+    .unwrap();
+    let notes = [
+        (
+            "remove",
+            r#"{"kind":"feature","summary":"Remove API","changes":{"lib":"major"}}"#,
+        ),
+        (
+            "tools",
+            r#"{"kind":"fix","summary":"Update tools","changes":{"app":"patch","tools":"major"}}"#,
+        ),
+    ]
+    .map(|(name, json)| kazix_core::notes::parse_note(name, name, json, Some(&config)).unwrap());
+    let release = kazix_core::changelog::compute_deterministic_release(
+        &config,
+        |p| {
+            p.ends_with("package.json")
+                .then(|| r#"{"version":"1.0.0"}"#.to_owned())
+        },
+        &notes,
+        "2026-12-22",
+    )
+    .unwrap();
+    assert!(
+        release.pr_body.contains("- **Breaking** · Remove API"),
+        "{}",
+        release.pr_body
+    );
+    assert!(release.pr_body.contains("- Update tools"));
+}

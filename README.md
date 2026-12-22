@@ -179,7 +179,7 @@ Choose `authored` or `deterministic` in `release.mode` or override per package w
 Kazix labels each breaking entry **Breaking** in its usual section. The label appears in generated changelogs, release PRs, and GitHub releases even when `preMajor.majorAsMinor` produces a minor release.
 
 - For commits, use `!` in the header (for example, `feat(cli)!: rename call`) or a `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer. A `commitTypes` rule that only sets `bump = "major"` changes the version without adding a label.
-- For JSON notes, `"changes": {"api": "major", "cli": "patch"}` labels only the API entry, even if both packages share a fixed version.
+- For JSON notes, `"changes": {"api": "major", "cli": "patch"}` labels only the API entry, even if both packages share a fixed version. A single release configured with `release.package` collects warnings from all versioned packages. With `notes-or-commits`, explicit notes still take precedence, so record the break in the note.
 - In a custom changelog template, `{{default_sections}}` and `{{entry}}` include the label. To format the raw summary yourself, use `{{#breaking}}**Breaking** · {{/breaking}}{{summary}}` inside a note list. Include `{{section}}` in the PR template's `{{#packages}}` block to show those entries.
 - For authored releases, write the warning in the release body.
 

@@ -9,8 +9,8 @@ use crate::app_module_files::{AppModuleReading, app_module_changes, read_app_mod
 use crate::cascade::DependencyUpdate;
 use crate::changelog::{
     DeterministicSectionInput, ReleasePlanOptions, compute_deterministic_release_full,
-    internal_notes_carrier, plan_release_with, render_authored_changelog_section,
-    render_deterministic_section_with_options, resolve_display_names, upsert_changelog,
+    internal_notes_carrier, plan_release_with, render_authored_changelog_section, render_section,
+    resolve_display_names, upsert_changelog,
 };
 use crate::config::{BumpTiming, ReleaseMode, ReleaseSource, directory_of};
 use crate::file_commit::{FileChange, commit_files};
@@ -306,7 +306,7 @@ pub fn accept_release_with(
                         })
                     })
                     .collect();
-                match render_deterministic_section_with_options(&DeterministicSectionInput {
+                let input = DeterministicSectionInput {
                     package: &pkg_plan.package,
                     display_name,
                     version: &pkg_plan.next_version,
@@ -319,7 +319,8 @@ pub fn accept_release_with(
                     display_names: &display_names,
                     metadata: &metadata,
                     template: changelog_template,
-                }) {
+                };
+                match render_section(&input, Some(&config)) {
                     Ok(rendered) => rendered,
                     Err(err) => return Refusable::Refused(vec![err]),
                 }

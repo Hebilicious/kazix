@@ -807,6 +807,20 @@ pub fn render_deterministic_section(
 pub fn render_deterministic_section_with_options(
     input: &DeterministicSectionInput<'_>,
 ) -> Result<String, String> {
+    render_section(input, None)
+}
+
+pub(crate) fn render_section(
+    input: &DeterministicSectionInput<'_>,
+    config: Option<&Config>,
+) -> Result<String, String> {
+    let includes_package = |package: &str| match config {
+        Some(cfg) if cfg.release.package.as_deref() == Some(input.package) => cfg
+            .packages
+            .get(package)
+            .is_some_and(|p| p.version.is_some()),
+        _ => input.package.is_empty() || package == input.package,
+    };
     let repo_url = input
         .metadata
         .repository_url
@@ -842,9 +856,9 @@ pub fn render_deterministic_section_with_options(
             continue;
         }
         let breaking = meta.and_then(|m| m.commit_breaking).unwrap_or_else(|| {
-            note.changes.iter().any(|(package, level)| {
-                (input.package.is_empty() || package == input.package) && *level == BumpLevel::Major
-            })
+            note.changes
+                .iter()
+                .any(|(package, level)| *level == BumpLevel::Major && includes_package(package))
         });
         let parts = format_note_parts(note, meta, repo_url.as_deref(), breaking);
         let ctx = note_item_context(note, &parts).flag("breaking", breaking);
@@ -1230,7 +1244,7 @@ where
         .collect();
     let pkg_internals = if is_carrier { ctx.internal_refs } else { &[] };
 
-    let section = match render_deterministic_section_with_options(&DeterministicSectionInput {
+    let input = DeterministicSectionInput {
         package: &pkg_plan.package,
         display_name,
         version: &pkg_plan.next_version,
@@ -1243,7 +1257,8 @@ where
         display_names: ctx.display_names,
         metadata: ctx.metadata,
         template: ctx.changelog_template,
-    }) {
+    };
+    let section = match render_section(&input, Some(ctx.config)) {
         Ok(rendered) => rendered,
         Err(err) => {
             problems.push(format!("release.templates.changelog: {err}"));
