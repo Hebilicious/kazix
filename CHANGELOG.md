@@ -1,5 +1,11 @@
 # kazix
 
+## 0.6.7 (2026-12-22)
+
+### Fixes
+
+- List breaking changes first in generated changelogs, release PRs, and GitHub releases. Set `release.breakingChanges = "inline"` to label entries in their usual sections instead.
+
 ## 0.6.6 (2026-12-21)
 
 ### Fixes
