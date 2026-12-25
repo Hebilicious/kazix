@@ -4335,20 +4335,21 @@ release {
 
 #[tokio::test]
 async fn rest_client_list_recent_merged_prs_and_concurrent_upserts_are_idempotent() {
-    struct FlexibleTransport {
-        recorded: Arc<Mutex<Vec<(HttpMethod, String)>>>,
+    struct StatefulTransport {
+        pulls_query_url: Arc<Mutex<Option<String>>>,
+        branch_refs: Arc<Mutex<BTreeMap<String, String>>>,
     }
-    impl HttpTransport for FlexibleTransport {
+    impl HttpTransport for StatefulTransport {
         fn send<'a>(
             &'a self,
             method: HttpMethod,
             url: &'a str,
             _bearer: Option<&'a str>,
             _accept: &'a str,
-            _json_body: Option<String>,
+            json_body: Option<String>,
         ) -> BoxFuture<'a, HttpResponse> {
-            self.recorded.lock().unwrap().push((method, url.to_owned()));
             let resp = if method == HttpMethod::Get && url.contains("/pulls?") {
+                *self.pulls_query_url.lock().unwrap() = Some(url.to_owned());
                 HttpResponse {
                     status: 200,
                     body: serde_json::json!([
@@ -4382,6 +4383,12 @@ async fn rest_client_list_recent_merged_prs_and_concurrent_upserts_are_idempoten
                     body: r#"{"message":"Reference already exists"}"#.to_owned(),
                 }
             } else if method == HttpMethod::Patch && url.contains("/git/refs/heads/") {
+                let branch = url.split("/git/refs/heads/").nth(1).unwrap().to_owned();
+                let body: serde_json::Value =
+                    serde_json::from_str(json_body.as_deref().unwrap()).unwrap();
+                assert_eq!(body["force"], true);
+                let sha = body["sha"].as_str().unwrap().to_owned();
+                self.branch_refs.lock().unwrap().insert(branch, sha);
                 HttpResponse {
                     status: 200,
                     body: r#"{"ref":"refs/heads/kazix-release/main"}"#.to_owned(),
@@ -4401,9 +4408,14 @@ async fn rest_client_list_recent_merged_prs_and_concurrent_upserts_are_idempoten
         }
     }
 
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let client = GitHubRestClient::with_transport(FlexibleTransport {
-        recorded: Arc::clone(&recorded),
+    let pulls_query_url = Arc::new(Mutex::new(None));
+    let branch_refs = Arc::new(Mutex::new(BTreeMap::from([(
+        "kazix-release/main".to_owned(),
+        "stale-sha".to_owned(),
+    )])));
+    let client = GitHubRestClient::with_transport(StatefulTransport {
+        pulls_query_url: Arc::clone(&pulls_query_url),
+        branch_refs: Arc::clone(&branch_refs),
     });
     let prs = client
         .list_recent_merged_prs(
@@ -4447,6 +4459,14 @@ async fn rest_client_list_recent_merged_prs_and_concurrent_upserts_are_idempoten
         )
         .await
         .unwrap();
+    assert_eq!(
+        branch_refs
+            .lock()
+            .unwrap()
+            .get("kazix-release/main")
+            .map(String::as_str),
+        Some("sha1")
+    );
     assert!(
         client
             .create_pr(
@@ -4465,14 +4485,11 @@ async fn rest_client_list_recent_merged_prs_and_concurrent_upserts_are_idempoten
             .is_none()
     );
 
-    let reqs = recorded.lock().unwrap();
-    let pulls_url = &reqs[0].1;
+    let pulls_url = pulls_query_url.lock().unwrap().clone().unwrap();
     assert!(pulls_url.contains("state=closed"), "{pulls_url}");
     assert!(
         pulls_url.contains("head=Hebilicious%3Akazix-release%2Frelease%2F1.x%2Fcore"),
         "{pulls_url}"
     );
     assert!(pulls_url.contains("base=release%2F1.x"), "{pulls_url}");
-    assert_eq!(reqs[1].0, HttpMethod::Post);
-    assert_eq!(reqs[2].0, HttpMethod::Patch);
 }
