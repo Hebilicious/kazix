@@ -356,8 +356,14 @@ impl GitHubClient for MockGitHub {
         owner: &str,
         repo: &str,
         req: CreatePrRequest<'_>,
-    ) -> BoxFuture<'_, PullRequestInfo> {
+    ) -> BoxFuture<'_, Option<PullRequestInfo>> {
         let mut s = self.state.lock().unwrap();
+        if s.open_prs
+            .iter()
+            .any(|(h, b, _)| h == req.head && b == req.base)
+        {
+            return Box::pin(async move { Ok(None) });
+        }
         s.pr_titles.push(req.title.to_owned());
         s.created_pr_count += 1;
         let num = s.created_pr_count as u64 + 10;
@@ -367,7 +373,7 @@ impl GitHubClient for MockGitHub {
         };
         s.open_prs
             .push((req.head.to_owned(), req.base.to_owned(), pr.clone()));
-        Box::pin(async move { Ok(pr) })
+        Box::pin(async move { Ok(Some(pr)) })
     }
 
     fn update_pr(
@@ -3675,8 +3681,13 @@ release {
 
     for sequence in [
         vec!["push_merge", "push_follow_up", "pull_request"],
+        vec!["push_follow_up", "push_merge", "pull_request"],
+        vec!["push_merge", "pull_request", "push_follow_up"],
+        vec!["push_follow_up", "pull_request", "push_merge"],
         vec!["pull_request", "push_merge", "push_follow_up"],
+        vec!["pull_request", "push_follow_up", "push_merge"],
         vec!["push_follow_up", "pull_request", "pull_request"],
+        vec!["push_merge", "push_merge", "pull_request", "pull_request"],
     ] {
         let mock = build_mock();
         let rt = AppRuntime {
@@ -3685,14 +3696,25 @@ release {
             jwks: &mock,
             now_secs: TEST_NOW_2026_10_08_UTC,
         };
+        let mut pull_request_count = 0usize;
         for step in &sequence {
             let (event, body) = match *step {
                 "push_merge" => ("push", &push_merge),
                 "push_follow_up" => ("push", &push_follow_up),
-                _ => ("pull_request", &merge_payload),
+                _ => {
+                    pull_request_count += 1;
+                    ("pull_request", &merge_payload)
+                }
             };
             let sig = sign_webhook_body(&rt.env.webhook_secret, body);
-            handle_webhook(&rt, event, &sig, body).await.unwrap();
+            let res = handle_webhook(&rt, event, &sig, body).await.unwrap();
+            if event == "pull_request" && pull_request_count > 1 {
+                assert_eq!(
+                    res.status, "updated",
+                    "redelivery with follow-up PR must not report noop: {res:?}"
+                );
+                assert_eq!(res.released, Some(false));
+            }
         }
 
         let s = mock.state.lock().unwrap();
@@ -4312,36 +4334,76 @@ release {
 }
 
 #[tokio::test]
-async fn rest_client_list_recent_merged_prs_filters_unmerged_and_encodes_refs() {
-    let url = "https://api.github.com/repos/Hebilicious/kazix/pulls?state=closed&head=Hebilicious%3Akazix-release%2Frelease%2F1.x%2Fcore&base=release%2F1.x&sort=updated&direction=desc&per_page=10";
-    let responses = BTreeMap::from([(
-        url.to_owned(),
-        HttpResponse {
-            status: 200,
-            body: serde_json::json!([
-                {
-                    "number": 15,
-                    "merged_at": null,
-                    "merge_commit_sha": "ignored-unmerged",
-                    "head": { "ref": "kazix-release/release/1.x/core", "sha": "h15" },
-                    "base": { "ref": "release/1.x", "sha": "b15" }
-                },
-                {
-                    "number": 14,
-                    "merged_at": "2026-12-25T14:43:22Z",
-                    "merge_commit_sha": "e78de10",
-                    "head": { "ref": "kazix-release/release/1.x/core", "sha": "h14" },
-                    "base": { "ref": "release/1.x", "sha": "8417afd" }
+async fn rest_client_list_recent_merged_prs_and_concurrent_upserts_are_idempotent() {
+    struct FlexibleTransport {
+        recorded: Arc<Mutex<Vec<(HttpMethod, String)>>>,
+    }
+    impl HttpTransport for FlexibleTransport {
+        fn send<'a>(
+            &'a self,
+            method: HttpMethod,
+            url: &'a str,
+            _bearer: Option<&'a str>,
+            _accept: &'a str,
+            _json_body: Option<String>,
+        ) -> BoxFuture<'a, HttpResponse> {
+            self.recorded.lock().unwrap().push((method, url.to_owned()));
+            let resp = if method == HttpMethod::Get && url.contains("/pulls?") {
+                HttpResponse {
+                    status: 200,
+                    body: serde_json::json!([
+                        {
+                            "number": 15,
+                            "merged_at": null,
+                            "merge_commit_sha": "ignored-unmerged",
+                            "head": { "ref": "kazix-release/release/1.x/core", "sha": "h15" },
+                            "base": { "ref": "release/1.x", "sha": "b15" }
+                        },
+                        {
+                            "number": 13,
+                            "merged_at": "2026-12-20T10:00:00Z",
+                            "merge_commit_sha": "older-sha",
+                            "head": { "ref": "kazix-release/release/1.x/core", "sha": "h13" },
+                            "base": { "ref": "release/1.x", "sha": "b13" }
+                        },
+                        {
+                            "number": 14,
+                            "merged_at": "2026-12-25T14:43:22Z",
+                            "merge_commit_sha": "e78de10",
+                            "head": { "ref": "kazix-release/release/1.x/core", "sha": "h14" },
+                            "base": { "ref": "release/1.x", "sha": "8417afd" }
+                        }
+                    ])
+                    .to_string(),
                 }
-            ])
-            .to_string(),
-        },
-    )]);
-    let client = GitHubRestClient::with_transport(MockHttpTransport {
-        state: Arc::new(Mutex::new(MockHttpState {
-            responses,
-            recorded: Vec::new(),
-        })),
+            } else if method == HttpMethod::Post && url.ends_with("/git/refs") {
+                HttpResponse {
+                    status: 422,
+                    body: r#"{"message":"Reference already exists"}"#.to_owned(),
+                }
+            } else if method == HttpMethod::Patch && url.contains("/git/refs/heads/") {
+                HttpResponse {
+                    status: 200,
+                    body: r#"{"ref":"refs/heads/kazix-release/main"}"#.to_owned(),
+                }
+            } else if method == HttpMethod::Post && url.ends_with("/pulls") {
+                HttpResponse {
+                    status: 422,
+                    body: r#"{"message":"Validation Failed","errors":[{"message":"A pull request already exists"}]}"#.to_owned(),
+                }
+            } else {
+                HttpResponse {
+                    status: 404,
+                    body: String::new(),
+                }
+            };
+            Box::pin(async move { Ok(resp) })
+        }
+    }
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let client = GitHubRestClient::with_transport(FlexibleTransport {
+        recorded: Arc::clone(&recorded),
     });
     let prs = client
         .list_recent_merged_prs(
@@ -4356,12 +4418,61 @@ async fn rest_client_list_recent_merged_prs_filters_unmerged_and_encodes_refs() 
         .unwrap();
     assert_eq!(
         prs,
-        vec![MergedPullRequestInfo {
-            number: 14,
-            head_ref: "kazix-release/release/1.x/core".to_owned(),
-            base_ref: "release/1.x".to_owned(),
-            base_sha: "8417afd".to_owned(),
-            merge_commit_sha: "e78de10".to_owned(),
-        }]
+        vec![
+            MergedPullRequestInfo {
+                number: 14,
+                head_ref: "kazix-release/release/1.x/core".to_owned(),
+                base_ref: "release/1.x".to_owned(),
+                base_sha: "8417afd".to_owned(),
+                merge_commit_sha: "e78de10".to_owned(),
+            },
+            MergedPullRequestInfo {
+                number: 13,
+                head_ref: "kazix-release/release/1.x/core".to_owned(),
+                base_ref: "release/1.x".to_owned(),
+                base_sha: "b13".to_owned(),
+                merge_commit_sha: "older-sha".to_owned(),
+            },
+        ]
     );
+
+    client
+        .upsert_branch_ref(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "kazix-release/main",
+            "sha1",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(
+        client
+            .create_pr(
+                "tok",
+                "Hebilicious",
+                "kazix",
+                CreatePrRequest {
+                    head: "kazix-release/main",
+                    base: "main",
+                    title: "Release 0.2.1",
+                    body: "notes",
+                },
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let reqs = recorded.lock().unwrap();
+    let pulls_url = &reqs[0].1;
+    assert!(pulls_url.contains("state=closed"), "{pulls_url}");
+    assert!(
+        pulls_url.contains("head=Hebilicious%3Akazix-release%2Frelease%2F1.x%2Fcore"),
+        "{pulls_url}"
+    );
+    assert!(pulls_url.contains("base=release%2F1.x"), "{pulls_url}");
+    assert_eq!(reqs[1].0, HttpMethod::Post);
+    assert_eq!(reqs[2].0, HttpMethod::Patch);
 }

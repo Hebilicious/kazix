@@ -317,17 +317,91 @@ fn package_release_version_paths(cfg: &Config, pkg_name: &str) -> Vec<String> {
     ver.files.iter().map(|vf| vf.path().to_owned()).collect()
 }
 
-fn read_package_release_version<F>(cfg: &Config, pkg_name: &str, mut read: F) -> Option<String>
+fn read_package_release_version_checked<F>(
+    cfg: &Config,
+    pkg_name: &str,
+    mut read: F,
+) -> Result<Option<String>, String>
 where
     F: FnMut(&str) -> Option<String>,
 {
-    let pkg = cfg.packages.get(pkg_name)?;
-    pkg.version.as_ref()?;
+    let Some(pkg) = cfg.packages.get(pkg_name) else {
+        return Ok(None);
+    };
+    if pkg.version.is_none() {
+        return Ok(None);
+    }
     if pkg.is_tag_only() {
         let cl_path = pkg.changelog.as_deref().unwrap_or("CHANGELOG.md");
-        return read(cl_path).and_then(|text| latest_changelog_version(&text));
+        return Ok(read(cl_path).and_then(|text| latest_changelog_version(&text)));
     }
-    package_version_owned(cfg, pkg_name, read).ok().flatten()
+    package_version_owned(cfg, pkg_name, read)
+}
+
+fn read_package_release_version<F>(cfg: &Config, pkg_name: &str, read: F) -> Option<String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    read_package_release_version_checked(cfg, pkg_name, read)
+        .ok()
+        .flatten()
+}
+
+enum BranchPolicyConfig {
+    Ignored(String),
+    Active(Box<Config>),
+}
+
+async fn resolve_release_branch_config(
+    github: &dyn GitHubClient,
+    read_token: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    default_branch: &str,
+    target_ref: &str,
+) -> Result<BranchPolicyConfig, AppError> {
+    let is_default_branch = branch == default_branch;
+    let policy_ref = if is_default_branch {
+        target_ref
+    } else {
+        default_branch
+    };
+    let policy_cfg = match load_repo_config(github, read_token, owner, repo, policy_ref).await? {
+        RepoConfigState::Absent => {
+            return Ok(BranchPolicyConfig::Ignored(
+                "repository has no kazix config".to_owned(),
+            ));
+        }
+        RepoConfigState::Parsed(c) => c,
+    };
+    if !policy_cfg.app.enabled || !policy_cfg.app.webhook_release_pr {
+        return Ok(BranchPolicyConfig::Ignored(
+            "app webhook automation is disabled".to_owned(),
+        ));
+    }
+    if !policy_cfg.app.is_release_branch(branch, default_branch) {
+        return Ok(BranchPolicyConfig::Ignored(format!(
+            "push to refs/heads/{branch} is not a configured release branch (default: {default_branch})"
+        )));
+    }
+    if is_default_branch {
+        return Ok(BranchPolicyConfig::Active(policy_cfg));
+    }
+    let branch_cfg = match load_repo_config(github, read_token, owner, repo, target_ref).await? {
+        RepoConfigState::Absent => {
+            return Ok(BranchPolicyConfig::Ignored(
+                "release branch has no kazix config".to_owned(),
+            ));
+        }
+        RepoConfigState::Parsed(c) => c,
+    };
+    if !branch_cfg.app.enabled || !branch_cfg.app.webhook_release_pr {
+        return Ok(BranchPolicyConfig::Ignored(
+            "app webhook automation is disabled".to_owned(),
+        ));
+    }
+    Ok(BranchPolicyConfig::Active(branch_cfg))
 }
 
 async fn load_package_version_at_ref(
@@ -431,7 +505,15 @@ async fn check_pending_untagged_releases(
             entry.insert(prs);
         }
         let merged_prs = &merged_by_head[&release_branch];
-        for merged_pr in merged_prs.iter().take(3) {
+        let prioritized = merged_prs
+            .iter()
+            .filter(|pr| pr.merge_commit_sha == ctx.base_commit.sha)
+            .chain(
+                merged_prs
+                    .iter()
+                    .filter(|pr| pr.merge_commit_sha != ctx.base_commit.sha),
+            );
+        for merged_pr in prioritized {
             let merged_ver = load_package_version_at_ref(
                 rt,
                 ctx,
@@ -842,7 +924,8 @@ async fn reconcile_release_prs_for_branch(
                     .await?
             }
             None => {
-                rt.github
+                match rt
+                    .github
                     .create_pr(
                         &token,
                         ctx.owner,
@@ -855,6 +938,37 @@ async fn reconcile_release_prs_for_branch(
                         },
                     )
                     .await?
+                {
+                    Some(created) => created,
+                    None => {
+                        let existing = rt
+                            .github
+                            .find_open_pr(
+                                &token,
+                                ctx.owner,
+                                ctx.repo,
+                                ctx.owner,
+                                &release_branch,
+                                ctx.branch,
+                            )
+                            .await?
+                            .ok_or_else(|| {
+                                AppError::Upstream(format!(
+                                    "cannot locate concurrently created release PR for {release_branch}"
+                                ))
+                            })?;
+                        rt.github
+                            .update_pr(
+                                &token,
+                                ctx.owner,
+                                ctx.repo,
+                                existing.number,
+                                &computed.pr_title,
+                                &computed.pr_body,
+                            )
+                            .await?
+                    }
+                }
             }
         };
 
@@ -926,57 +1040,19 @@ async fn handle_push_payload(
         )
         .await?;
 
-    let is_default_branch = pushed_branch == payload.repository.default_branch;
-    let policy_ref = if is_default_branch {
-        payload.after.as_str()
-    } else {
-        payload.repository.default_branch.as_str()
-    };
-    let policy_cfg = match load_repo_config(rt.github, &read_token, owner, repo, policy_ref).await?
+    let initial_cfg = match resolve_release_branch_config(
+        rt.github,
+        &read_token,
+        owner,
+        repo,
+        pushed_branch,
+        &payload.repository.default_branch,
+        &payload.after,
+    )
+    .await?
     {
-        RepoConfigState::Absent => {
-            return Ok(skipped_webhook("ignored", "repository has no kazix config"));
-        }
-        RepoConfigState::Parsed(c) => c,
-    };
-    if !policy_cfg.app.enabled || !policy_cfg.app.webhook_release_pr {
-        return Ok(skipped_webhook(
-            "ignored",
-            "app webhook automation is disabled",
-        ));
-    }
-    if !policy_cfg
-        .app
-        .is_release_branch(pushed_branch, &payload.repository.default_branch)
-    {
-        return Ok(skipped_webhook(
-            "ignored",
-            &format!(
-                "push to {} is not a configured release branch (default: {})",
-                payload.git_ref, payload.repository.default_branch
-            ),
-        ));
-    }
-    let initial_cfg = if is_default_branch {
-        policy_cfg
-    } else {
-        let branch_cfg =
-            match load_repo_config(rt.github, &read_token, owner, repo, &payload.after).await? {
-                RepoConfigState::Absent => {
-                    return Ok(skipped_webhook(
-                        "ignored",
-                        "release branch has no kazix config",
-                    ));
-                }
-                RepoConfigState::Parsed(c) => c,
-            };
-        if !branch_cfg.app.enabled || !branch_cfg.app.webhook_release_pr {
-            return Ok(skipped_webhook(
-                "ignored",
-                "app webhook automation is disabled",
-            ));
-        }
-        branch_cfg
+        BranchPolicyConfig::Ignored(reason) => return Ok(skipped_webhook("ignored", &reason)),
+        BranchPolicyConfig::Active(c) => c,
     };
 
     let Some(base_commit) = rt
@@ -992,23 +1068,20 @@ async fn handle_push_payload(
     let cfg = if base_commit.sha == payload.after {
         initial_cfg
     } else {
-        let live_cfg =
-            match load_repo_config(rt.github, &read_token, owner, repo, &base_commit.sha).await? {
-                RepoConfigState::Absent => {
-                    return Ok(skipped_webhook(
-                        "ignored",
-                        "release branch has no kazix config",
-                    ));
-                }
-                RepoConfigState::Parsed(c) => c,
-            };
-        if !live_cfg.app.enabled || !live_cfg.app.webhook_release_pr {
-            return Ok(skipped_webhook(
-                "ignored",
-                "app webhook automation is disabled",
-            ));
+        match resolve_release_branch_config(
+            rt.github,
+            &read_token,
+            owner,
+            repo,
+            pushed_branch,
+            &payload.repository.default_branch,
+            &base_commit.sha,
+        )
+        .await?
+        {
+            BranchPolicyConfig::Ignored(reason) => return Ok(skipped_webhook("ignored", &reason)),
+            BranchPolicyConfig::Active(c) => c,
         }
-        live_cfg
     };
 
     let ensured_tag_shas = BTreeMap::new();
@@ -1280,21 +1353,13 @@ async fn handle_merged_release_pr(
     }
 
     let mut version_file_paths: BTreeSet<String> = BTreeSet::new();
-    for (name, pkg) in &cfg.packages {
+    for name in cfg.packages.keys() {
         if let ReleaseBranchTarget::Package(target_pkg) = release_target
             && name != target_pkg
         {
             continue;
         }
-        if let Some(ver) = &pkg.version {
-            for vf in &ver.files {
-                version_file_paths.insert(vf.path().to_owned());
-            }
-            if ver.files.is_empty() {
-                let cl_path = pkg.changelog.as_deref().unwrap_or("CHANGELOG.md");
-                version_file_paths.insert(cl_path.to_owned());
-            }
-        }
+        version_file_paths.extend(package_release_version_paths(&cfg, name));
     }
 
     let mut base_files: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -1314,39 +1379,18 @@ async fn handle_merged_release_pr(
 
     let mut previous = IndexMap::new();
     let mut bumped: IndexMap<String, String> = IndexMap::new();
-    for (name, pkg) in &cfg.packages {
+    for name in cfg.packages.keys() {
         if let ReleaseBranchTarget::Package(target_pkg) = release_target
             && name != target_pkg
         {
             continue;
         }
-        if pkg.version.is_none() {
-            continue;
-        }
-        if pkg.is_tag_only() {
-            let cl_path = pkg.changelog.as_deref().unwrap_or("CHANGELOG.md");
-            let base_ver = base_files
-                .get(cl_path)
-                .and_then(Option::as_deref)
-                .and_then(latest_changelog_version);
-            let merged_ver = merged_files
-                .get(cl_path)
-                .and_then(Option::as_deref)
-                .and_then(latest_changelog_version);
-            if let Some(next_ver) = merged_ver
-                && base_ver.as_deref() != Some(next_ver.as_str())
-            {
-                previous.insert(name.clone(), base_ver);
-                bumped.insert(name.clone(), next_ver);
-            }
-            continue;
-        }
-        let base_ver = package_version_owned(&cfg, name, |p| base_files.get(p).cloned().flatten())
-            .ok()
-            .flatten();
-        let merged_ver =
-            package_version_owned(&cfg, name, |p| merged_files.get(p).cloned().flatten())
-                .map_err(AppError::BadRequest)?;
+        let base_ver =
+            read_package_release_version(&cfg, name, |p| base_files.get(p).cloned().flatten());
+        let merged_ver = read_package_release_version_checked(&cfg, name, |p| {
+            merged_files.get(p).cloned().flatten()
+        })
+        .map_err(AppError::BadRequest)?;
         if let Some(next_ver) = merged_ver
             && base_ver.as_deref() != Some(next_ver.as_str())
         {
@@ -1563,17 +1607,25 @@ async fn handle_merged_release_pr(
     )
     .await?;
 
-    let is_noop = created_tags.is_empty();
+    let released = !created_tags.is_empty();
+    let (status, reason) = match (released, !follow_up_prs.is_empty()) {
+        (true, _) => ("released", None),
+        (false, true) => ("updated", None),
+        (false, false) => (
+            "noop",
+            Some("all tags and releases already exist".to_owned()),
+        ),
+    };
     Ok(WebhookResponse {
-        status: if is_noop { "noop" } else { "released" }.to_owned(),
-        reason: is_noop.then(|| "all tags and releases already exist".to_owned()),
+        status: status.to_owned(),
+        reason,
         pr_url: pr.html_url.clone(),
         branch: Some(pr.head.ref_name.clone()),
         bumped_packages: bumped.keys().cloned().collect(),
         prs: follow_up_prs,
         check_conclusion: None,
         comment_action: None,
-        released: Some(!is_noop),
+        released: Some(released),
         tags: created_tags,
         publications,
         packages: released_packages,
@@ -1616,42 +1668,35 @@ async fn reconcile_post_merge_release_prs(
         return Ok(Vec::new());
     }
 
-    let is_default_branch = base_branch == default_branch;
-    let live_cfg_owned = if base_commit.sha == input.target_sha {
-        None
-    } else {
-        match load_repo_config(rt.github, input.read_token, owner, repo, &base_commit.sha).await? {
-            RepoConfigState::Absent => return Ok(Vec::new()),
-            RepoConfigState::Parsed(c) => Some(c),
-        }
-    };
-    let branch_cfg = live_cfg_owned.as_deref().unwrap_or(input.target_cfg);
-    if !branch_cfg.app.enabled || !branch_cfg.app.webhook_release_pr {
-        return Ok(Vec::new());
-    }
-    if is_default_branch {
-        if !branch_cfg
-            .app
-            .is_release_branch(base_branch, default_branch)
-        {
-            return Ok(Vec::new());
-        }
-    } else {
-        let policy_cfg =
-            match load_repo_config(rt.github, input.read_token, owner, repo, default_branch).await?
-            {
-                RepoConfigState::Absent => return Ok(Vec::new()),
-                RepoConfigState::Parsed(c) => c,
-            };
-        if !policy_cfg.app.enabled
-            || !policy_cfg.app.webhook_release_pr
-            || !policy_cfg
+    let resolved_cfg_owned = if base_commit.sha == input.target_sha && base_branch == default_branch
+    {
+        if !input.target_cfg.app.enabled
+            || !input.target_cfg.app.webhook_release_pr
+            || !input
+                .target_cfg
                 .app
                 .is_release_branch(base_branch, default_branch)
         {
             return Ok(Vec::new());
         }
-    }
+        None
+    } else {
+        match resolve_release_branch_config(
+            rt.github,
+            input.read_token,
+            owner,
+            repo,
+            base_branch,
+            default_branch,
+            &base_commit.sha,
+        )
+        .await?
+        {
+            BranchPolicyConfig::Ignored(_) => return Ok(Vec::new()),
+            BranchPolicyConfig::Active(c) => Some(c),
+        }
+    };
+    let branch_cfg = resolved_cfg_owned.as_deref().unwrap_or(input.target_cfg);
 
     let ctx = BranchSyncContext {
         app_jwt: input.app_jwt,
