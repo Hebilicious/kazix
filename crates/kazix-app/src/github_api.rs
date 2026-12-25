@@ -56,6 +56,12 @@ pub struct PullRequestInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergedPullRequestInfo {
+    pub base_sha: String,
+    pub merge_commit_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoMetadata {
     pub default_branch: String,
 }
@@ -438,7 +444,7 @@ pub trait GitHubClient {
         branch: &str,
         sha: &str,
         exists: bool,
-    ) -> BoxFuture<'_, ()>;
+    ) -> BoxFuture<'_, bool>;
 
     fn find_open_pr(
         &self,
@@ -450,13 +456,23 @@ pub trait GitHubClient {
         base: &str,
     ) -> BoxFuture<'_, Option<PullRequestInfo>>;
 
+    fn list_recent_merged_prs(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        head_owner: &str,
+        head_branch: &str,
+        base: &str,
+    ) -> BoxFuture<'_, Vec<MergedPullRequestInfo>>;
+
     fn create_pr(
         &self,
         token: &str,
         owner: &str,
         repo: &str,
         pr: CreatePrRequest<'_>,
-    ) -> BoxFuture<'_, PullRequestInfo>;
+    ) -> BoxFuture<'_, Option<PullRequestInfo>>;
 
     fn update_pr(
         &self,
@@ -1248,43 +1264,34 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         branch: &str,
         sha: &str,
         exists: bool,
-    ) -> BoxFuture<'_, ()> {
+    ) -> BoxFuture<'_, bool> {
         let tok = token.to_owned();
         let owner = owner.to_owned();
         let repo = repo.to_owned();
         let branch = branch.to_owned();
         let sha = sha.to_owned();
         Box::pin(async move {
-            if exists {
-                let encoded_branch = encode_path_segments(&branch);
-                let path = format!("/repos/{owner}/{repo}/git/refs/heads/{encoded_branch}");
-                let payload = serde_json::json!({ "sha": sha, "force": true });
-                let _: (u16, Option<serde_json::Value>) = self
-                    .github_request(
-                        HttpMethod::Patch,
-                        &path,
-                        Some(&tok),
-                        "application/vnd.github+json",
-                        Some(&payload),
-                    )
-                    .await?;
-            } else {
+            if !exists {
                 let path = format!("/repos/{owner}/{repo}/git/refs");
                 let payload = serde_json::json!({
                     "ref": format!("refs/heads/{branch}"),
                     "sha": sha,
                 });
-                let _: (u16, Option<serde_json::Value>) = self
-                    .github_request(
-                        HttpMethod::Post,
-                        &path,
-                        Some(&tok),
-                        "application/vnd.github+json",
-                        Some(&payload),
-                    )
-                    .await?;
+                return Ok(self.post_idempotent(&path, &tok, &payload).await?.is_some());
             }
-            Ok(())
+            let encoded_branch = encode_path_segments(&branch);
+            let path = format!("/repos/{owner}/{repo}/git/refs/heads/{encoded_branch}");
+            let payload = serde_json::json!({ "sha": sha, "force": true });
+            let _: (u16, Option<serde_json::Value>) = self
+                .github_request(
+                    HttpMethod::Patch,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    Some(&payload),
+                )
+                .await?;
+            Ok(true)
         })
     }
 
@@ -1328,13 +1335,71 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         })
     }
 
+    fn list_recent_merged_prs(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        head_owner: &str,
+        head_branch: &str,
+        base: &str,
+    ) -> BoxFuture<'_, Vec<MergedPullRequestInfo>> {
+        let tok = token.to_owned();
+        let head_param = format!("{head_owner}:{head_branch}");
+        let encoded_head = urlencoding::encode(&head_param);
+        let encoded_base = urlencoding::encode(base);
+        let path = format!(
+            "/repos/{owner}/{repo}/pulls?state=closed&head={encoded_head}&base={encoded_base}&sort=updated&direction=desc&per_page=30"
+        );
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct PrRef {
+                sha: String,
+            }
+            #[derive(Deserialize)]
+            struct PrItem {
+                #[serde(default)]
+                merged_at: Option<String>,
+                #[serde(default)]
+                merge_commit_sha: Option<String>,
+                base: PrRef,
+            }
+            let (_, parsed): (u16, Option<Vec<PrItem>>) = self
+                .github_request::<(), Vec<PrItem>>(
+                    HttpMethod::Get,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    None,
+                )
+                .await?;
+            let mut merged: Vec<(String, MergedPullRequestInfo)> = parsed
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|p| {
+                    let merged_at = p.merged_at?;
+                    let merge_commit_sha = p.merge_commit_sha.filter(|s| !s.is_empty())?;
+                    Some((
+                        merged_at,
+                        MergedPullRequestInfo {
+                            base_sha: p.base.sha,
+                            merge_commit_sha,
+                        },
+                    ))
+                })
+                .collect();
+            merged.sort_by(|a, b| b.0.cmp(&a.0));
+            Ok(merged.into_iter().map(|(_, pr)| pr).collect())
+        })
+    }
+
     fn create_pr(
         &self,
         token: &str,
         owner: &str,
         repo: &str,
         pr: CreatePrRequest<'_>,
-    ) -> BoxFuture<'_, PullRequestInfo> {
+    ) -> BoxFuture<'_, Option<PullRequestInfo>> {
         let tok = token.to_owned();
         let path = format!("/repos/{owner}/{repo}/pulls");
         let payload = serde_json::json!({
@@ -1349,21 +1414,16 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                 number: u64,
                 html_url: String,
             }
-            let (_, parsed): (u16, Option<PrItem>) = self
-                .github_request(
-                    HttpMethod::Post,
-                    &path,
-                    Some(&tok),
-                    "application/vnd.github+json",
-                    Some(&payload),
-                )
-                .await?;
-            parsed
-                .map(|p| PullRequestInfo {
-                    number: p.number,
-                    url: p.html_url,
-                })
-                .ok_or_else(|| AppError::Upstream("create PR returned empty".to_owned()))
+            let Some(raw) = self.post_idempotent(&path, &tok, &payload).await? else {
+                return Ok(None);
+            };
+            let parsed: PrItem = serde_json::from_str(&raw).map_err(|e| {
+                AppError::Upstream(format!("failed decoding response JSON for {path}: {e}"))
+            })?;
+            Ok(Some(PullRequestInfo {
+                number: parsed.number,
+                url: parsed.html_url,
+            }))
         })
     }
 

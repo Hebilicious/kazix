@@ -16,8 +16,8 @@ use kazix_app::github_api::{
     AppEnvConfig, BoxFuture, CheckRunConclusion, CheckRunInfo, CheckRunRequest, CompareFile,
     CreatePrRequest, CreateReleaseRequest, GitCommitInfo, GitHubClient, GitHubReleaseInfo,
     GitHubRestClient, HttpMethod, HttpResponse, HttpTransport, IssueComment, JwksProvider,
-    PackageCommitQuery, PullRequestInfo, RepoMetadata, RepoTreeEntry, TreeUpdateEntry,
-    build_package_commit_query,
+    MergedPullRequestInfo, PackageCommitQuery, PullRequestInfo, RepoMetadata, RepoTreeEntry,
+    TreeUpdateEntry, build_package_commit_query,
 };
 use kazix_app::service::{
     AppRuntime, PR_CHECK_RUN_NAME, PR_STATUS_COMMENT_MARKER, WebhookResponse,
@@ -134,6 +134,7 @@ struct MockGitHubState {
     commit_messages: Vec<String>,
     pr_titles: Vec<String>,
     open_prs: Vec<(String, String, PullRequestInfo)>,
+    merged_prs: Vec<(String, String, MergedPullRequestInfo)>,
     blobs: BTreeMap<String, String>,
     last_tree_updates: Vec<TreeUpdateEntry>,
     created_pr_count: usize,
@@ -150,6 +151,8 @@ struct MockGitHubState {
     releases: BTreeMap<String, (GitHubReleaseInfo, String, String, bool)>,
     tags: Vec<String>,
     commits_by_cutoff: BTreeMap<Option<String>, Vec<CommitRecord>>,
+    advance_head_on_commit: Option<(String, String, String)>,
+    race_ref_creation: Option<(Option<String>, String)>,
 }
 
 #[derive(Clone)]
@@ -283,11 +286,32 @@ impl GitHubClient for MockGitHub {
         _tree_sha: &str,
         _parents: Vec<String>,
     ) -> BoxFuture<'_, String> {
-        self.state
-            .lock()
-            .unwrap()
-            .commit_messages
-            .push(message.to_owned());
+        let mut s = self.state.lock().unwrap();
+        s.commit_messages.push(message.to_owned());
+        if let Some((base_ref, new_base_sha, winning_rel_sha)) = s.advance_head_on_commit.take() {
+            s.branches.insert(
+                base_ref,
+                GitCommitInfo {
+                    sha: new_base_sha,
+                    tree_sha: "newer-tree".to_owned(),
+                },
+            );
+            s.branches.insert(
+                "heads/kazix-release/main".to_owned(),
+                GitCommitInfo {
+                    sha: winning_rel_sha,
+                    tree_sha: "newer-release-tree".to_owned(),
+                },
+            );
+            s.open_prs.push((
+                "kazix-release/main".to_owned(),
+                "main".to_owned(),
+                PullRequestInfo {
+                    number: 99,
+                    url: "https://github.com/Hebilicious/capnp-blood/pull/99".to_owned(),
+                },
+            ));
+        }
         Box::pin(async move { Ok("new-commit-sha".to_owned()) })
     }
 
@@ -298,17 +322,42 @@ impl GitHubClient for MockGitHub {
         _repo: &str,
         branch: &str,
         sha: &str,
-        _exists: bool,
-    ) -> BoxFuture<'_, ()> {
+        exists: bool,
+    ) -> BoxFuture<'_, bool> {
         let mut s = self.state.lock().unwrap();
+        let key = format!("heads/{branch}");
+        if !exists {
+            if let Some((new_main_sha, winner_rel_sha)) = s.race_ref_creation.take() {
+                if let Some(main_sha) = new_main_sha {
+                    s.branches.insert(
+                        "heads/main".to_owned(),
+                        GitCommitInfo {
+                            sha: main_sha,
+                            tree_sha: "newer-tree".to_owned(),
+                        },
+                    );
+                }
+                s.branches.insert(
+                    key,
+                    GitCommitInfo {
+                        sha: winner_rel_sha,
+                        tree_sha: "newer-release-tree".to_owned(),
+                    },
+                );
+                return Box::pin(async move { Ok(false) });
+            }
+            if s.branches.contains_key(&key) {
+                return Box::pin(async move { Ok(false) });
+            }
+        }
         s.branches.insert(
-            format!("heads/{branch}"),
+            key,
             GitCommitInfo {
                 sha: sha.to_owned(),
                 tree_sha: "new-tree-sha".to_owned(),
             },
         );
-        Box::pin(async move { Ok(()) })
+        Box::pin(async move { Ok(true) })
     }
 
     fn find_open_pr(
@@ -329,13 +378,32 @@ impl GitHubClient for MockGitHub {
         Box::pin(async move { Ok(found) })
     }
 
+    fn list_recent_merged_prs(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        _head_owner: &str,
+        head_branch: &str,
+        base: &str,
+    ) -> BoxFuture<'_, Vec<MergedPullRequestInfo>> {
+        let s = self.state.lock().unwrap();
+        let found = s
+            .merged_prs
+            .iter()
+            .filter(|(h, b, _)| h == head_branch && b == base)
+            .map(|(_, _, pr)| pr.clone())
+            .collect();
+        Box::pin(async move { Ok(found) })
+    }
+
     fn create_pr(
         &self,
         _token: &str,
         owner: &str,
         repo: &str,
         req: CreatePrRequest<'_>,
-    ) -> BoxFuture<'_, PullRequestInfo> {
+    ) -> BoxFuture<'_, Option<PullRequestInfo>> {
         let mut s = self.state.lock().unwrap();
         s.pr_titles.push(req.title.to_owned());
         s.created_pr_count += 1;
@@ -346,7 +414,7 @@ impl GitHubClient for MockGitHub {
         };
         s.open_prs
             .push((req.head.to_owned(), req.base.to_owned(), pr.clone()));
-        Box::pin(async move { Ok(pr) })
+        Box::pin(async move { Ok(Some(pr)) })
     }
 
     fn update_pr(
@@ -487,6 +555,9 @@ impl GitHubClient for MockGitHub {
     ) -> BoxFuture<'_, bool> {
         let mut s = self.state.lock().unwrap();
         s.created_tags.push((tag.to_owned(), sha.to_owned()));
+        if !s.tags.iter().any(|existing| existing == tag) {
+            s.tags.push(tag.to_owned());
+        }
         s.branches.insert(
             format!("tags/{tag}"),
             GitCommitInfo {
@@ -3354,4 +3425,808 @@ async fn publication_discovers_draft_beyond_first_page() {
         .unwrap();
     assert!(draft.draft);
     assert_eq!(draft.id, 123);
+}
+
+const CAPNP_CONFIG: &str = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["capnp-blood"] {
+    paths { "src/**"; "Cargo.toml" }
+    changelog = "CHANGELOG.md"
+    version {
+      bump = "release"
+      files {
+        new TomlVersionFile { path = "Cargo.toml"; table = "package"; key = "version" }
+      }
+    }
+  }
+}
+
+release {
+  `package` = "capnp-blood"
+  mode = "deterministic"
+  source = "notes-or-commits"
+  tag = "v{version}"
+  preMajor {
+    majorAsMinor = true
+  }
+}
+"#;
+
+struct MergeRaceFixture {
+    repo: &'static str,
+    branch: &'static str,
+    installation_id: u64,
+    pem: String,
+    mock: MockGitHub,
+}
+
+impl MergeRaceFixture {
+    fn new(
+        repo: &'static str,
+        branch: &'static str,
+        head_sha: &str,
+        config_pkl: &str,
+        tags: &[&str],
+        merged_pr: Option<(&str, &str, &str)>,
+    ) -> Self {
+        let mut state = MockGitHubState {
+            default_branch: "main".to_owned(),
+            installation_id: 42,
+            tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            ..Default::default()
+        };
+        if let Some((rel_branch, base_sha, merge_sha)) = merged_pr {
+            state.merged_prs.push((
+                rel_branch.to_owned(),
+                branch.to_owned(),
+                MergedPullRequestInfo {
+                    base_sha: base_sha.to_owned(),
+                    merge_commit_sha: merge_sha.to_owned(),
+                },
+            ));
+        }
+        state.branches.insert(
+            format!("heads/{branch}"),
+            GitCommitInfo {
+                sha: head_sha.to_owned(),
+                tree_sha: "head-tree".to_owned(),
+            },
+        );
+        state
+            .files
+            .insert("kazix.pkl".to_owned(), config_pkl.to_owned());
+        Self {
+            repo,
+            branch,
+            installation_id: 42,
+            pem: generate_ephemeral_rsa_keys("app-key").pkcs1_pem,
+            mock: MockGitHub {
+                state: Arc::new(Mutex::new(state)),
+                jwks: Vec::new(),
+            },
+        }
+    }
+
+    fn file(self, path: &str, content: &str) -> Self {
+        self.mock
+            .state
+            .lock()
+            .unwrap()
+            .files
+            .insert(path.to_owned(), content.to_owned());
+        self
+    }
+
+    fn ref_file(self, git_ref: &str, path: &str, content: &str) -> Self {
+        self.mock
+            .state
+            .lock()
+            .unwrap()
+            .files_by_ref
+            .insert((git_ref.to_owned(), path.to_owned()), content.to_owned());
+        self
+    }
+
+    fn commits(self, cutoff: Option<&str>, commits: &[(&str, &str, &str)]) -> Self {
+        self.mock.state.lock().unwrap().commits_by_cutoff.insert(
+            cutoff.map(str::to_owned),
+            commits
+                .iter()
+                .map(|(sha, msg, file)| CommitRecord {
+                    sha: (*sha).to_owned(),
+                    message: (*msg).to_owned(),
+                    files: vec![(*file).to_owned()],
+                })
+                .collect(),
+        );
+        self
+    }
+
+    async fn send(&self, event: &str, body: &[u8]) -> WebhookResponse {
+        let rt = AppRuntime {
+            env: test_env(&self.pem),
+            github: &self.mock,
+            jwks: &self.mock,
+            now_secs: TEST_NOW_2026_10_08_UTC,
+        };
+        let sig = sign_webhook_body(&rt.env.webhook_secret, body);
+        handle_webhook(&rt, event, &sig, body).await.unwrap()
+    }
+
+    async fn push(&self, after: &str) -> WebhookResponse {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "ref": format!("refs/heads/{}", self.branch),
+            "after": after,
+            "repository": { "name": self.repo, "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+            "installation": { "id": self.installation_id }
+        }))
+        .unwrap();
+        self.send("push", &body).await
+    }
+
+    async fn merge_pr(
+        &self,
+        number: u64,
+        head_ref: &str,
+        base_sha: &str,
+        merge_sha: &str,
+    ) -> WebhookResponse {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "action": "closed",
+            "pull_request": {
+                "number": number,
+                "html_url": format!("https://github.com/Hebilicious/{}/pull/{number}", self.repo),
+                "merged": true,
+                "merge_commit_sha": merge_sha,
+                "head": { "ref": head_ref, "sha": "release-pr-head" },
+                "base": { "ref": self.branch, "sha": base_sha }
+            },
+            "repository": { "name": self.repo, "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+            "installation": { "id": self.installation_id }
+        }))
+        .unwrap();
+        self.send("pull_request", &body).await
+    }
+}
+
+#[tokio::test]
+async fn push_before_merged_release_pr_tag_opens_no_duplicate_release_pr() {
+    let base_sha = "8417afd0d84f7617c9c45d3a7b9276dc001090ef";
+    let merge_sha = "e78de10e029319ec40d4610b81cb7b33e06dc26d";
+    let cl_0_2 = "# capnp-blood\n\n## [0.2.0](https://github.com/Hebilicious/capnp-blood/compare/v0.1.0...v0.2.0) (2026-12-25)\n\n### Features\n\n- add codegen ([#9](https://github.com/Hebilicious/capnp-blood/pull/9))\n";
+
+    for seq in [
+        vec!["push", "pr"],
+        vec!["pr", "push"],
+        vec!["push", "push", "pr", "pr"],
+        vec!["pr", "pr", "push", "push"],
+    ] {
+        let fx = MergeRaceFixture::new(
+            "capnp-blood",
+            "main",
+            merge_sha,
+            CAPNP_CONFIG,
+            &["v0.1.0"],
+            Some(("kazix-release/main", base_sha, merge_sha)),
+        )
+        .file(
+            "Cargo.toml",
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.2.0\"\n",
+        )
+        .file("CHANGELOG.md", cl_0_2)
+        .ref_file(
+            base_sha,
+            "Cargo.toml",
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.1.0\"\n",
+        )
+        .commits(
+            Some("v0.1.0"),
+            &[(base_sha, "feat: add codegen (#9)", "src/lib.rs")],
+        );
+
+        for ev in &seq {
+            let res = if *ev == "push" {
+                fx.push(merge_sha).await
+            } else {
+                fx.merge_pr(4, "kazix-release/main", base_sha, merge_sha)
+                    .await
+            };
+            assert!(res.prs.is_empty(), "{seq:?} {ev}: {res:?}");
+            if *ev == "push" {
+                assert_eq!(res.status, "noop", "{seq:?}");
+            }
+        }
+        let s = fx.mock.state.lock().unwrap();
+        assert_eq!((s.created_pr_count, s.updated_pr_count), (0, 0), "{seq:?}");
+        assert_eq!(
+            s.created_tags,
+            vec![("v0.2.0".to_owned(), merge_sha.to_owned())],
+            "{seq:?}"
+        );
+        assert!(s.releases.contains_key("v0.2.0"), "{seq:?}");
+    }
+}
+
+#[tokio::test]
+async fn post_merge_commits_get_release_pr_regardless_of_webhook_order() {
+    let base_sha = "8417afd0d84f7617c9c45d3a7b9276dc001090ef";
+    let merge_sha = "e78de10e029319ec40d4610b81cb7b33e06dc26d";
+    let follow_sha = "f1234567890abcdef1234567890abcdef1234567";
+    let cl_0_2 = "# capnp-blood\n\n## [0.2.0](https://github.com/Hebilicious/capnp-blood/compare/v0.1.0...v0.2.0) (2026-12-25)\n\n### Features\n\n- add codegen ([#9](https://github.com/Hebilicious/capnp-blood/pull/9))\n";
+
+    for seq in [
+        vec!["pm", "pf", "pr"],
+        vec!["pf", "pm", "pr"],
+        vec!["pm", "pr", "pf"],
+        vec!["pf", "pr", "pm"],
+        vec!["pr", "pm", "pf"],
+        vec!["pr", "pf", "pm"],
+        vec!["pf", "pr", "pr"],
+        vec!["pm", "pm", "pr", "pr"],
+    ] {
+        let fx = MergeRaceFixture::new(
+            "capnp-blood",
+            "main",
+            follow_sha,
+            CAPNP_CONFIG,
+            &["v0.1.0"],
+            Some(("kazix-release/main", base_sha, merge_sha)),
+        )
+        .file(
+            "Cargo.toml",
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.2.0\"\n",
+        )
+        .file("CHANGELOG.md", cl_0_2)
+        .ref_file(
+            base_sha,
+            "Cargo.toml",
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.1.0\"\n",
+        )
+        .commits(
+            Some("v0.1.0"),
+            &[
+                (follow_sha, "fix: handle empty union (#12)", "src/lib.rs"),
+                (base_sha, "feat: add codegen (#9)", "src/lib.rs"),
+            ],
+        )
+        .commits(
+            Some("v0.2.0"),
+            &[(follow_sha, "fix: handle empty union (#12)", "src/lib.rs")],
+        );
+
+        let mut pr_calls = 0usize;
+        for step in &seq {
+            let res = match *step {
+                "pm" => fx.push(merge_sha).await,
+                "pf" => fx.push(follow_sha).await,
+                _ => {
+                    pr_calls += 1;
+                    fx.merge_pr(4, "kazix-release/main", base_sha, merge_sha)
+                        .await
+                }
+            };
+            if *step == "pr" && pr_calls > 1 {
+                assert_eq!(
+                    (res.status.as_str(), res.released),
+                    ("updated", Some(false))
+                );
+            }
+        }
+        let s = fx.mock.state.lock().unwrap();
+        assert_eq!((s.open_prs.len(), s.created_pr_count), (1, 1), "{seq:?}");
+        assert_eq!(
+            s.pr_titles.last().map(String::as_str),
+            Some("Release capnp-blood 0.2.1")
+        );
+        let cl_sha = s
+            .last_tree_updates
+            .iter()
+            .find(|e| e.path == "CHANGELOG.md")
+            .and_then(|e| e.sha.as_ref())
+            .unwrap();
+        let cl = &s.blobs[cl_sha];
+        assert!(
+            cl.contains("compare/v0.2.0...v0.2.1") && cl.contains("handle empty union"),
+            "{cl}"
+        );
+        assert!(
+            !cl.split("## [0.2.0]")
+                .next()
+                .unwrap()
+                .contains("add codegen"),
+            "{cl}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn push_opens_first_release_pr_when_untagged_version_has_no_merged_release_pr() {
+    let head = "f1234567890abcdef1234567890abcdef1234567";
+    let fx = MergeRaceFixture::new("capnp-blood", "main", head, CAPNP_CONFIG, &[], None)
+        .file(
+            "Cargo.toml",
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.1.0\"\n",
+        )
+        .file(
+            "CHANGELOG.md",
+            "# capnp-blood\n\n## 0.1.0 (2026-01-01)\n\nInitial manual release.\n",
+        )
+        .commits(
+            None,
+            &[(head, "feat: first kazix feature (#1)", "src/lib.rs")],
+        );
+    let res = fx.push(head).await;
+    assert_eq!(res.status, "updated");
+    assert_eq!(
+        fx.mock.state.lock().unwrap().pr_titles,
+        vec!["Release capnp-blood 0.2.0"]
+    );
+}
+
+#[tokio::test]
+async fn webhook_merge_race_handles_groups_release_branches_and_tag_only_packages() {
+    type CommitSpec<'a> = (&'a str, &'a str, &'a str);
+    struct Case<'a> {
+        name: &'a str,
+        branch: &'a str,
+        rel_branch: &'a str,
+        cfg: &'a str,
+        tags: &'a [&'a str],
+        files: &'a [(&'a str, &'a str)],
+        base_files: &'a [(&'a str, &'a str)],
+        commits: &'a [(Option<&'a str>, &'a [CommitSpec<'a>])],
+        want_tag: &'a str,
+        want_pr_branch: Option<&'a str>,
+        want_pr_pkgs: &'a [&'a str],
+    }
+
+    let cases = [
+        Case {
+            name: "per-package release branch",
+            branch: "release/1.x",
+            rel_branch: "kazix-release/release/1.x/core",
+            cfg: r#"amends "kazix:/Kazix.pkl"
+packages { ["core"] = module.npmPackage("packages/core"); ["cli"] = module.npmPackage("packages/cli") }
+release { mode = "deterministic"; source = "commits"; prStrategy = "per-package" }
+app { releaseBranches { "main"; "release/*" } }"#,
+            tags: &["core@1.0.0", "cli@1.0.0", "core@2.0.0"],
+            files: &[
+                (
+                    "packages/core/package.json",
+                    r#"{"name":"@s/core","version":"1.0.1"}"#,
+                ),
+                (
+                    "packages/core/CHANGELOG.md",
+                    "# core\n\n## 1.0.1 (2026-10-08)\n\n### Fixes\n\n- Backport.\n",
+                ),
+                (
+                    "packages/cli/package.json",
+                    r#"{"name":"@s/cli","version":"1.0.0"}"#,
+                ),
+            ],
+            base_files: &[(
+                "packages/core/package.json",
+                r#"{"name":"@s/core","version":"1.0.0"}"#,
+            )],
+            commits: &[
+                (
+                    Some("core@2.0.0"),
+                    &[("c1", "fix(core): backport", "packages/core/src/index.ts")],
+                ),
+                (
+                    Some("cli@1.0.0"),
+                    &[("c2", "fix(cli): flag", "packages/cli/src/index.ts")],
+                ),
+            ],
+            want_tag: "core@1.0.1",
+            want_pr_branch: Some("kazix-release/release/1.x/cli"),
+            want_pr_pkgs: &["cli"],
+        },
+        Case {
+            name: "fixed group replacePackageTags",
+            branch: "main",
+            rel_branch: "kazix-release/main",
+            cfg: r#"amends "kazix:/Kazix.pkl"
+packages { ["core"] = module.npmPackage("packages/core"); ["cli"] = module.npmPackage("packages/cli") }
+groups { ["npm"] { mode = "fixed"; packages { "core"; "cli" }; tag = "npm/v{version}"; replacePackageTags = true } }
+release { mode = "deterministic"; source = "commits" }"#,
+            tags: &["npm/v1.0.0"],
+            files: &[
+                (
+                    "packages/core/package.json",
+                    r#"{"name":"@s/core","version":"1.1.0"}"#,
+                ),
+                (
+                    "packages/cli/package.json",
+                    r#"{"name":"@s/cli","version":"1.1.0"}"#,
+                ),
+                (
+                    "packages/core/CHANGELOG.md",
+                    "# core\n\n## 1.1.0 (2026-10-08)\n\n### Features\n\n- API.\n",
+                ),
+                (
+                    "packages/cli/CHANGELOG.md",
+                    "# cli\n\n## 1.1.0 (2026-10-08)\n\n### Features\n\n- Sync.\n",
+                ),
+            ],
+            base_files: &[
+                (
+                    "packages/core/package.json",
+                    r#"{"name":"@s/core","version":"1.0.0"}"#,
+                ),
+                (
+                    "packages/cli/package.json",
+                    r#"{"name":"@s/cli","version":"1.0.0"}"#,
+                ),
+            ],
+            commits: &[(
+                Some("npm/v1.0.0"),
+                &[("f1", "feat(core): API", "packages/core/src/index.ts")],
+            )],
+            want_tag: "npm/v1.1.0",
+            want_pr_branch: None,
+            want_pr_pkgs: &[],
+        },
+        Case {
+            name: "linked group with unreleased sibling",
+            branch: "main",
+            rel_branch: "kazix-release/main",
+            cfg: r#"amends "kazix:/Kazix.pkl"
+packages { ["a"] = module.npmPackage("packages/a"); ["b"] = module.npmPackage("packages/b") }
+groups { ["sdk"] { mode = "linked"; packages { "a"; "b" } } }
+release { mode = "deterministic"; source = "commits" }"#,
+            tags: &["a@1.0.0", "b@1.0.0"],
+            files: &[
+                (
+                    "packages/a/package.json",
+                    r#"{"name":"@s/a","version":"1.1.0"}"#,
+                ),
+                (
+                    "packages/a/CHANGELOG.md",
+                    "# a\n\n## 1.1.0 (2026-10-08)\n\n### Features\n\n- Add a.\n",
+                ),
+                (
+                    "packages/b/package.json",
+                    r#"{"name":"@s/b","version":"1.0.0"}"#,
+                ),
+            ],
+            base_files: &[(
+                "packages/a/package.json",
+                r#"{"name":"@s/a","version":"1.0.0"}"#,
+            )],
+            commits: &[
+                (
+                    Some("a@1.0.0"),
+                    &[("a1", "feat(a): a", "packages/a/src/index.ts")],
+                ),
+                (
+                    Some("b@1.0.0"),
+                    &[("b1", "fix(b): b", "packages/b/src/index.ts")],
+                ),
+            ],
+            want_tag: "a@1.1.0",
+            want_pr_branch: Some("kazix-release/main"),
+            want_pr_pkgs: &["b"],
+        },
+        Case {
+            name: "tag-only go module with follow-up note",
+            branch: "main",
+            rel_branch: "kazix-release/main",
+            cfg: r#"amends "kazix:/Kazix.pkl"
+packages { ["client"] = module.goModule("sdk/client") }
+release { mode = "deterministic"; source = "notes-or-commits" }"#,
+            tags: &["sdk/client/v0.4.0"],
+            files: &[
+                (
+                    "sdk/client/CHANGELOG.md",
+                    "# client\n\n## 0.5.0 (2026-10-08)\n\n### Features\n\n- Retry.\n",
+                ),
+                (
+                    ".kazix/notes/follow-up.json",
+                    r#"{"summary":"Fix timeout.","kind":"fix","changes":{"client":"patch"}}"#,
+                ),
+            ],
+            base_files: &[(
+                "sdk/client/CHANGELOG.md",
+                "# client\n\n## 0.4.0 (2026-10-01)\n\n### Features\n\n- Init.\n",
+            )],
+            commits: &[],
+            want_tag: "sdk/client/v0.5.0",
+            want_pr_branch: Some("kazix-release/main"),
+            want_pr_pkgs: &["client"],
+        },
+    ];
+
+    for c in cases {
+        let mut fx = MergeRaceFixture::new(
+            "kazix-demo",
+            c.branch,
+            "merge-sha",
+            c.cfg,
+            c.tags,
+            Some((c.rel_branch, "base-sha", "merge-sha")),
+        );
+        for (p, txt) in c.files {
+            fx = fx.file(p, txt);
+        }
+        for (p, txt) in c.base_files {
+            fx = fx.ref_file("base-sha", p, txt);
+        }
+        for (cutoff, list) in c.commits {
+            fx = fx.commits(*cutoff, list);
+        }
+
+        assert_eq!(fx.push("merge-sha").await.status, "noop", "{}", c.name);
+        assert_eq!(
+            fx.mock.state.lock().unwrap().created_pr_count,
+            0,
+            "{}",
+            c.name
+        );
+
+        let merged = fx.merge_pr(12, c.rel_branch, "base-sha", "merge-sha").await;
+        assert_eq!(merged.status, "released", "{}", c.name);
+        assert_eq!(merged.tags, vec![c.want_tag], "{}", c.name);
+        match c.want_pr_branch {
+            None => assert!(merged.prs.is_empty(), "{}", c.name),
+            Some(br) => {
+                assert_eq!(merged.prs.len(), 1, "{}", c.name);
+                assert_eq!(merged.prs[0].branch, br, "{}", c.name);
+                assert_eq!(merged.prs[0].bumped_packages, c.want_pr_pkgs, "{}", c.name);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn rest_client_list_recent_merged_prs_and_concurrent_upserts_are_idempotent() {
+    struct StatefulRestTransport {
+        refs: Arc<Mutex<BTreeMap<String, String>>>,
+        prs: Arc<Mutex<Vec<String>>>,
+        pulls_url: Arc<Mutex<String>>,
+    }
+    impl HttpTransport for StatefulRestTransport {
+        fn send<'a>(
+            &'a self,
+            method: HttpMethod,
+            url: &'a str,
+            _bearer: Option<&'a str>,
+            _accept: &'a str,
+            json_body: Option<String>,
+        ) -> BoxFuture<'a, HttpResponse> {
+            let body_json: Option<serde_json::Value> = json_body
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok());
+            let resp = match (method, url) {
+                (HttpMethod::Get, u) if u.contains("/pulls?") => {
+                    *self.pulls_url.lock().unwrap() = u.to_owned();
+                    HttpResponse {
+                        status: 200,
+                        body: serde_json::json!([
+                            { "merged_at": null, "merge_commit_sha": "ignored", "base": { "sha": "b15" } },
+                            { "merged_at": "2026-12-20T10:00:00Z", "merge_commit_sha": "older-sha", "base": { "sha": "b13" } },
+                            { "merged_at": "2026-12-25T14:43:22Z", "merge_commit_sha": "e78de10", "base": { "sha": "8417afd" } }
+                        ])
+                        .to_string(),
+                    }
+                }
+                (HttpMethod::Post, u) if u.ends_with("/git/refs") => {
+                    let v = body_json.unwrap();
+                    let r = v["ref"].as_str().unwrap().to_owned();
+                    let sha = v["sha"].as_str().unwrap().to_owned();
+                    let mut refs = self.refs.lock().unwrap();
+                    if let std::collections::btree_map::Entry::Vacant(e) = refs.entry(r) {
+                        e.insert(sha);
+                        HttpResponse {
+                            status: 201,
+                            body: "{}".to_owned(),
+                        }
+                    } else {
+                        HttpResponse {
+                            status: 422,
+                            body: r#"{"message":"Reference already exists"}"#.to_owned(),
+                        }
+                    }
+                }
+                (HttpMethod::Patch, u) if u.contains("/git/refs/heads/") => {
+                    let branch = u.split("/git/refs/").nth(1).unwrap();
+                    let sha = body_json.unwrap()["sha"].as_str().unwrap().to_owned();
+                    self.refs
+                        .lock()
+                        .unwrap()
+                        .insert(format!("refs/{branch}"), sha);
+                    HttpResponse {
+                        status: 200,
+                        body: "{}".to_owned(),
+                    }
+                }
+                (HttpMethod::Post, u) if u.ends_with("/pulls") => {
+                    let head = body_json.unwrap()["head"].as_str().unwrap().to_owned();
+                    let mut prs = self.prs.lock().unwrap();
+                    if prs.contains(&head) {
+                        HttpResponse { status: 422, body: r#"{"message":"Validation Failed","errors":[{"message":"A pull request already exists"}]}"#.to_owned() }
+                    } else {
+                        prs.push(head);
+                        HttpResponse { status: 201, body: r#"{"number":7,"html_url":"https://github.com/Hebilicious/kazix/pull/7"}"#.to_owned() }
+                    }
+                }
+                _ => HttpResponse {
+                    status: 404,
+                    body: String::new(),
+                },
+            };
+            Box::pin(async move { Ok(resp) })
+        }
+    }
+
+    let refs = Arc::new(Mutex::new(BTreeMap::from([(
+        "refs/heads/kazix-release/main".to_owned(),
+        "winner-sha".to_owned(),
+    )])));
+    let prs = Arc::new(Mutex::new(vec!["kazix-release/main".to_owned()]));
+    let pulls_url = Arc::new(Mutex::new(String::new()));
+    let client = GitHubRestClient::with_transport(StatefulRestTransport {
+        refs: Arc::clone(&refs),
+        prs: Arc::clone(&prs),
+        pulls_url: Arc::clone(&pulls_url),
+    });
+
+    let merged = client
+        .list_recent_merged_prs(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "Hebilicious",
+            "kazix-release/release/1.x/core",
+            "release/1.x",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        merged,
+        vec![
+            MergedPullRequestInfo {
+                base_sha: "8417afd".to_owned(),
+                merge_commit_sha: "e78de10".to_owned()
+            },
+            MergedPullRequestInfo {
+                base_sha: "b13".to_owned(),
+                merge_commit_sha: "older-sha".to_owned()
+            },
+        ]
+    );
+    let url = pulls_url.lock().unwrap().clone();
+    assert!(
+        url.contains("state=closed")
+            && url.contains("head=Hebilicious%3Akazix-release%2Frelease%2F1.x%2Fcore")
+            && url.contains("base=release%2F1.x"),
+        "{url}"
+    );
+
+    assert!(
+        !client
+            .upsert_branch_ref(
+                "tok",
+                "Hebilicious",
+                "kazix",
+                "kazix-release/main",
+                "stale-sha",
+                false
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        refs.lock()
+            .unwrap()
+            .get("refs/heads/kazix-release/main")
+            .map(String::as_str),
+        Some("winner-sha")
+    );
+    assert!(
+        client
+            .upsert_branch_ref(
+                "tok",
+                "Hebilicious",
+                "kazix",
+                "kazix-release/main",
+                "fresh-sha",
+                true
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        refs.lock()
+            .unwrap()
+            .get("refs/heads/kazix-release/main")
+            .map(String::as_str),
+        Some("fresh-sha")
+    );
+    assert!(
+        client
+            .create_pr(
+                "tok",
+                "Hebilicious",
+                "kazix",
+                CreatePrRequest {
+                    head: "kazix-release/main",
+                    base: "main",
+                    title: "Release 0.2.1",
+                    body: "notes"
+                }
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn stale_handler_does_not_overwrite_newer_release_branch_or_pr() {
+    let build = || {
+        MergeRaceFixture::new(
+            "capnp-blood",
+            "main",
+            "f1-sha",
+            CAPNP_CONFIG,
+            &["v0.1.0"],
+            None,
+        )
+        .file(
+            "Cargo.toml",
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.1.0\"\n",
+        )
+        .commits(
+            Some("v0.1.0"),
+            &[("f1-sha", "fix: first fix (#10)", "src/lib.rs")],
+        )
+    };
+
+    let fx1 = build();
+    fx1.mock.state.lock().unwrap().advance_head_on_commit = Some((
+        "heads/main".to_owned(),
+        "f2-sha".to_owned(),
+        "newer-release-commit".to_owned(),
+    ));
+    assert_eq!(fx1.push("f1-sha").await.status, "noop");
+    {
+        let s1 = fx1.mock.state.lock().unwrap();
+        assert_eq!(
+            s1.branches
+                .get("heads/kazix-release/main")
+                .map(|c| c.sha.as_str()),
+            Some("newer-release-commit")
+        );
+        assert_eq!((s1.created_pr_count, s1.updated_pr_count), (0, 0));
+    }
+
+    let fx2 = build();
+    fx2.mock.state.lock().unwrap().race_ref_creation =
+        Some((Some("f2-sha".to_owned()), "winner-f2-commit".to_owned()));
+    assert_eq!(fx2.push("f1-sha").await.status, "noop");
+    {
+        let s2 = fx2.mock.state.lock().unwrap();
+        assert_eq!(
+            s2.branches
+                .get("heads/kazix-release/main")
+                .map(|c| c.sha.as_str()),
+            Some("winner-f2-commit")
+        );
+        assert_eq!((s2.created_pr_count, s2.updated_pr_count), (0, 0));
+    }
+
+    let fx3 = build();
+    fx3.mock.state.lock().unwrap().race_ref_creation = Some((None, "peer-f1-commit".to_owned()));
+    assert_eq!(fx3.push("f1-sha").await.status, "updated");
+    let s3 = fx3.mock.state.lock().unwrap();
+    assert_eq!(
+        s3.branches
+            .get("heads/kazix-release/main")
+            .map(|c| c.sha.as_str()),
+        Some("new-commit-sha")
+    );
+    assert_eq!(s3.created_pr_count, 1);
 }
