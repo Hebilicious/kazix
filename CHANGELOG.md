@@ -1,5 +1,11 @@
 # kazix
 
+## 0.6.8 (2026-12-25)
+
+### Fixes
+
+- Prevent kazix-app from opening duplicate release PRs when the push webhook runs before the merged release PR webhook creates its tag, and reconcile follow-up release PRs after tagging.
+
 ## 0.6.7 (2026-12-22)
 
 ### Fixes

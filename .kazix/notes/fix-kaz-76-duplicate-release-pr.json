@@ -1,8 +1,0 @@
-{
-  "summary": "Prevent kazix-app from opening duplicate release PRs when the push webhook runs before the merged release PR webhook creates its tag, and reconcile follow-up release PRs after tagging.",
-  "kind": "fix",
-  "changes": {
-    "kazix": "patch",
-    "tooling": "patch"
-  }
-}
