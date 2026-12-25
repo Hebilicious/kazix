@@ -1,5 +1,11 @@
 # kazix
 
+## 0.6.9 (2026-12-25)
+
+### Fixes
+
+- Upgrade Cloudflare Worker SDK to worker 0.10.0 (wasm-bindgen 0.2.131) and pin worker-build@^0.10 so Worker deployments do not break on major worker-build releases.
+
 ## 0.6.8 (2026-12-25)
 
 ### Fixes
