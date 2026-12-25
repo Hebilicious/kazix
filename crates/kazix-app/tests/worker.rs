@@ -152,6 +152,7 @@ struct MockGitHubState {
     tags: Vec<String>,
     commits_by_cutoff: BTreeMap<Option<String>, Vec<CommitRecord>>,
     advance_head_on_commit: Option<(String, String, String)>,
+    race_ref_creation: Option<(Option<String>, String)>,
 }
 
 #[derive(Clone)]
@@ -325,8 +326,29 @@ impl GitHubClient for MockGitHub {
     ) -> BoxFuture<'_, bool> {
         let mut s = self.state.lock().unwrap();
         let key = format!("heads/{branch}");
-        if !exists && s.branches.contains_key(&key) {
-            return Box::pin(async move { Ok(false) });
+        if !exists {
+            if let Some((new_main_sha, winner_rel_sha)) = s.race_ref_creation.take() {
+                if let Some(main_sha) = new_main_sha {
+                    s.branches.insert(
+                        "heads/main".to_owned(),
+                        GitCommitInfo {
+                            sha: main_sha,
+                            tree_sha: "newer-tree".to_owned(),
+                        },
+                    );
+                }
+                s.branches.insert(
+                    key,
+                    GitCommitInfo {
+                        sha: winner_rel_sha,
+                        tree_sha: "newer-release-tree".to_owned(),
+                    },
+                );
+                return Box::pin(async move { Ok(false) });
+            }
+            if s.branches.contains_key(&key) {
+                return Box::pin(async move { Ok(false) });
+            }
         }
         s.branches.insert(
             key,
@@ -4144,35 +4166,67 @@ async fn rest_client_list_recent_merged_prs_and_concurrent_upserts_are_idempoten
 
 #[tokio::test]
 async fn stale_handler_does_not_overwrite_newer_release_branch_or_pr() {
-    let fx = MergeRaceFixture::new(
-        "capnp-blood",
-        "main",
-        "f1-sha",
-        CAPNP_CONFIG,
-        &["v0.1.0"],
-        None,
-    )
-    .file(
-        "Cargo.toml",
-        "[package]\nname = \"capnp-blood\"\nversion = \"0.1.0\"\n",
-    )
-    .commits(
-        Some("v0.1.0"),
-        &[("f1-sha", "fix: first fix (#10)", "src/lib.rs")],
-    );
-    fx.mock.state.lock().unwrap().advance_head_on_commit = Some((
+    let build = || {
+        MergeRaceFixture::new(
+            "capnp-blood",
+            "main",
+            "f1-sha",
+            CAPNP_CONFIG,
+            &["v0.1.0"],
+            None,
+        )
+        .file(
+            "Cargo.toml",
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.1.0\"\n",
+        )
+        .commits(
+            Some("v0.1.0"),
+            &[("f1-sha", "fix: first fix (#10)", "src/lib.rs")],
+        )
+    };
+
+    let fx1 = build();
+    fx1.mock.state.lock().unwrap().advance_head_on_commit = Some((
         "heads/main".to_owned(),
         "f2-sha".to_owned(),
         "newer-release-commit".to_owned(),
     ));
-    let res = fx.push("f1-sha").await;
-    assert_eq!(res.status, "noop", "{res:?}");
-    let s = fx.mock.state.lock().unwrap();
+    assert_eq!(fx1.push("f1-sha").await.status, "noop");
+    {
+        let s1 = fx1.mock.state.lock().unwrap();
+        assert_eq!(
+            s1.branches
+                .get("heads/kazix-release/main")
+                .map(|c| c.sha.as_str()),
+            Some("newer-release-commit")
+        );
+        assert_eq!((s1.created_pr_count, s1.updated_pr_count), (0, 0));
+    }
+
+    let fx2 = build();
+    fx2.mock.state.lock().unwrap().race_ref_creation =
+        Some((Some("f2-sha".to_owned()), "winner-f2-commit".to_owned()));
+    assert_eq!(fx2.push("f1-sha").await.status, "noop");
+    {
+        let s2 = fx2.mock.state.lock().unwrap();
+        assert_eq!(
+            s2.branches
+                .get("heads/kazix-release/main")
+                .map(|c| c.sha.as_str()),
+            Some("winner-f2-commit")
+        );
+        assert_eq!((s2.created_pr_count, s2.updated_pr_count), (0, 0));
+    }
+
+    let fx3 = build();
+    fx3.mock.state.lock().unwrap().race_ref_creation = Some((None, "peer-f1-commit".to_owned()));
+    assert_eq!(fx3.push("f1-sha").await.status, "updated");
+    let s3 = fx3.mock.state.lock().unwrap();
     assert_eq!(
-        s.branches
+        s3.branches
             .get("heads/kazix-release/main")
             .map(|c| c.sha.as_str()),
-        Some("newer-release-commit")
+        Some("new-commit-sha")
     );
-    assert_eq!((s.created_pr_count, s.updated_pr_count), (0, 0));
+    assert_eq!(s3.created_pr_count, 1);
 }

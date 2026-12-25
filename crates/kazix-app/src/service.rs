@@ -661,6 +661,9 @@ async fn reconcile_release_prs_for_branch(
             .await?;
 
         if branch_advanced(rt, &token, ctx, &base_ref).await? {
+            if !summaries.is_empty() {
+                break;
+            }
             return Ok(Err(format!(
                 "branch {pushed_branch} advanced past {head_sha}"
             )));
@@ -678,6 +681,9 @@ async fn reconcile_release_prs_for_branch(
             .await?;
         if !applied {
             if branch_advanced(rt, &token, ctx, &base_ref).await? {
+                if !summaries.is_empty() {
+                    break;
+                }
                 return Ok(Err(format!(
                     "branch {pushed_branch} advanced past {head_sha}"
                 )));
