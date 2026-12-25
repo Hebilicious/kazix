@@ -57,9 +57,6 @@ pub struct PullRequestInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergedPullRequestInfo {
-    pub number: u64,
-    pub head_ref: String,
-    pub base_ref: String,
     pub base_sha: String,
     pub merge_commit_sha: String,
 }
@@ -1359,18 +1356,14 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         Box::pin(async move {
             #[derive(Deserialize)]
             struct PrRef {
-                #[serde(rename = "ref")]
-                ref_name: String,
                 sha: String,
             }
             #[derive(Deserialize)]
             struct PrItem {
-                number: u64,
                 #[serde(default)]
                 merged_at: Option<String>,
                 #[serde(default)]
                 merge_commit_sha: Option<String>,
-                head: PrRef,
                 base: PrRef,
             }
             let (_, parsed): (u16, Option<Vec<PrItem>>) = self
@@ -1391,9 +1384,6 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                     Some((
                         merged_at,
                         MergedPullRequestInfo {
-                            number: p.number,
-                            head_ref: p.head.ref_name,
-                            base_ref: p.base.ref_name,
                             base_sha: p.base.sha,
                             merge_commit_sha,
                         },

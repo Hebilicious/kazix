@@ -282,15 +282,6 @@ struct BranchSyncContext<'a> {
     ensured_tag_shas: &'a BTreeMap<String, String>,
 }
 
-enum PendingReleaseCheck {
-    Ready,
-    AwaitingTag {
-        package: String,
-        version: String,
-        tag: String,
-    },
-}
-
 enum ReconcileOutcome {
     Noop(String),
     Updated {
@@ -441,7 +432,7 @@ async fn check_pending_untagged_releases(
     ctx: &BranchSyncContext<'_>,
     file_cache: &BTreeMap<String, Option<String>>,
     tags: &[String],
-) -> Result<PendingReleaseCheck, AppError> {
+) -> Result<Option<String>, AppError> {
     let mut candidates: Vec<(&str, String, String)> = Vec::new();
     for (pkg_name, pkg_cfg) in &ctx.cfg.packages {
         if pkg_cfg.version.is_none() {
@@ -469,7 +460,7 @@ async fn check_pending_untagged_releases(
     }
 
     if candidates.is_empty() {
-        return Ok(PendingReleaseCheck::Ready);
+        return Ok(None);
     }
 
     let (pr_read_token, _) = rt
@@ -536,55 +527,14 @@ async fn check_pending_untagged_releases(
             )
             .await?;
             if base_ver.as_deref() != Some(current_ver.as_str()) {
-                return Ok(PendingReleaseCheck::AwaitingTag {
-                    package: pkg_name.to_owned(),
-                    version: current_ver,
-                    tag: expected_tag,
-                });
+                return Ok(Some(format!(
+                    "waiting for merged release PR tag {expected_tag} ({pkg_name} {current_ver})"
+                )));
             }
         }
     }
 
-    Ok(PendingReleaseCheck::Ready)
-}
-
-fn filter_plan_tags_for_branch(
-    cfg: &Config,
-    file_cache: &BTreeMap<String, Option<String>>,
-    tags: &[String],
-) -> Vec<String> {
-    if !cfg.has_tag_only_packages() {
-        return tags.to_vec();
-    }
-    let mut caps = Vec::new();
-    for (pkg_name, pkg_cfg) in &cfg.packages {
-        if !pkg_cfg.is_tag_only() {
-            continue;
-        }
-        let Some(ver_str) =
-            read_package_release_version(cfg, pkg_name, |p| file_cache.get(p).cloned().flatten())
-        else {
-            continue;
-        };
-        let expected_tag = cfg.release_tag_for(pkg_name, &ver_str);
-        if tags.iter().any(|t| t == &expected_tag)
-            && let Ok(ver) = parse_semver(&ver_str)
-        {
-            caps.push((pkg_name.as_str(), ver));
-        }
-    }
-    if caps.is_empty() {
-        return tags.to_vec();
-    }
-    tags.iter()
-        .filter(|tag| {
-            !caps.iter().any(|(pkg_name, cap)| {
-                cfg.parse_release_tag(pkg_name, tag)
-                    .is_some_and(|parsed| parsed > *cap)
-            })
-        })
-        .cloned()
-        .collect()
+    Ok(None)
 }
 
 async fn reconcile_release_prs_for_branch(
@@ -632,25 +582,13 @@ async fn reconcile_release_prs_for_branch(
 
     let mut needed_paths: Vec<String> = Vec::new();
     let mut has_cargo = false;
-    for pkg in ctx.cfg.packages.values() {
-        if let Some(ver) = &pkg.version {
-            for vf in &ver.files {
-                if vf.path().ends_with("Cargo.toml") {
-                    has_cargo = true;
-                }
-                if !needed_paths.contains(&vf.path().to_owned()) {
-                    needed_paths.push(vf.path().to_owned());
-                }
+    for (pkg_name, pkg) in &ctx.cfg.packages {
+        for path in package_release_version_paths(ctx.cfg, pkg_name) {
+            if path.ends_with("Cargo.toml") {
+                has_cargo = true;
             }
-            if pkg.is_tag_only() {
-                let cl_path = pkg
-                    .changelog
-                    .as_deref()
-                    .unwrap_or("CHANGELOG.md")
-                    .to_owned();
-                if !needed_paths.contains(&cl_path) {
-                    needed_paths.push(cl_path);
-                }
+            if !needed_paths.contains(&path) {
+                needed_paths.push(path);
             }
         }
         if let Some(ch) = &pkg.changelog
@@ -687,15 +625,8 @@ async fn reconcile_release_prs_for_branch(
                 tags.push(tag.clone());
             }
         }
-        if let PendingReleaseCheck::AwaitingTag {
-            package,
-            version,
-            tag,
-        } = check_pending_untagged_releases(rt, ctx, &file_cache, &tags).await?
-        {
-            return Ok(ReconcileOutcome::Noop(format!(
-                "waiting for merged release PR tag {tag} ({package} {version})"
-            )));
+        if let Some(reason) = check_pending_untagged_releases(rt, ctx, &file_cache, &tags).await? {
+            return Ok(ReconcileOutcome::Noop(reason));
         }
     }
 
@@ -795,7 +726,7 @@ async fn reconcile_release_prs_for_branch(
 
     let today = format_utc_date(rt.now_secs);
     let plan_options = ReleasePlanOptions {
-        tags: filter_plan_tags_for_branch(ctx.cfg, &file_cache, &tags),
+        tags,
         ..Default::default()
     };
     let release_prs = compute_release_prs_full(
@@ -1593,19 +1524,56 @@ async fn handle_merged_release_pr(
         }
     }
 
-    let follow_up_prs = reconcile_post_merge_release_prs(
-        rt,
-        PostMergeReconcileInput {
-            app_jwt: &app_jwt,
-            installation_id,
-            read_token: &read_token,
-            payload,
-            target_sha,
-            target_cfg: &cfg,
-            ensured_tag_shas: &ensured_tag_shas,
-        },
-    )
-    .await?;
+    let base_branch = pr.base.ref_name.as_str();
+    let default_branch = payload.repository.default_branch.as_str();
+    let follow_up_prs = if let Some(base_commit) = rt
+        .github
+        .get_ref_commit(&read_token, owner, repo, &format!("heads/{base_branch}"))
+        .await?
+        && base_commit.sha != pr.base.sha
+    {
+        let resolved_cfg_owned = if base_commit.sha == target_sha && base_branch == default_branch {
+            cfg.app
+                .is_release_branch(base_branch, default_branch)
+                .then_some(None)
+        } else {
+            match resolve_release_branch_config(
+                rt.github,
+                &read_token,
+                owner,
+                repo,
+                base_branch,
+                default_branch,
+                &base_commit.sha,
+            )
+            .await?
+            {
+                BranchPolicyConfig::Ignored(_) => None,
+                BranchPolicyConfig::Active(c) => Some(Some(c)),
+            }
+        };
+        if let Some(maybe_cfg) = resolved_cfg_owned {
+            let ctx = BranchSyncContext {
+                app_jwt: &app_jwt,
+                installation_id,
+                read_token: &read_token,
+                owner,
+                repo,
+                branch: base_branch,
+                base_commit: &base_commit,
+                cfg: maybe_cfg.as_deref().unwrap_or(&cfg),
+                ensured_tag_shas: &ensured_tag_shas,
+            };
+            match reconcile_release_prs_for_branch(rt, &ctx).await? {
+                ReconcileOutcome::Noop(_) => Vec::new(),
+                ReconcileOutcome::Updated { prs, .. } => prs,
+            }
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
 
     let released = !created_tags.is_empty();
     let (status, reason) = match (released, !follow_up_prs.is_empty()) {
@@ -1630,89 +1598,6 @@ async fn handle_merged_release_pr(
         publications,
         packages: released_packages,
     })
-}
-
-struct PostMergeReconcileInput<'a> {
-    app_jwt: &'a str,
-    installation_id: u64,
-    read_token: &'a str,
-    payload: &'a PullRequestWebhookPayload,
-    target_sha: &'a str,
-    target_cfg: &'a Config,
-    ensured_tag_shas: &'a BTreeMap<String, String>,
-}
-
-async fn reconcile_post_merge_release_prs(
-    rt: &AppRuntime<'_>,
-    input: PostMergeReconcileInput<'_>,
-) -> Result<Vec<ReleasePrSummary>, AppError> {
-    let owner = &input.payload.repository.owner.login;
-    let repo = &input.payload.repository.name;
-    let pr = &input.payload.pull_request;
-    let base_branch = pr.base.ref_name.as_str();
-    let default_branch = input.payload.repository.default_branch.as_str();
-
-    let Some(base_commit) = rt
-        .github
-        .get_ref_commit(
-            input.read_token,
-            owner,
-            repo,
-            &format!("heads/{base_branch}"),
-        )
-        .await?
-    else {
-        return Ok(Vec::new());
-    };
-    if base_commit.sha == pr.base.sha {
-        return Ok(Vec::new());
-    }
-
-    let resolved_cfg_owned = if base_commit.sha == input.target_sha && base_branch == default_branch
-    {
-        if !input.target_cfg.app.enabled
-            || !input.target_cfg.app.webhook_release_pr
-            || !input
-                .target_cfg
-                .app
-                .is_release_branch(base_branch, default_branch)
-        {
-            return Ok(Vec::new());
-        }
-        None
-    } else {
-        match resolve_release_branch_config(
-            rt.github,
-            input.read_token,
-            owner,
-            repo,
-            base_branch,
-            default_branch,
-            &base_commit.sha,
-        )
-        .await?
-        {
-            BranchPolicyConfig::Ignored(_) => return Ok(Vec::new()),
-            BranchPolicyConfig::Active(c) => Some(c),
-        }
-    };
-    let branch_cfg = resolved_cfg_owned.as_deref().unwrap_or(input.target_cfg);
-
-    let ctx = BranchSyncContext {
-        app_jwt: input.app_jwt,
-        installation_id: input.installation_id,
-        read_token: input.read_token,
-        owner,
-        repo,
-        branch: base_branch,
-        base_commit: &base_commit,
-        cfg: branch_cfg,
-        ensured_tag_shas: input.ensured_tag_shas,
-    };
-    match reconcile_release_prs_for_branch(rt, &ctx).await? {
-        ReconcileOutcome::Noop(_) => Ok(Vec::new()),
-        ReconcileOutcome::Updated { prs, .. } => Ok(prs),
-    }
 }
 
 fn pr_skip_reason(cfg: &Config, pr: &WebhookPullRequest) -> Option<String> {
