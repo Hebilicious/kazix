@@ -1499,7 +1499,7 @@ dependencies = [
 
 [[package]]
 name = "kazix-app"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -1520,7 +1520,7 @@ dependencies = [
 
 [[package]]
 name = "kazix-cli"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "acid-cat-core",
  "base64 0.23.1",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "kazix-core"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "cucumber",
  "hex",
@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "kazix-core-wasm"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "kazix-core",
  "serde_json",
