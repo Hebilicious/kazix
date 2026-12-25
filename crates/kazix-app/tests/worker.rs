@@ -16,8 +16,8 @@ use kazix_app::github_api::{
     AppEnvConfig, BoxFuture, CheckRunConclusion, CheckRunInfo, CheckRunRequest, CompareFile,
     CreatePrRequest, CreateReleaseRequest, GitCommitInfo, GitHubClient, GitHubReleaseInfo,
     GitHubRestClient, HttpMethod, HttpResponse, HttpTransport, IssueComment, JwksProvider,
-    PackageCommitQuery, PullRequestInfo, RepoMetadata, RepoTreeEntry, TreeUpdateEntry,
-    build_package_commit_query,
+    MergedPullRequestInfo, PackageCommitQuery, PullRequestInfo, RepoMetadata, RepoTreeEntry,
+    TreeUpdateEntry, build_package_commit_query,
 };
 use kazix_app::service::{
     AppRuntime, PR_CHECK_RUN_NAME, PR_STATUS_COMMENT_MARKER, WebhookResponse,
@@ -134,6 +134,7 @@ struct MockGitHubState {
     commit_messages: Vec<String>,
     pr_titles: Vec<String>,
     open_prs: Vec<(String, String, PullRequestInfo)>,
+    merged_prs: Vec<MergedPullRequestInfo>,
     blobs: BTreeMap<String, String>,
     last_tree_updates: Vec<TreeUpdateEntry>,
     created_pr_count: usize,
@@ -150,6 +151,7 @@ struct MockGitHubState {
     releases: BTreeMap<String, (GitHubReleaseInfo, String, String, bool)>,
     tags: Vec<String>,
     commits_by_cutoff: BTreeMap<Option<String>, Vec<CommitRecord>>,
+    commits_by_head_and_cutoff: BTreeMap<(String, Option<String>), Vec<CommitRecord>>,
 }
 
 #[derive(Clone)]
@@ -329,6 +331,25 @@ impl GitHubClient for MockGitHub {
         Box::pin(async move { Ok(found) })
     }
 
+    fn list_recent_merged_prs(
+        &self,
+        _token: &str,
+        _owner: &str,
+        _repo: &str,
+        _head_owner: &str,
+        head_branch: &str,
+        base: &str,
+    ) -> BoxFuture<'_, Vec<MergedPullRequestInfo>> {
+        let s = self.state.lock().unwrap();
+        let found = s
+            .merged_prs
+            .iter()
+            .filter(|pr| pr.head_ref == head_branch && pr.base_ref == base)
+            .cloned()
+            .collect();
+        Box::pin(async move { Ok(found) })
+    }
+
     fn create_pr(
         &self,
         _token: &str,
@@ -487,6 +508,9 @@ impl GitHubClient for MockGitHub {
     ) -> BoxFuture<'_, bool> {
         let mut s = self.state.lock().unwrap();
         s.created_tags.push((tag.to_owned(), sha.to_owned()));
+        if !s.tags.iter().any(|existing| existing == tag) {
+            s.tags.push(tag.to_owned());
+        }
         s.branches.insert(
             format!("tags/{tag}"),
             GitCommitInfo {
@@ -554,7 +578,7 @@ impl GitHubClient for MockGitHub {
         _token: &str,
         _owner: &str,
         _repo: &str,
-        _head_ref: &str,
+        head_ref: &str,
         queries: &[PackageCommitQuery],
         _commit_types: &indexmap::IndexMap<String, kazix_core::config::CommitTypeRule>,
     ) -> BoxFuture<'_, indexmap::IndexMap<String, Vec<CommitRecord>>> {
@@ -562,8 +586,9 @@ impl GitHubClient for MockGitHub {
         let mut out = indexmap::IndexMap::new();
         for query in queries {
             let commits = state
-                .commits_by_cutoff
-                .get(&query.cutoff)
+                .commits_by_head_and_cutoff
+                .get(&(head_ref.to_owned(), query.cutoff.clone()))
+                .or_else(|| state.commits_by_cutoff.get(&query.cutoff))
                 .cloned()
                 .unwrap_or_default();
             out.insert(query.package.clone(), commits);
@@ -3354,4 +3379,989 @@ async fn publication_discovers_draft_beyond_first_page() {
         .unwrap();
     assert!(draft.draft);
     assert_eq!(draft.id, 123);
+}
+
+#[tokio::test]
+async fn push_before_merged_release_pr_tag_opens_no_duplicate_release_pr() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let config_pkl = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["capnp-blood"] {
+    paths { "src/**"; "Cargo.toml" }
+    changelog = "CHANGELOG.md"
+    version {
+      bump = "release"
+      files {
+        new TomlVersionFile { path = "Cargo.toml"; table = "package"; key = "version" }
+      }
+    }
+  }
+}
+
+release {
+  `package` = "capnp-blood"
+  mode = "deterministic"
+  source = "notes-or-commits"
+  tag = "v{version}"
+  preMajor {
+    majorAsMinor = true
+  }
+}
+"#;
+    let base_sha = "8417afd0d84f7617c9c45d3a7b9276dc001090ef";
+    let merge_sha = "e78de10e029319ec40d4610b81cb7b33e06dc26d";
+    let changelog_0_2_0 = "# capnp-blood\n\n## [0.2.0](https://github.com/Hebilicious/capnp-blood/compare/v0.1.0...v0.2.0) (2026-12-25)\n\n### Features\n\n- add codegen ([#9](https://github.com/Hebilicious/capnp-blood/pull/9), [`8417afd`](https://github.com/Hebilicious/capnp-blood/commit/8417afd0d84f7617c9c45d3a7b9276dc001090ef))\n";
+
+    let build_mock = || {
+        let mut state = MockGitHubState {
+            default_branch: "main".to_owned(),
+            installation_id: 42,
+            tags: vec!["v0.1.0".to_owned()],
+            merged_prs: vec![MergedPullRequestInfo {
+                number: 4,
+                head_ref: "kazix-release/main".to_owned(),
+                base_ref: "main".to_owned(),
+                base_sha: base_sha.to_owned(),
+                merge_commit_sha: merge_sha.to_owned(),
+            }],
+            ..Default::default()
+        };
+        state.branches.insert(
+            "heads/main".to_owned(),
+            GitCommitInfo {
+                sha: merge_sha.to_owned(),
+                tree_sha: "merge-tree".to_owned(),
+            },
+        );
+        state
+            .files
+            .insert("kazix.pkl".to_owned(), config_pkl.to_owned());
+        state.files.insert(
+            "Cargo.toml".to_owned(),
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.2.0\"\n".to_owned(),
+        );
+        state
+            .files
+            .insert("CHANGELOG.md".to_owned(), changelog_0_2_0.to_owned());
+        state.files_by_ref.insert(
+            (base_sha.to_owned(), "Cargo.toml".to_owned()),
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.1.0\"\n".to_owned(),
+        );
+        state.files_by_ref.insert(
+            (merge_sha.to_owned(), "Cargo.toml".to_owned()),
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.2.0\"\n".to_owned(),
+        );
+        state.files_by_ref.insert(
+            (merge_sha.to_owned(), "CHANGELOG.md".to_owned()),
+            changelog_0_2_0.to_owned(),
+        );
+        state.commits_by_cutoff.insert(
+            Some("v0.1.0".to_owned()),
+            vec![CommitRecord {
+                sha: base_sha.to_owned(),
+                message: "feat: add codegen (#9)".to_owned(),
+                files: vec!["src/lib.rs".to_owned()],
+            }],
+        );
+        MockGitHub {
+            state: Arc::new(Mutex::new(state)),
+            jwks: Vec::new(),
+        }
+    };
+
+    let push_payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": merge_sha,
+        "repository": { "name": "capnp-blood", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 42 }
+    }))
+    .unwrap();
+    let merge_payload = serde_json::to_vec(&serde_json::json!({
+        "action": "closed",
+        "pull_request": {
+            "number": 4,
+            "html_url": "https://github.com/Hebilicious/capnp-blood/pull/4",
+            "merged": true,
+            "merge_commit_sha": merge_sha,
+            "head": { "ref": "kazix-release/main", "sha": "release-pr-head" },
+            "base": { "ref": "main", "sha": base_sha }
+        },
+        "repository": { "name": "capnp-blood", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 42 }
+    }))
+    .unwrap();
+
+    for sequence in [
+        vec!["push", "pull_request"],
+        vec!["pull_request", "push"],
+        vec!["push", "push", "pull_request", "pull_request"],
+        vec!["pull_request", "pull_request", "push", "push"],
+    ] {
+        let mock = build_mock();
+        let rt = AppRuntime {
+            env: test_env(&app_keys.pkcs1_pem),
+            github: &mock,
+            jwks: &mock,
+            now_secs: TEST_NOW_2026_10_08_UTC,
+        };
+        let push_sig = sign_webhook_body(&rt.env.webhook_secret, &push_payload);
+        let merge_sig = sign_webhook_body(&rt.env.webhook_secret, &merge_payload);
+
+        for event in &sequence {
+            let (sig, body) = if *event == "push" {
+                (&push_sig, &push_payload)
+            } else {
+                (&merge_sig, &merge_payload)
+            };
+            let res = handle_webhook(&rt, event, sig, body).await.unwrap();
+            assert!(
+                res.prs.is_empty(),
+                "sequence {sequence:?} event {event} opened unexpected PR: {res:?}"
+            );
+            if *event == "push" {
+                assert_eq!(res.status, "noop", "sequence {sequence:?}: {res:?}");
+            }
+        }
+
+        let s = mock.state.lock().unwrap();
+        assert_eq!(s.created_pr_count, 0, "sequence {sequence:?}");
+        assert_eq!(s.updated_pr_count, 0, "sequence {sequence:?}");
+        assert!(s.open_prs.is_empty(), "sequence {sequence:?}");
+        assert_eq!(
+            s.created_tags,
+            vec![("v0.2.0".to_owned(), merge_sha.to_owned())],
+            "sequence {sequence:?}"
+        );
+        assert!(s.releases.contains_key("v0.2.0"), "sequence {sequence:?}");
+    }
+}
+
+#[tokio::test]
+async fn post_merge_commits_get_release_pr_regardless_of_webhook_order() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let config_pkl = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["capnp-blood"] {
+    paths { "src/**"; "Cargo.toml" }
+    changelog = "CHANGELOG.md"
+    version {
+      bump = "release"
+      files {
+        new TomlVersionFile { path = "Cargo.toml"; table = "package"; key = "version" }
+      }
+    }
+  }
+}
+
+release {
+  `package` = "capnp-blood"
+  mode = "deterministic"
+  source = "notes-or-commits"
+  tag = "v{version}"
+  preMajor {
+    majorAsMinor = true
+  }
+}
+"#;
+    let base_sha = "8417afd0d84f7617c9c45d3a7b9276dc001090ef";
+    let merge_sha = "e78de10e029319ec40d4610b81cb7b33e06dc26d";
+    let follow_up_sha = "f1234567890abcdef1234567890abcdef1234567";
+    let changelog_0_2_0 = "# capnp-blood\n\n## [0.2.0](https://github.com/Hebilicious/capnp-blood/compare/v0.1.0...v0.2.0) (2026-12-25)\n\n### Features\n\n- add codegen ([#9](https://github.com/Hebilicious/capnp-blood/pull/9))\n";
+
+    let build_mock = || {
+        let mut state = MockGitHubState {
+            default_branch: "main".to_owned(),
+            installation_id: 42,
+            tags: vec!["v0.1.0".to_owned()],
+            merged_prs: vec![MergedPullRequestInfo {
+                number: 4,
+                head_ref: "kazix-release/main".to_owned(),
+                base_ref: "main".to_owned(),
+                base_sha: base_sha.to_owned(),
+                merge_commit_sha: merge_sha.to_owned(),
+            }],
+            ..Default::default()
+        };
+        state.branches.insert(
+            "heads/main".to_owned(),
+            GitCommitInfo {
+                sha: follow_up_sha.to_owned(),
+                tree_sha: "follow-up-tree".to_owned(),
+            },
+        );
+        state
+            .files
+            .insert("kazix.pkl".to_owned(), config_pkl.to_owned());
+        state.files.insert(
+            "Cargo.toml".to_owned(),
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.2.0\"\n".to_owned(),
+        );
+        state
+            .files
+            .insert("CHANGELOG.md".to_owned(), changelog_0_2_0.to_owned());
+        state.files_by_ref.insert(
+            (base_sha.to_owned(), "Cargo.toml".to_owned()),
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.1.0\"\n".to_owned(),
+        );
+        state.files_by_ref.insert(
+            (merge_sha.to_owned(), "Cargo.toml".to_owned()),
+            "[package]\nname = \"capnp-blood\"\nversion = \"0.2.0\"\n".to_owned(),
+        );
+        state.files_by_ref.insert(
+            (merge_sha.to_owned(), "CHANGELOG.md".to_owned()),
+            changelog_0_2_0.to_owned(),
+        );
+        state.commits_by_head_and_cutoff.insert(
+            (follow_up_sha.to_owned(), Some("v0.1.0".to_owned())),
+            vec![
+                CommitRecord {
+                    sha: follow_up_sha.to_owned(),
+                    message: "fix: handle empty union (#12)".to_owned(),
+                    files: vec!["src/lib.rs".to_owned()],
+                },
+                CommitRecord {
+                    sha: base_sha.to_owned(),
+                    message: "feat: add codegen (#9)".to_owned(),
+                    files: vec!["src/lib.rs".to_owned()],
+                },
+            ],
+        );
+        state.commits_by_head_and_cutoff.insert(
+            (follow_up_sha.to_owned(), Some("v0.2.0".to_owned())),
+            vec![CommitRecord {
+                sha: follow_up_sha.to_owned(),
+                message: "fix: handle empty union (#12)".to_owned(),
+                files: vec!["src/lib.rs".to_owned()],
+            }],
+        );
+        MockGitHub {
+            state: Arc::new(Mutex::new(state)),
+            jwks: Vec::new(),
+        }
+    };
+
+    let push_merge = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": merge_sha,
+        "repository": { "name": "capnp-blood", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 42 }
+    }))
+    .unwrap();
+    let push_follow_up = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": follow_up_sha,
+        "repository": { "name": "capnp-blood", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 42 }
+    }))
+    .unwrap();
+    let merge_payload = serde_json::to_vec(&serde_json::json!({
+        "action": "closed",
+        "pull_request": {
+            "number": 4,
+            "html_url": "https://github.com/Hebilicious/capnp-blood/pull/4",
+            "merged": true,
+            "merge_commit_sha": merge_sha,
+            "head": { "ref": "kazix-release/main", "sha": "release-pr-head" },
+            "base": { "ref": "main", "sha": base_sha }
+        },
+        "repository": { "name": "capnp-blood", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 42 }
+    }))
+    .unwrap();
+
+    for sequence in [
+        vec!["push_merge", "push_follow_up", "pull_request"],
+        vec!["pull_request", "push_merge", "push_follow_up"],
+        vec!["push_follow_up", "pull_request", "pull_request"],
+    ] {
+        let mock = build_mock();
+        let rt = AppRuntime {
+            env: test_env(&app_keys.pkcs1_pem),
+            github: &mock,
+            jwks: &mock,
+            now_secs: TEST_NOW_2026_10_08_UTC,
+        };
+        for step in &sequence {
+            let (event, body) = match *step {
+                "push_merge" => ("push", &push_merge),
+                "push_follow_up" => ("push", &push_follow_up),
+                _ => ("pull_request", &merge_payload),
+            };
+            let sig = sign_webhook_body(&rt.env.webhook_secret, body);
+            handle_webhook(&rt, event, &sig, body).await.unwrap();
+        }
+
+        let s = mock.state.lock().unwrap();
+        assert_eq!(s.open_prs.len(), 1, "sequence {sequence:?}");
+        assert_eq!(s.created_pr_count, 1, "sequence {sequence:?}");
+        assert_eq!(
+            s.pr_titles.last().map(String::as_str),
+            Some("Release capnp-blood 0.2.1"),
+            "sequence {sequence:?}: {:?}",
+            s.pr_titles
+        );
+        let cl_sha = s
+            .last_tree_updates
+            .iter()
+            .find(|e| e.path == "CHANGELOG.md")
+            .and_then(|e| e.sha.as_ref())
+            .unwrap();
+        let cl = &s.blobs[cl_sha];
+        assert!(cl.contains("compare/v0.2.0...v0.2.1"), "{cl}");
+        assert!(cl.contains("handle empty union"), "{cl}");
+        assert!(
+            !cl.split("## [0.2.0]")
+                .next()
+                .unwrap()
+                .contains("add codegen"),
+            "0.2.1 section must not repeat 0.2.0 commit: {cl}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn push_opens_first_release_pr_when_untagged_version_has_no_merged_release_pr() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let config_pkl = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["capnp-blood"] {
+    paths { "src/**"; "Cargo.toml" }
+    changelog = "CHANGELOG.md"
+    version {
+      bump = "release"
+      files {
+        new TomlVersionFile { path = "Cargo.toml"; table = "package"; key = "version" }
+      }
+    }
+  }
+}
+
+release {
+  `package` = "capnp-blood"
+  mode = "deterministic"
+  source = "notes-or-commits"
+  tag = "v{version}"
+  preMajor {
+    majorAsMinor = true
+  }
+}
+"#;
+    let head_sha = "f1234567890abcdef1234567890abcdef1234567";
+    let mut fresh = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 42,
+        ..Default::default()
+    };
+    fresh.branches.insert(
+        "heads/main".to_owned(),
+        GitCommitInfo {
+            sha: head_sha.to_owned(),
+            tree_sha: "fresh-tree".to_owned(),
+        },
+    );
+    fresh
+        .files
+        .insert("kazix.pkl".to_owned(), config_pkl.to_owned());
+    fresh.files.insert(
+        "Cargo.toml".to_owned(),
+        "[package]\nname = \"capnp-blood\"\nversion = \"0.1.0\"\n".to_owned(),
+    );
+    fresh.files.insert(
+        "CHANGELOG.md".to_owned(),
+        "# capnp-blood\n\n## 0.1.0 (2026-01-01)\n\nInitial manual release.\n".to_owned(),
+    );
+    fresh.commits_by_cutoff.insert(
+        None,
+        vec![CommitRecord {
+            sha: head_sha.to_owned(),
+            message: "feat: first kazix feature (#1)".to_owned(),
+            files: vec!["src/lib.rs".to_owned()],
+        }],
+    );
+    let fresh_mock = MockGitHub {
+        state: Arc::new(Mutex::new(fresh)),
+        jwks: Vec::new(),
+    };
+    let fresh_rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &fresh_mock,
+        jwks: &fresh_mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+    let push_payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": head_sha,
+        "repository": { "name": "capnp-blood", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 42 }
+    }))
+    .unwrap();
+    let sig = sign_webhook_body(&fresh_rt.env.webhook_secret, &push_payload);
+    let fresh_res = handle_webhook(&fresh_rt, "push", &sig, &push_payload)
+        .await
+        .unwrap();
+    assert_eq!(fresh_res.status, "updated");
+    assert_eq!(
+        fresh_mock.state.lock().unwrap().pr_titles,
+        vec!["Release capnp-blood 0.2.0"]
+    );
+}
+
+#[tokio::test]
+async fn webhook_merge_race_handles_per_package_release_branch_without_duplicate() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let config_pkl = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+  prStrategy = "per-package"
+}
+
+app {
+  releaseBranches {
+    "main"
+    "release/*"
+  }
+}
+"#;
+    let base_sha = "rel-base-sha";
+    let merge_sha = "rel-merge-core-sha";
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 95,
+        tags: vec![
+            "core@1.0.0".to_owned(),
+            "cli@1.0.0".to_owned(),
+            "core@2.0.0".to_owned(),
+        ],
+        merged_prs: vec![MergedPullRequestInfo {
+            number: 12,
+            head_ref: "kazix-release/release/1.x/core".to_owned(),
+            base_ref: "release/1.x".to_owned(),
+            base_sha: base_sha.to_owned(),
+            merge_commit_sha: merge_sha.to_owned(),
+        }],
+        ..Default::default()
+    };
+    state.branches.insert(
+        "heads/release/1.x".to_owned(),
+        GitCommitInfo {
+            sha: merge_sha.to_owned(),
+            tree_sha: "rel-tree".to_owned(),
+        },
+    );
+    state
+        .files
+        .insert("kazix.pkl".to_owned(), config_pkl.to_owned());
+    state.files.insert(
+        "packages/core/package.json".to_owned(),
+        r#"{"name":"@scope/core","version":"1.0.1"}"#.to_owned(),
+    );
+    state.files.insert(
+        "packages/core/CHANGELOG.md".to_owned(),
+        "# @scope/core\n\n## 1.0.1 (2026-10-08)\n\n### Fixes\n\n- Backport parser fix.\n"
+            .to_owned(),
+    );
+    state.files.insert(
+        "packages/cli/package.json".to_owned(),
+        r#"{"name":"@scope/cli","version":"1.0.0"}"#.to_owned(),
+    );
+    state.files_by_ref.insert(
+        (base_sha.to_owned(), "packages/core/package.json".to_owned()),
+        r#"{"name":"@scope/core","version":"1.0.0"}"#.to_owned(),
+    );
+    state.commits_by_cutoff.insert(
+        Some("core@2.0.0".to_owned()),
+        vec![CommitRecord {
+            sha: "core-fix-sha".to_owned(),
+            message: "fix(core): backport parser fix".to_owned(),
+            files: vec!["packages/core/src/index.ts".to_owned()],
+        }],
+    );
+    state.commits_by_cutoff.insert(
+        Some("cli@1.0.0".to_owned()),
+        vec![CommitRecord {
+            sha: "cli-fix-sha".to_owned(),
+            message: "fix(cli): backport flag fix".to_owned(),
+            files: vec!["packages/cli/src/index.ts".to_owned()],
+        }],
+    );
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+    let push_payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/release/1.x",
+        "after": merge_sha,
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 95 }
+    }))
+    .unwrap();
+    let push_sig = sign_webhook_body(&rt.env.webhook_secret, &push_payload);
+    let push_res = handle_webhook(&rt, "push", &push_sig, &push_payload)
+        .await
+        .unwrap();
+    assert_eq!(push_res.status, "noop", "{push_res:?}");
+    assert_eq!(mock.state.lock().unwrap().created_pr_count, 0);
+
+    let merge_payload = serde_json::to_vec(&serde_json::json!({
+        "action": "closed",
+        "pull_request": {
+            "number": 12,
+            "html_url": "https://github.com/Hebilicious/kazix-demo/pull/12",
+            "merged": true,
+            "merge_commit_sha": merge_sha,
+            "head": { "ref": "kazix-release/release/1.x/core", "sha": "core-pr-head" },
+            "base": { "ref": "release/1.x", "sha": base_sha }
+        },
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 95 }
+    }))
+    .unwrap();
+    let merge_sig = sign_webhook_body(&rt.env.webhook_secret, &merge_payload);
+    let merge_res = handle_webhook(&rt, "pull_request", &merge_sig, &merge_payload)
+        .await
+        .unwrap();
+    assert_eq!(merge_res.status, "released");
+    assert_eq!(merge_res.tags, vec!["core@1.0.1"]);
+    assert_eq!(merge_res.prs.len(), 1);
+    assert_eq!(merge_res.prs[0].package.as_deref(), Some("cli"));
+    assert_eq!(merge_res.prs[0].branch, "kazix-release/release/1.x/cli");
+
+    let push_after = handle_webhook(&rt, "push", &push_sig, &push_payload)
+        .await
+        .unwrap();
+    assert_eq!(push_after.status, "updated");
+    assert_eq!(push_after.bumped_packages, vec!["cli"]);
+}
+
+#[tokio::test]
+async fn webhook_merge_race_handles_fixed_group_with_replaced_package_tags() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let config_pkl = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["core"] = module.npmPackage("packages/core")
+  ["cli"] = module.npmPackage("packages/cli")
+}
+
+groups {
+  ["npm"] {
+    mode = "fixed"
+    packages { "core"; "cli" }
+    tag = "npm/v{version}"
+    replacePackageTags = true
+  }
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#;
+    let base_sha = "fixed-base";
+    let merge_sha = "fixed-merge";
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 96,
+        tags: vec!["npm/v1.0.0".to_owned()],
+        merged_prs: vec![MergedPullRequestInfo {
+            number: 20,
+            head_ref: "kazix-release/main".to_owned(),
+            base_ref: "main".to_owned(),
+            base_sha: base_sha.to_owned(),
+            merge_commit_sha: merge_sha.to_owned(),
+        }],
+        ..Default::default()
+    };
+    state.branches.insert(
+        "heads/main".to_owned(),
+        GitCommitInfo {
+            sha: merge_sha.to_owned(),
+            tree_sha: "fixed-tree".to_owned(),
+        },
+    );
+    state
+        .files
+        .insert("kazix.pkl".to_owned(), config_pkl.to_owned());
+    state.files.insert(
+        "packages/core/package.json".to_owned(),
+        r#"{"name":"@scope/core","version":"1.1.0"}"#.to_owned(),
+    );
+    state.files.insert(
+        "packages/cli/package.json".to_owned(),
+        r#"{"name":"@scope/cli","version":"1.1.0"}"#.to_owned(),
+    );
+    state.files.insert(
+        "packages/core/CHANGELOG.md".to_owned(),
+        "# core\n\n## 1.1.0 (2026-10-08)\n\n### Features\n\n- Add API.\n".to_owned(),
+    );
+    state.files.insert(
+        "packages/cli/CHANGELOG.md".to_owned(),
+        "# cli\n\n## 1.1.0 (2026-10-08)\n\n### Features\n\n- Sync.\n".to_owned(),
+    );
+    state.files_by_ref.insert(
+        (base_sha.to_owned(), "packages/core/package.json".to_owned()),
+        r#"{"name":"@scope/core","version":"1.0.0"}"#.to_owned(),
+    );
+    state.files_by_ref.insert(
+        (base_sha.to_owned(), "packages/cli/package.json".to_owned()),
+        r#"{"name":"@scope/cli","version":"1.0.0"}"#.to_owned(),
+    );
+    state.commits_by_cutoff.insert(
+        Some("npm/v1.0.0".to_owned()),
+        vec![CommitRecord {
+            sha: "feat-sha".to_owned(),
+            message: "feat(core): add API".to_owned(),
+            files: vec!["packages/core/src/index.ts".to_owned()],
+        }],
+    );
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+    let push_payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": merge_sha,
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 96 }
+    }))
+    .unwrap();
+    let merge_payload = serde_json::to_vec(&serde_json::json!({
+        "action": "closed",
+        "pull_request": {
+            "number": 20,
+            "html_url": "https://github.com/Hebilicious/kazix-demo/pull/20",
+            "merged": true,
+            "merge_commit_sha": merge_sha,
+            "head": { "ref": "kazix-release/main", "sha": "fixed-head" },
+            "base": { "ref": "main", "sha": base_sha }
+        },
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 96 }
+    }))
+    .unwrap();
+    let push_sig = sign_webhook_body(&rt.env.webhook_secret, &push_payload);
+    let merge_sig = sign_webhook_body(&rt.env.webhook_secret, &merge_payload);
+    let push_res = handle_webhook(&rt, "push", &push_sig, &push_payload)
+        .await
+        .unwrap();
+    assert_eq!(push_res.status, "noop");
+    let merge_res = handle_webhook(&rt, "pull_request", &merge_sig, &merge_payload)
+        .await
+        .unwrap();
+    assert_eq!(merge_res.status, "released");
+    assert_eq!(merge_res.tags, vec!["npm/v1.1.0"]);
+    assert!(merge_res.prs.is_empty());
+    assert_eq!(mock.state.lock().unwrap().created_pr_count, 0);
+}
+
+#[tokio::test]
+async fn webhook_merge_race_handles_linked_group_with_unreleased_sibling() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let config_pkl = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["a"] = module.npmPackage("packages/a")
+  ["b"] = module.npmPackage("packages/b")
+}
+
+groups {
+  ["sdk"] {
+    mode = "linked"
+    packages { "a"; "b" }
+  }
+}
+
+release {
+  mode = "deterministic"
+  source = "commits"
+}
+"#;
+    let base_sha = "linked-base";
+    let merge_sha = "linked-merge";
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 97,
+        tags: vec!["a@1.0.0".to_owned(), "b@1.0.0".to_owned()],
+        merged_prs: vec![MergedPullRequestInfo {
+            number: 21,
+            head_ref: "kazix-release/main".to_owned(),
+            base_ref: "main".to_owned(),
+            base_sha: base_sha.to_owned(),
+            merge_commit_sha: merge_sha.to_owned(),
+        }],
+        ..Default::default()
+    };
+    state.branches.insert(
+        "heads/main".to_owned(),
+        GitCommitInfo {
+            sha: merge_sha.to_owned(),
+            tree_sha: "linked-tree".to_owned(),
+        },
+    );
+    state
+        .files
+        .insert("kazix.pkl".to_owned(), config_pkl.to_owned());
+    state.files.insert(
+        "packages/a/package.json".to_owned(),
+        r#"{"name":"@scope/a","version":"1.1.0"}"#.to_owned(),
+    );
+    state.files.insert(
+        "packages/a/CHANGELOG.md".to_owned(),
+        "# a\n\n## 1.1.0 (2026-10-08)\n\n### Features\n\n- Add a.\n".to_owned(),
+    );
+    state.files.insert(
+        "packages/b/package.json".to_owned(),
+        r#"{"name":"@scope/b","version":"1.0.0"}"#.to_owned(),
+    );
+    state.files_by_ref.insert(
+        (base_sha.to_owned(), "packages/a/package.json".to_owned()),
+        r#"{"name":"@scope/a","version":"1.0.0"}"#.to_owned(),
+    );
+    state.commits_by_cutoff.insert(
+        Some("a@1.0.0".to_owned()),
+        vec![CommitRecord {
+            sha: "a-feat-sha".to_owned(),
+            message: "feat(a): add a".to_owned(),
+            files: vec!["packages/a/src/index.ts".to_owned()],
+        }],
+    );
+    state.commits_by_cutoff.insert(
+        Some("b@1.0.0".to_owned()),
+        vec![CommitRecord {
+            sha: "b-fix-sha".to_owned(),
+            message: "fix(b): fix b".to_owned(),
+            files: vec!["packages/b/src/index.ts".to_owned()],
+        }],
+    );
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+    let push_payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": merge_sha,
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 97 }
+    }))
+    .unwrap();
+    let merge_payload = serde_json::to_vec(&serde_json::json!({
+        "action": "closed",
+        "pull_request": {
+            "number": 21,
+            "html_url": "https://github.com/Hebilicious/kazix-demo/pull/21",
+            "merged": true,
+            "merge_commit_sha": merge_sha,
+            "head": { "ref": "kazix-release/main", "sha": "linked-head" },
+            "base": { "ref": "main", "sha": base_sha }
+        },
+        "repository": { "name": "kazix-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 97 }
+    }))
+    .unwrap();
+    let push_sig = sign_webhook_body(&rt.env.webhook_secret, &push_payload);
+    let merge_sig = sign_webhook_body(&rt.env.webhook_secret, &merge_payload);
+    let push_res = handle_webhook(&rt, "push", &push_sig, &push_payload)
+        .await
+        .unwrap();
+    assert_eq!(push_res.status, "noop");
+    let merge_res = handle_webhook(&rt, "pull_request", &merge_sig, &merge_payload)
+        .await
+        .unwrap();
+    assert_eq!(merge_res.status, "released");
+    assert_eq!(merge_res.tags, vec!["a@1.1.0"]);
+    assert_eq!(merge_res.prs.len(), 1);
+    assert_eq!(merge_res.prs[0].bumped_packages, vec!["b"]);
+}
+
+#[tokio::test]
+async fn webhook_merge_race_handles_tag_only_package_with_follow_up_note() {
+    let app_keys = generate_ephemeral_rsa_keys("app-key");
+    let config_pkl = r#"
+amends "kazix:/Kazix.pkl"
+
+packages {
+  ["client"] = module.goModule("sdk/client")
+}
+
+release {
+  mode = "deterministic"
+  source = "notes-or-commits"
+}
+"#;
+    let base_sha = "go-base";
+    let merge_sha = "go-merge";
+    let mut state = MockGitHubState {
+        default_branch: "main".to_owned(),
+        installation_id: 98,
+        tags: vec!["sdk/client/v0.4.0".to_owned()],
+        merged_prs: vec![MergedPullRequestInfo {
+            number: 22,
+            head_ref: "kazix-release/main".to_owned(),
+            base_ref: "main".to_owned(),
+            base_sha: base_sha.to_owned(),
+            merge_commit_sha: merge_sha.to_owned(),
+        }],
+        ..Default::default()
+    };
+    state.branches.insert(
+        "heads/main".to_owned(),
+        GitCommitInfo {
+            sha: merge_sha.to_owned(),
+            tree_sha: "go-tree".to_owned(),
+        },
+    );
+    state
+        .files
+        .insert("kazix.pkl".to_owned(), config_pkl.to_owned());
+    state.files.insert(
+        "sdk/client/CHANGELOG.md".to_owned(),
+        "# client\n\n## [0.5.0](https://github.com/Hebilicious/go-demo/compare/sdk/client/v0.4.0...sdk/client/v0.5.0) (2026-10-08)\n\n### Features\n\n- Add retry.\n"
+            .to_owned(),
+    );
+    state.files.insert(
+        ".kazix/notes/follow-up.json".to_owned(),
+        r#"{"summary":"Fix timeout.","kind":"fix","changes":{"client":"patch"}}"#.to_owned(),
+    );
+    state.files_by_ref.insert(
+        (base_sha.to_owned(), "sdk/client/CHANGELOG.md".to_owned()),
+        "# client\n\n## 0.4.0 (2026-10-01)\n\n### Features\n\n- Initial.\n".to_owned(),
+    );
+    let mock = MockGitHub {
+        state: Arc::new(Mutex::new(state)),
+        jwks: Vec::new(),
+    };
+    let rt = AppRuntime {
+        env: test_env(&app_keys.pkcs1_pem),
+        github: &mock,
+        jwks: &mock,
+        now_secs: TEST_NOW_2026_10_08_UTC,
+    };
+    let push_payload = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": merge_sha,
+        "repository": { "name": "go-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 98 }
+    }))
+    .unwrap();
+    let merge_payload = serde_json::to_vec(&serde_json::json!({
+        "action": "closed",
+        "pull_request": {
+            "number": 22,
+            "html_url": "https://github.com/Hebilicious/go-demo/pull/22",
+            "merged": true,
+            "merge_commit_sha": merge_sha,
+            "head": { "ref": "kazix-release/main", "sha": "go-head" },
+            "base": { "ref": "main", "sha": base_sha }
+        },
+        "repository": { "name": "go-demo", "owner": { "login": "Hebilicious" }, "default_branch": "main" },
+        "installation": { "id": 98 }
+    }))
+    .unwrap();
+    let push_sig = sign_webhook_body(&rt.env.webhook_secret, &push_payload);
+    let merge_sig = sign_webhook_body(&rt.env.webhook_secret, &merge_payload);
+    let push_res = handle_webhook(&rt, "push", &push_sig, &push_payload)
+        .await
+        .unwrap();
+    assert_eq!(push_res.status, "noop");
+    assert_eq!(mock.state.lock().unwrap().created_pr_count, 0);
+
+    let merge_res = handle_webhook(&rt, "pull_request", &merge_sig, &merge_payload)
+        .await
+        .unwrap();
+    assert_eq!(merge_res.status, "released");
+    assert_eq!(merge_res.tags, vec!["sdk/client/v0.5.0"]);
+    assert_eq!(merge_res.prs.len(), 1);
+    assert_eq!(
+        mock.state.lock().unwrap().pr_titles,
+        vec!["Release client 0.5.1"]
+    );
+}
+
+#[tokio::test]
+async fn rest_client_list_recent_merged_prs_filters_unmerged_and_encodes_refs() {
+    let url = "https://api.github.com/repos/Hebilicious/kazix/pulls?state=closed&head=Hebilicious%3Akazix-release%2Frelease%2F1.x%2Fcore&base=release%2F1.x&sort=updated&direction=desc&per_page=10";
+    let responses = BTreeMap::from([(
+        url.to_owned(),
+        HttpResponse {
+            status: 200,
+            body: serde_json::json!([
+                {
+                    "number": 15,
+                    "merged_at": null,
+                    "merge_commit_sha": "ignored-unmerged",
+                    "head": { "ref": "kazix-release/release/1.x/core", "sha": "h15" },
+                    "base": { "ref": "release/1.x", "sha": "b15" }
+                },
+                {
+                    "number": 14,
+                    "merged_at": "2026-12-25T14:43:22Z",
+                    "merge_commit_sha": "e78de10",
+                    "head": { "ref": "kazix-release/release/1.x/core", "sha": "h14" },
+                    "base": { "ref": "release/1.x", "sha": "8417afd" }
+                }
+            ])
+            .to_string(),
+        },
+    )]);
+    let client = GitHubRestClient::with_transport(MockHttpTransport {
+        state: Arc::new(Mutex::new(MockHttpState {
+            responses,
+            recorded: Vec::new(),
+        })),
+    });
+    let prs = client
+        .list_recent_merged_prs(
+            "tok",
+            "Hebilicious",
+            "kazix",
+            "Hebilicious",
+            "kazix-release/release/1.x/core",
+            "release/1.x",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        prs,
+        vec![MergedPullRequestInfo {
+            number: 14,
+            head_ref: "kazix-release/release/1.x/core".to_owned(),
+            base_ref: "release/1.x".to_owned(),
+            base_sha: "8417afd".to_owned(),
+            merge_commit_sha: "e78de10".to_owned(),
+        }]
+    );
 }

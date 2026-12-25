@@ -56,6 +56,15 @@ pub struct PullRequestInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergedPullRequestInfo {
+    pub number: u64,
+    pub head_ref: String,
+    pub base_ref: String,
+    pub base_sha: String,
+    pub merge_commit_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoMetadata {
     pub default_branch: String,
 }
@@ -449,6 +458,16 @@ pub trait GitHubClient {
         head_branch: &str,
         base: &str,
     ) -> BoxFuture<'_, Option<PullRequestInfo>>;
+
+    fn list_recent_merged_prs(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        head_owner: &str,
+        head_branch: &str,
+        base: &str,
+    ) -> BoxFuture<'_, Vec<MergedPullRequestInfo>>;
 
     fn create_pr(
         &self,
@@ -1325,6 +1344,66 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                     url: p.html_url,
                 })
             }))
+        })
+    }
+
+    fn list_recent_merged_prs(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        head_owner: &str,
+        head_branch: &str,
+        base: &str,
+    ) -> BoxFuture<'_, Vec<MergedPullRequestInfo>> {
+        let tok = token.to_owned();
+        let head_param = format!("{head_owner}:{head_branch}");
+        let encoded_head = urlencoding::encode(&head_param);
+        let encoded_base = urlencoding::encode(base);
+        let path = format!(
+            "/repos/{owner}/{repo}/pulls?state=closed&head={encoded_head}&base={encoded_base}&sort=updated&direction=desc&per_page=10"
+        );
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct PrRef {
+                #[serde(rename = "ref")]
+                ref_name: String,
+                sha: String,
+            }
+            #[derive(Deserialize)]
+            struct PrItem {
+                number: u64,
+                #[serde(default)]
+                merged_at: Option<String>,
+                #[serde(default)]
+                merge_commit_sha: Option<String>,
+                head: PrRef,
+                base: PrRef,
+            }
+            let (_, parsed): (u16, Option<Vec<PrItem>>) = self
+                .github_request::<(), Vec<PrItem>>(
+                    HttpMethod::Get,
+                    &path,
+                    Some(&tok),
+                    "application/vnd.github+json",
+                    None,
+                )
+                .await?;
+            Ok(parsed
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|p| {
+                    p.merged_at?;
+                    let merge_commit_sha = p.merge_commit_sha.filter(|s| !s.is_empty())?;
+                    Some(MergedPullRequestInfo {
+                        number: p.number,
+                        head_ref: p.head.ref_name,
+                        base_ref: p.base.ref_name,
+                        base_sha: p.base.sha,
+                        merge_commit_sha,
+                    })
+                })
+                .collect())
         })
     }
 
