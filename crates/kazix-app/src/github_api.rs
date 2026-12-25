@@ -444,7 +444,7 @@ pub trait GitHubClient {
         branch: &str,
         sha: &str,
         exists: bool,
-    ) -> BoxFuture<'_, ()>;
+    ) -> BoxFuture<'_, bool>;
 
     fn find_open_pr(
         &self,
@@ -1264,7 +1264,7 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
         branch: &str,
         sha: &str,
         exists: bool,
-    ) -> BoxFuture<'_, ()> {
+    ) -> BoxFuture<'_, bool> {
         let tok = token.to_owned();
         let owner = owner.to_owned();
         let repo = repo.to_owned();
@@ -1277,9 +1277,7 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                     "ref": format!("refs/heads/{branch}"),
                     "sha": sha,
                 });
-                if self.post_idempotent(&path, &tok, &payload).await?.is_some() {
-                    return Ok(());
-                }
+                return Ok(self.post_idempotent(&path, &tok, &payload).await?.is_some());
             }
             let encoded_branch = encode_path_segments(&branch);
             let path = format!("/repos/{owner}/{repo}/git/refs/heads/{encoded_branch}");
@@ -1293,7 +1291,7 @@ impl<T: HttpTransport> GitHubClient for GitHubRestClient<T> {
                     Some(&payload),
                 )
                 .await?;
-            Ok(())
+            Ok(true)
         })
     }
 
