@@ -52,7 +52,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+      - uses: titon/setup-toolchain@c4aa12fe097d6e6170213db1e7dbe63ab1e23955 # v0.6.6
         env:
           PROTO_GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -140,7 +140,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+      - uses: titon/setup-toolchain@c4aa12fe097d6e6170213db1e7dbe63ab1e23955 # v0.6.6
         env:
           PROTO_GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -344,7 +344,7 @@ jobs:
           fi
           echo "present=true" >> "$GITHUB_OUTPUT"
 
-      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+      - uses: titon/setup-toolchain@c4aa12fe097d6e6170213db1e7dbe63ab1e23955 # v0.6.6
         if: steps.meta.outputs.present == 'true'
         env:
           PROTO_GITHUB_TOKEN: ${{ github.token }}
@@ -464,7 +464,7 @@ jobs:
             echo "deploy=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+      - uses: titon/setup-toolchain@c4aa12fe097d6e6170213db1e7dbe63ab1e23955 # v0.6.6
         if: steps.meta.outputs.deploy == 'true'
         env:
           PROTO_GITHUB_TOKEN: ${{ github.token }}
